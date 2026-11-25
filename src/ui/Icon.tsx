@@ -1,0 +1,19 @@
+import type { ReactNode } from 'react';
+
+const shapes: Record<string, ReactNode> = {
+  split: <><path d="m12 2 8.7 5v10L12 22l-8.7-5V7L12 2Z"/><path d="m3.3 7 8.7 5 8.7-5M12 12v10M7.7 4.5l8.6 5v5"/></>,
+  upload: <><path d="M12 16V4m-4 4 4-4 4 4M5 14v5h14v-5"/></>,
+  download: <><path d="M12 4v12m-4-4 4 4 4-4M5 16v4h14v-4"/></>,
+  layers: <><path d="m12 4 8 4-8 4-8-4 8-4Zm-8 8 8 4 8-4m-16 4 8 4 8-4"/></>,
+  frame: <><path d="M9 4H4v5m11-5h5v5m0 6v5h-5M4 15v5h5"/><circle cx="12" cy="12" r="2"/></>,
+  arrow: <path d="M5 12h14m-5-5 5 5-5 5"/>,
+  cut: <><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="m8 8 12 12M8 16l12-12M13 11l-1 1"/></>,
+  file: <><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></>,
+  lock: <><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v2"/></>,
+};
+
+/** Reusable editor icon. Adjacent text or the parent control provides its accessible name. */
+export function Icon({ name, size = 19 }: { name: keyof typeof shapes; size?: number }) {
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">{shapes[name]}</svg>;
+}

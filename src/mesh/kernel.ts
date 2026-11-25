@@ -1,0 +1,75 @@
+import Module from 'manifold-3d';
+import type { Manifold, ManifoldToplevel } from 'manifold-3d';
+import type { Bounds, Plane, Vec3 } from './types.ts';
+import { axisIndex } from './types.ts';
+import type { ParsedStl } from './stl.ts';
+
+export type Solid = { body: Manifold; bounds: Bounds; volume: number };
+
+/** Initialize the same kernel for the browser adapter and Node geometry tests. */
+export async function loadKernel(wasmUrl?: string): Promise<ManifoldToplevel> {
+  const kernel = await Module(wasmUrl ? { locateFile: () => wasmUrl } : undefined);
+  kernel.setup();
+  return kernel;
+}
+
+/** Upload the full indexed mesh. The returned WASM object belongs to the caller. */
+export function createSolid(kernel: ManifoldToplevel, mesh: ParsedStl): Solid {
+  if (mesh.degenerate) throw new Error('Zero-area triangles must be repaired before cutting.');
+  let body: Manifold;
+  try {
+    body = kernel.Manifold.ofMesh(new kernel.Mesh({
+      numProp: 3,
+      vertProperties: mesh.positions,
+      triVerts: mesh.indices,
+    }));
+  } catch (error) {
+    if (error instanceof Error && error.name === 'ManifoldError') {
+      throw new Error(`Mesh must be closed with consistent winding. Kernel reported ${error.message}.`);
+    }
+    throw error;
+  }
+  const volume = body.volume();
+  if (!Number.isFinite(volume) || volume <= 0) {
+    body.delete();
+    throw new Error('Mesh must enclose a positive volume. Check its winding and scale.');
+  }
+  return { body, bounds: mesh.bounds, volume };
+}
+
+/** Reject a plane at or outside the input bounds before entering the kernel. */
+export function planeNormal(bounds: Bounds, plane: Plane): Vec3 {
+  const axis = axisIndex[plane.axis];
+  if (!Number.isFinite(plane.offset) || plane.offset <= bounds.min[axis] || plane.offset >= bounds.max[axis]) {
+    throw new Error(`Choose a plane inside the model along ${plane.axis}.`);
+  }
+  const normal: Vec3 = [0, 0, 0];
+  normal[axis] = 1;
+  return normal;
+}
+
+/** Split the original solid, evaluate both halves, and return two caller-owned handles. */
+export function splitSolid(source: Solid, plane: Plane): [Manifold, Manifold] {
+  const normal = planeNormal(source.bounds, plane);
+  const halves = source.body.splitByPlane(normal, plane.offset);
+  try {
+    const volumes = halves.map((half) => {
+      const status = half.status();
+      if (status !== 'NoError') throw new Error(`The kernel could not complete the split (${status}).`);
+      const volume = half.volume();
+      if (!Number.isFinite(volume) || volume <= 0) {
+        throw new Error('The plane did not leave solid geometry on both sides.');
+      }
+      return volume;
+    });
+    const boxVolume = source.bounds.max.reduce((volume, max, axis) => volume * (max - source.bounds.min[axis]), 1);
+    const tolerance = Math.max(source.volume * 1e-4, boxVolume * 1e-8);
+    if (Math.abs(volumes[0] + volumes[1] - source.volume) > tolerance) {
+      throw new Error('The split exceeded the prototype volume tolerance. Try a different plane.');
+    }
+    return halves;
+  } catch (error) {
+    halves.forEach((half) => half.delete());
+    throw error;
+  }
+}

@@ -2,9 +2,22 @@
 
 A browser-based tool for preparing detailed miniatures for FDM printing. The workflow is to open a mesh, inspect its scale and surface, adjust mesh density, split it into parts that print in better orientations, and export the results to a slicer. An experimental support tool will combine shared FDM-style branches with tapered, resin-inspired contact tips.
 
-**Status** · Planning. The stack below is proposed. The 2–3 million triangle target and browser compatibility require measured results before a release claim.
+**Status** · M0 prototype. Open a binary STL, choose an X/Y/Z plane, and download two capped pieces. The roadmap and reference-machine release gates still apply.
 
-[Project requirements and acceptance criteria](PROJECT_SPEC.md) · [Codex and GitHub workflow](CODEX_PLAYBOOK.md)
+[Project requirements and acceptance criteria](PROJECT_SPEC.md) · [Codex and GitHub workflow](CODEX_PLAYBOOK.md) · [Code map](docs/CODE-MAP.md) · [M0 procedure and results](docs/M0-PROTOTYPE.md)
+
+## Run the prototype
+
+Use Node 24.22.3 from `.nvmrc`. Work on `test_branch`.
+
+~~~sh
+npm ci
+npm run dev
+~~~
+
+Open the address Vite prints. Select **Load sample** or open a closed binary STL. Choose the file's units before opening it, then set the cutting plane axis and position. Select **Split model** and download each side. Result coordinates and downloaded STL values use millimeters.
+
+Run `npm test` for geometry checks, `npm run build` for strict type checks and a production build, and `npm run test:browser` for the production Chromium smoke test. On Linux the test defaults to `/usr/bin/chromium`. Set `CHROMIUM_PATH` to the executable if needed. If the cloud npm cache is outside a writable path, run `npm ci --cache /tmp/piece-out-npm`.
 
 ## Intended workflow
 
@@ -63,4 +76,4 @@ Run a browser smoke test against the production build with requests to other ori
 
 Use pull requests to run formatting, lint, strict type checking, Vitest tests, a production build, and targeted Playwright checks. Include geometry validity, format round trips, malformed input handling, and the standard import → cut → export smoke path as features land. Keep the heavy 3M benchmark on a documented reference machine and record results at the milestones that depend on it. Use the published release artifact for deployment and retain the previous tagged artifact for rollback.
 
-For the first task, use the **M0 planning-only prompt** in [CODEX_PLAYBOOK.md](CODEX_PLAYBOOK.md). Add verified setup commands, supported browser versions and the live URL here as those details become available.
+The [M0 procedure and results](docs/M0-PROTOTYPE.md) tracks the current prototype, its checks, and the remaining reference-machine validation. The [code map](docs/CODE-MAP.md) shows where to make changes.
