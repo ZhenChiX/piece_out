@@ -8,16 +8,14 @@ A browser-based tool for preparing detailed miniatures for FDM printing. The wor
 
 ## Run the prototype
 
-Use Node 24.22.3 from `.nvmrc`. Work on `test_branch`.
+Use the Node version in `.nvmrc` and run these commands from `test_branch`.
 
 ~~~sh
 npm ci
 npm run dev
 ~~~
 
-Open the address Vite prints. Select **Load sample** or open a closed binary STL. Choose the file's units before opening it, then set the cutting plane axis and position. Select **Split model** and download each side. Result coordinates and downloaded STL values use millimeters.
-
-Run `npm test` for geometry checks, `npm run build` for strict type checks and a production build, and `npm run test:browser` for the production Chromium smoke test. On Linux the test defaults to `/usr/bin/chromium`. Set `CHROMIUM_PATH` to the executable if needed. If the cloud npm cache is outside a writable path, run `npm ci --cache /tmp/piece-out-npm`.
+Open the address Vite prints and select **Load sample** to try a plane cut. See the [local setup guide](docs/LOCAL-SETUP.md) for Windows 11, macOS, Linux, Docker, and test commands.
 
 ## Intended workflow
 

@@ -12,6 +12,7 @@ piece_out/
 ├── README.md                 Project overview and development entry point
 ├── docs/
 │   ├── CODE-MAP.md           File layout, ownership, and change guide
+│   ├── LOCAL-SETUP.md        Native and Docker setup, checks, and troubleshooting
 │   └── M0-PROTOTYPE.md       Spike procedure, evidence, and remaining decisions
 ├── index.html                Browser entry HTML
 ├── package.json              Commands and pinned dependencies
