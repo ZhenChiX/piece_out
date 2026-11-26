@@ -1,5 +1,7 @@
 # Desktop editing and free-angle cuts
 
+This document records an earlier development stage. Use the current controls, format limits, and verification steps in the release guide. [Editor foundation v0.2](EDITOR-RELEASE.md)
+
 Load a sample or STL. Select a part, press **C**, and drag to move the plane. **Shift+drag** tilts it about its visible center. Choose **Split model** to cut. To inspect a cap, click one of the resulting parts in the scene list, press **I** to isolate it, and orbit around it.
 
 ## Mouse focus

@@ -50,7 +50,7 @@ export function targetOf(part: ScenePart): Target {
 }
 
 /** Build a new part in its file coordinates. IDs are stable across scene history. */
-export function newPart(asset: MeshAsset, side?: ScenePart['side'], originalName = asset.source.file.name): ScenePart {
+export function newPart(asset: MeshAsset, side?: ScenePart['side'], originalName = asset.source.imported?.filename ?? asset.source.file.name): ScenePart {
   return { id: String(++nextPartId), asset, name: asset.inspection.name, originalName, rotation: [0, 0, 0], translation: [0, 0, 0], side };
 }
 

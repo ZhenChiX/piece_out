@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent } from 'react';
-import { LARGE_STL_BYTES, MAX_COORDINATE_MM, MAX_INPUT_TRIANGLES, MAX_STL_BYTES } from '../mesh/stl.ts';
+import { LARGE_STL_BYTES, MAX_COORDINATE_MM, MAX_INPUT_TRIANGLES } from '../mesh/stl.ts';
+import { MAX_MODEL_FILE_BYTES } from '../mesh/budget.ts';
 import { placePlane, planeCenter, planeFrame, projectedRange } from '../mesh/plane.ts';
 import { RegionFields, VectorFields } from './InspectorFields.tsx';
 import type { Pose, Tool } from './viewportTools.ts';
-import type { Axis, Job, MeshAsset, Plane, RepairReport, ScenePart, Vec3 } from '../mesh/types.ts';
+import type { Axis, ExportFormat, FaceAnchor, Job, MeshAsset, Plane, RepairReport, ScenePart, Vec3 } from '../mesh/types.ts';
 import { Icon } from './Icon.tsx';
 import { Viewport } from './Viewport.tsx';
 import type { Quality } from './Viewport.tsx';
@@ -33,15 +34,31 @@ function download(file: File): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+/** Keep singular and plural mesh diagnostic counts readable at small widths. */
+function quantity(count: number, label: string): string {
+  return countFormat.format(count) + ' ' + label + (count === 1 ? '' : 's');
+}
+
 /** Show separate topology counts when the closed-solid check fails. */
 function Health({ asset }: { asset: MeshAsset }) {
   const { problem, health } = asset.inspection;
   return <>
     <p className={problem ? 'geometry-warning' : 'geometry-ready'}>{problem ?? 'Closed mesh · ready to cut'}</p>
     {problem && health && <p className="tool-note">
-      {countFormat.format(health.zeroArea)} zero-area faces · {countFormat.format(health.boundary)} open edges · {countFormat.format(health.nonManifold)} non-manifold or misoriented edges
+      {quantity(health.zeroArea, 'zero-area face')} · {quantity(health.boundary, 'open edge')} · {quantity(health.nonManifold, 'non-manifold or misoriented edge')}
     </p>}
   </>;
+}
+
+/** Open parts stay visible, while solid jobs operate on selected closed parts only. */
+function solidParts(parts: ScenePart[]): ScenePart[] {
+  return parts.filter(({ asset }) => asset.inspection.volume !== null);
+}
+
+/** Fit defaults to the eligible solids whenever the selection includes open parts. */
+function cutterBounds(parts: ScenePart[]) {
+  const solids = solidParts(parts);
+  return sceneBounds(solids.length ? solids : parts);
 }
 
 /** Connect scene history, selection and editor controls to worker transactions. */
@@ -55,6 +72,9 @@ export function App() {
   const [quality, setQuality] = useState<Quality>('Auto');
   const [cutting, setCutting] = useState(false);
   const [tool, setTool] = useState<Tool>('move');
+  const [pickingFace, setPickingFace] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('stl');
+  const exportSelect = useRef<HTMLSelectElement>(null);
   const [snap, setSnap] = useState(false);
   const [solo, setSolo] = useState(false);
   const [dockWidth, setDockWidth] = useState<number | undefined>();
@@ -67,18 +87,20 @@ export function App() {
   const selected = useMemo(() => parts.filter((part) => selection.includes(part.id)), [parts, selection]);
   const active = selected.length === 1 ? selected[0] : null;
   const model = active?.asset.inspection;
+  const imported = active?.asset.source.imported;
+  const solids = useMemo(() => solidParts(selected), [selected]);
+  const invalidCount = selected.length - solids.length;
   const activeRepair = repair && repair.id === active?.id ? repair : null;
-  const bounds = useMemo(() => sceneBounds(selected), [selected]);
+  const bounds = useMemo(() => sceneBounds(solids.length ? solids : selected), [selected, solids]);
   const [low, high] = bounds ? projectedRange(bounds, planeFrame(plane).n) : [0, 0];
   const tilted = Boolean(plane.rotation?.some((angle) => Math.abs(angle) > 1e-7));
   const cutter = cutting && selected.length > 0 && !activeRepair;
   const busy = Boolean(jobs.progress);
-  const cutReady = !busy && selected.length > 0 && (!plane.region || selected.length === 1) &&
-    selected.every(({ asset }) => asset.inspection.volume !== null) &&
+  const cutReady = !busy && solids.length > 0 && (!plane.region || solids.length === 1) &&
     plane.offset > low && plane.offset < high &&
     (!plane.region || [plane.region.u, plane.region.v, plane.region.width, plane.region.height].every(Number.isFinite) &&
       plane.region.width > 0 && plane.region.height > 0);
-  const canExport = selected.length > 0 && selected.every(({ asset }) => asset.inspection.volume !== null);
+  const canExport = solids.length > 0;
 
   /** Make synchronous scene reads safe inside worker completion and pointer callbacks. */
   function publish(next: typeof initialHistory): void {
@@ -91,6 +113,7 @@ export function App() {
     try {
       publish(commitScene(historyRef.current, next, action));
       setRepair(null);
+      setPickingFace(false);
       jobs.setNotice(null);
       return true;
     } catch (error) {
@@ -103,6 +126,7 @@ export function App() {
   function select(id: string | null, toggle = false): void {
     if (busy) return;
     setCutting(false);
+    setPickingFace(false);
     if (tool === 'size') setTool('move');
     const current = historyRef.current;
     const previous = current.present.selection;
@@ -114,7 +138,7 @@ export function App() {
     jobs.setNotice(null);
     publish({ ...current, present: { ...current.present, selection: next } });
     setRepair(null);
-    setPlane(fitPlane(sceneBounds(current.present.parts.filter((part) => next.includes(part.id))), plane.axis, next.length === 1 ? plane.region : undefined));
+    setPlane(fitPlane(cutterBounds(current.present.parts.filter((part) => next.includes(part.id))), plane.axis, next.length === 1 ? plane.region : undefined));
   }
 
   /** Add one asset, or replace the selected import when explicitly correcting its units. */
@@ -123,24 +147,27 @@ export function App() {
       if (reply.kind !== 'opened') return;
       const scene = historyRef.current.present;
       const previous = scene.parts.find(({ id }) => id === reply.replaceId);
-      const part = previous ? { ...previous, asset: reply.asset } : newPart(reply.asset);
-      const next = previous ? scene.parts.map((item) => item.id === part.id ? part : item) : [...scene.parts, part];
-      if (!commit({ ...scene, parts: next, selection: [part.id] }, previous ? 'change units' : 'add part')) return;
+      const added = previous ? [{ ...previous, asset: reply.assets[0] }] : reply.assets.map((asset) => newPart(asset));
+      const next = previous ? scene.parts.map((item) => item.id === previous.id ? added[0] : item) : [...scene.parts, ...added];
+      const selection = added.map(({ id }) => id);
+      const action = previous ? 'change units' : added.length === 1 ? 'add part' : 'import parts';
+      if (!commit({ ...scene, parts: next, selection }, action)) return;
+      if (reply.notice) jobs.setNotice({ kind: 'info', text: reply.notice });
       setCutting(false);
       setSolo(false);
       setTool('move');
-      setPlane(fitPlane(sceneBounds([part]), plane.axis, plane.region));
+      setPlane(fitPlane(cutterBounds(added), plane.axis, added.length === 1 ? plane.region : undefined));
       setFrame((value) => value + 1);
     });
   }
 
-  /** Warn at the large-file threshold and reject oversized files before any decoding. */
+  /** Check the common file ceiling before dispatch. The worker applies format-specific limits. */
   function openFile(file: File, replaceId?: string): void {
-    if (file.size > MAX_STL_BYTES) {
-      jobs.setNotice({ kind: 'error', text: 'This STL exceeds the 150 MB import limit. Choose a smaller binary STL.' });
+    if (file.size > MAX_MODEL_FILE_BYTES) {
+      jobs.setNotice({ kind: 'error', text: 'This file exceeds the 256 MB import limit.' });
       return;
     }
-    add({ kind: 'open', source: { file, millimetersPerUnit: unitScales[units] }, replaceId });
+    add({ kind: 'open', file, millimetersPerUnit: unitScales[units], replaceId });
   }
 
   /** Accept local file drops onto the viewport. */
@@ -160,7 +187,7 @@ export function App() {
     const parts = scene.parts.map((part) => {
       const pose = changes.get(part.id);
       if (!pose) return part;
-      const rotation = pose.rotation.map((value) => cleanNumber(value % 360) || 0) as Vec3;
+      const rotation = pose.rotation.map((value) => value % 360 || 0) as Vec3;
       if (part.rotation.every((v, i) => Math.abs(v - rotation[i]) < 1e-8) &&
           part.translation.every((v, i) => Math.abs(v - pose.translation[i]) < 1e-8)) return part;
       changed = true;
@@ -169,19 +196,19 @@ export function App() {
     if (!changed) return;
     const posed = sceneBounds(parts.filter((part) => changes.has(part.id)));
     if (posed && [...posed.min, ...posed.max].some((v) => !Number.isFinite(v) || Math.abs(v) > MAX_COORDINATE_MM)) {
-      jobs.setNotice({ kind: 'error', text: 'Move the selection closer to the origin to keep it within the STL coordinate limit.' });
+      jobs.setNotice({ kind: 'error', text: 'Move the selection closer to the origin to keep it within the supported coordinate range.' });
       // Reapply the committed poses after a rejected live drag.
       publish({ ...historyRef.current, present: { ...scene, parts: [...scene.parts] } });
       return;
     }
     if (commit({ ...scene, parts }, action)) {
-      setPlane(fitPlane(sceneBounds(parts.filter((part) => scene.selection.includes(part.id))), plane.axis, plane.region));
+      setPlane(fitPlane(cutterBounds(parts.filter((part) => scene.selection.includes(part.id))), plane.axis, plane.region));
     }
   }
 
   /** Keep the source identity and use a filesystem-safe display/download name for future operations. */
   function rename(part: ScenePart, requested: string): void {
-    const stem = requested.replace(/[\/\\:*?"<>|]/g, '-').trim().replace(/\.stl$/i, '').trim();
+    const stem = requested.replace(/[\/\\:*?"<>|]/g, '-').trim().replace(/\.(stl|obj|3mf)$/i, '').trim();
     if (!stem || busy) return;
     const name = stem.slice(0, 160) + '.stl';
     if (name === part.name) return;
@@ -191,8 +218,10 @@ export function App() {
 
   /** Switching focus preserves the selected parts. Sizing has physical meaning in Local scope. */
   function toggleCutter(): void {
-    if (busy || !selected.length || activeRepair || !selected.every(({ asset }) => asset.inspection.volume !== null)) return;
-    if (!cutter && selected.length > 1 && plane.region) setPlane({ ...plane, region: undefined });
+    if (busy || !selected.length) return;
+    if (!cutter && solids.length !== 1 && plane.region) setPlane({ ...plane, region: undefined });
+    setRepair(null);
+    setPickingFace(false);
     setCutting(!cutter);
     setShowPlane(true);
     setTool('move');
@@ -207,7 +236,8 @@ export function App() {
 
   /** Retarget the mouse while keeping the current camera and selection in place. */
   function chooseTool(next: Tool): void {
-    if (busy || !selected.length || next === 'size' && (!cutter || selected.length !== 1)) return;
+    if (busy || !selected.length || next === 'size' && (!cutter || solids.length !== 1)) return;
+    setPickingFace(false);
     if (cutter) setShowPlane(true);
     if (next === 'size' && !plane.region) setPlane(localPlane());
     setTool(next);
@@ -216,7 +246,7 @@ export function App() {
   /** Replace only the selected inputs, keeping unrelated parts and the cut as one revision. */
   function split(): void {
     if (!cutter || !cutReady) return;
-    jobs.start({ kind: 'cut', plane, targets: selected.map(targetOf) }, (reply) => {
+    jobs.start({ kind: 'cut', plane, targets: solids.map(targetOf) }, (reply) => {
       if (reply.kind !== 'cut') return;
       const scene = historyRef.current.present;
       const outputs = new Map(reply.results.map(({ id, pieces }) => {
@@ -236,6 +266,7 @@ export function App() {
 
   /** Prepare a proposed repair. The source is replaced only after Apply repair. */
   function previewRepair(part: ScenePart): void {
+    setPickingFace(false);
     jobs.start({ kind: 'repair', target: targetOf(part) }, (reply) => {
       if (reply.kind === 'repaired') setRepair(reply);
     });
@@ -277,6 +308,7 @@ export function App() {
     setTool('move');
     setSolo(false);
     setRepair(null);
+    setPickingFace(false);
     jobs.setNotice(null);
     if (direction === 'undo' && (previous.action === 'global cut' || previous.action === 'local cut') && previous.cut) {
       setPlane(previous.cut.plane);
@@ -284,7 +316,7 @@ export function App() {
       setShowPlane(true);
       return;
     }
-    setPlane(fitPlane(sceneBounds(next.present.parts.filter((part) => next.present.selection.includes(part.id))),
+    setPlane(fitPlane(cutterBounds(next.present.parts.filter((part) => next.present.selection.includes(part.id))),
       plane.axis, plane.region));
   }
 
@@ -297,6 +329,23 @@ export function App() {
     }
     jobs.start({ kind: 'export', targets: [targetOf(part)] }, (reply) => {
       if (reply.kind === 'exported') reply.files.forEach(download);
+    });
+  }
+
+  /** Export a single named STL per row, or the selected solids in a single geometry file. */
+  function exportSelection(): void {
+    if (busy || !solids.length || exportFormat === 'stl') return;
+    jobs.start({ kind: 'export', format: exportFormat, targets: solids.map(targetOf) }, (reply) => {
+      if (reply.kind === 'exported') reply.files.forEach(download);
+    });
+  }
+
+  /** Use the full mesh to measure plate contact and commit one reversible pose change. */
+  function placeParts(face?: FaceAnchor): void {
+    if (busy || cutter || activeRepair || !selected.length || face && (solids.length !== 1 || active?.id !== face.id)) return;
+    setPickingFace(false);
+    jobs.start({ kind: 'place', targets: selected.map(targetOf), face }, (reply) => {
+      if (reply.kind === 'placed') applyPoses(reply.poses, face ? 'place face on plate' : 'drop to plate');
     });
   }
 
@@ -323,7 +372,9 @@ export function App() {
         }
         if (key === 'escape') {
           if (busy) jobs.cancel();
+          else if (pickingFace) setPickingFace(false);
           else if (cutter) { setCutting(false); setTool('move'); }
+          else if (activeRepair) setRepair(null);
           else select(null);
         }
       }
@@ -337,11 +388,17 @@ export function App() {
     return activeRepair ? visible.map((part) => part.id === activeRepair.id ? { ...part, asset: activeRepair.asset } : part) : visible;
   }, [solo, selection, parts, activeRepair]);
   const outputs = parts.filter((part) => cut?.outputs.includes(part.id));
-  const mode = cutter ? 'cutter' : selection.length ? 'model' : 'camera';
-  const canCut = canExport && !activeRepair && !busy;
-  const note = mode === 'camera' ? 'Drag to orbit · Click a part to select' : mode === 'model'
-    ? 'Drag selected parts · Shift+click to toggle' : tool === 'size'
-      ? 'Drag to scale · Pull a corner to resize' : tool === 'move' ? 'Drag to move plane · Shift+drag to rotate' : 'Drag to rotate plane · Use a ring for one axis';
+  const canEnterCutter = Boolean(selected.length) && !busy;
+  const note = pickingFace ? 'Click an outside face to place it on the build plate' : !selected.length
+    ? 'Drag to orbit · Click a part to select' : !cutter
+      ? 'Drag selected parts · Shift+click to toggle' : tool === 'size'
+        ? 'Drag to scale · Pull a corner to resize' : tool === 'move'
+          ? 'Drag to move plane · Shift+drag to rotate' : 'Drag to rotate plane · Use a ring for one axis';
+  const cutHint = !solids.length
+    ? 'Repair a selected mesh in Model to make a solid cut.'
+    : invalidCount
+      ? invalidCount + (invalidCount === 1 ? ' selected part needs repair and will be skipped.' : ' selected parts need repair and will be skipped.')
+      : !cutReady ? 'Place the plane inside the selection and give the region positive dimensions.' : '';
   /** Keep the dock usable while reserving at least half of the desktop for the canvas. */
   function resizeDock(width: number): void {
     setDockWidth(Math.round(Math.max(285, Math.min(width, Math.min(580, window.innerWidth * 0.46)))));
@@ -352,7 +409,7 @@ export function App() {
       <header className="app-header">
         <div className="brand"><span className="brand-icon"><Icon name="split" size={27} /></span><span>Piece<span className="brand-accent">Out</span></span></div>
         <div className="header-divider" />
-        <h1>Plane cut</h1>
+        <h1>Print prep</h1>
         <div className="app-history" aria-label="Scene history">
           {(['undo', 'redo'] as const).map((direction) => {
             const undo = direction === 'undo';
@@ -380,14 +437,17 @@ export function App() {
             onDrop={dropFile}>
             <div className="viewport-top">
               <div className="focus-modes" role="group" aria-label="Mouse focus">
-                <button type="button" aria-pressed={mode === 'camera'} disabled={busy}
-                  onClick={() => select(null)}><Icon name="camera" size={16} /> Camera</button>
-                <button type="button" aria-pressed={mode === 'model'} disabled={busy || !selected.length}
-                  onClick={() => { setCutting(false); setTool('move'); }}><Icon name="model" size={16} /> Model</button>
-                <button type="button" aria-pressed={cutter} disabled={!canCut}
+                <button type="button" aria-pressed={!cutter} disabled={busy}
+                  onClick={() => { setCutting(false); setPickingFace(false); setTool('move'); }}><Icon name="model" size={16} /> Model</button>
+                <button type="button" aria-pressed={cutter} disabled={!canEnterCutter}
                   title="Toggle cutting tool (C)" onClick={toggleCutter}><Icon name="cut" size={16} /> Cutter</button>
               </div>
               <div className="view-actions">
+                <button type="button" className="icon-button" aria-label="Show export options" title="Export selected parts"
+                  disabled={busy || !canExport} onClick={() => {
+                    exportSelect.current?.scrollIntoView({ block: 'nearest' });
+                    exportSelect.current?.focus({ preventScroll: true });
+                  }}><Icon name="download" size={17} /></button>
                 <button type="button" className="icon-button" aria-label="Solo selection" title="Solo selection (I)"
                   disabled={!selection.length || busy} aria-pressed={solo} onClick={() => setSolo(!solo)}><Icon name="solo" size={17} /></button>
                 <button type="button" className="icon-button" title="Frame selection (F)" aria-label="Frame selection"
@@ -401,22 +461,26 @@ export function App() {
             </div>
             <Viewport parts={shownParts} selection={selection} quality={quality} cutter={cutter} tool={tool} snap={snap}
               locked={busy || Boolean(activeRepair)} plane={cutter && showPlane ? plane : null}
-              frame={frame} onSelect={select} onPose={(poses) => applyPoses(poses, tool === 'rotate' ? 'rotate parts' : 'move parts')}
+              frame={frame} cutterBounds={bounds} pickingFace={pickingFace} onFace={placeParts} onSelect={select} onPose={(poses) => applyPoses(poses, tool === 'rotate' ? 'rotate parts' : 'move parts')}
               onPlane={setPlane} />
-            {mode !== 'camera' && !activeRepair && <div className="tool-palette" role="group" aria-label="Mouse tool">
+            {selected.length > 0 && !activeRepair && <div className="tool-palette" role="group" aria-label="Mouse tool">
               {(['move', 'rotate', ...(cutter ? ['size' as const] : [])] as const).map((item) => {
                 const label = item === 'move' ? 'Move' : item === 'rotate' ? 'Rotate' : 'Size';
                 const key = item === 'move' ? 'G' : item === 'rotate' ? 'R' : 'S';
-                return <button type="button" key={item} aria-label={label} aria-pressed={tool === item}
-                  title={item === 'size' ? 'Size the local cutter (S). Global switches to Local.' : label + ' (' + key + ')'} disabled={busy || item === 'size' && selected.length !== 1}
+                return <button type="button" key={item} aria-label={label} aria-pressed={tool === item && !pickingFace}
+                  title={item === 'size' ? 'Size the local cutter (S). Global switches to Local.' : label + ' (' + key + ')'} disabled={busy || item === 'size' && solids.length !== 1}
                   onClick={() => chooseTool(item)}><Icon name={item} size={16} />{label}<kbd>{key}</kbd></button>;
               })}
+              {!cutter && active && !active.asset.inspection.problem && <button type="button" aria-pressed={pickingFace}
+                title="Place an outside face on the build plate" disabled={busy} onClick={() => setPickingFace(!pickingFace)}>
+                <Icon name="plate" size={16} /> Place face
+              </button>}
             </div>}
             {!parts.length && <div className="empty-stage">
               <div className="empty-content">
                 <span className="empty-icon"><Icon name="split" size={34} /></span>
                 <h2>Scene is empty</h2>
-                <p>Drop a binary STL here to get started.</p>
+                <p>Drop an STL, 3MF Core, or OBJ model here.</p>
                 <button type="button" className="text-button" onClick={() => add({ kind: 'sample' })}
                   disabled={busy}>Load sample <Icon name="arrow" size={15} /></button>
               </div>
@@ -427,7 +491,7 @@ export function App() {
                 <button type="button" className="text-button" onClick={jobs.cancel}>Cancel job</button></div>}
               {jobs.notice && <p className={`notice ${jobs.notice.kind}`} role={jobs.notice.kind === 'error' ? 'alert' : 'status'}>{jobs.notice.text}</p>}
             </div>}
-            {dragging && <div className="drop-message">Drop binary STL</div>}
+            {dragging && <div className="drop-message">Drop a model</div>}
             <div className="viewport-bottom">
               <div className="axis-key" aria-label="X red, Y green, Z blue"><span>X</span><span>Y</span><span>Z</span></div>
               {solo && <span className="solo-label">Solo · {shownParts.length} of {parts.length} parts</span>}
@@ -435,7 +499,7 @@ export function App() {
               <details className="shortcut-menu">
                 <summary>Shortcuts</summary>
                 <dl>
-                  <div><dt>Orbit / pan / zoom</dt><dd>Drag background / right drag / wheel</dd></div>
+                  <div><dt>Orbit / pan / zoom</dt><dd>Drag background or middle drag / right drag / wheel</dd></div>
                   <div><dt>Add or remove from selection</dt><dd>Shift + click</dd></div>
                   <div><dt>Move / rotate target</dt><dd>G / R</dd></div>
                   <div><dt>Free rotate cutter</dt><dd>Shift + drag</dd></div>
@@ -468,24 +532,24 @@ export function App() {
               <h2 id="scene-heading"><Icon name="layers" /> Scene <small>{parts.length} {parts.length === 1 ? 'part' : 'parts'}</small></h2>
               <details key={cutter ? 'cut' : 'scene'} className="import-options" open={!cutter}>
               <summary>Import model</summary>
-              <label className="field">STL units
+              <label className="field" title="Assumed units for STL and OBJ. 3MF uses the units in the file.">Import units
                 <select value={units} disabled={busy} onChange={(event) => setUnits(event.target.value as Unit)}>
                   <option value="millimeters">Millimeters (mm)</option><option value="inches">Inches (in)</option>
                 </select>
               </label>
-              <input ref={picker} type="file" className="sr-only" tabIndex={-1} accept=".stl"
-                aria-label="Binary STL file" disabled={busy} onChange={(event) => {
+              <input ref={picker} type="file" className="sr-only" tabIndex={-1} accept=".stl,.3mf,.obj"
+                aria-label="Model file" disabled={busy} onChange={(event) => {
                   const file = event.target.files?.[0];
                   if (file) openFile(file);
                   event.target.value = '';
                 }} />
               <div className="scene-actions">
                 <button type="button" className="button secondary" disabled={busy} onClick={() => picker.current?.click()}>
-                  <Icon name="upload" /> Open binary STL
+                  <Icon name="upload" /> Open model
                 </button>
                 <button type="button" className="button secondary" disabled={busy} onClick={() => add({ kind: 'sample' })}>Add sample</button>
               </div>
-              <p className="tool-note import-note">Binary STL up to {countFormat.format(MAX_INPUT_TRIANGLES)} triangles (150 MB). Full geometry kept.</p>
+              <p className="tool-note import-note">STL, 3MF Core, OBJ · {countFormat.format(MAX_INPUT_TRIANGLES)} triangles per import.</p>
               </details>
               {history.evicted && <p className="tool-note">Older actions were dropped from history.</p>}
               {parts.length > 0 && <ul className="parts-list" aria-label="Scene parts">{parts.map((part) =>
@@ -495,6 +559,8 @@ export function App() {
                   <span>{part.name}</span><small>{countFormat.format(part.asset.inspection.triangles)}</small>
                 </button></li>)}</ul>}
               {parts.length > 0 && <div className="part-commands">
+                {selection.length > 0 && <button type="button" className="text-button" disabled={busy}
+                  onClick={() => select(null)}>Clear selection</button>}
                 <button type="button" className="text-button" disabled={busy || !selected.length} onClick={() => remove(false)}>Delete selected</button>
                 <button type="button" className="text-button" disabled={busy} onClick={() => remove(true)}>Reset scene</button>
               </div>}
@@ -515,28 +581,28 @@ export function App() {
               {active.originalName !== active.name && <p className="tool-note source-name">Source file · {active.originalName}</p>}
               {active && model && <div className="model-info">
                 <dl>
+                  {imported && <div><dt>Format</dt><dd>{imported.format}</dd></div>}
                   <div><dt>Triangles</dt><dd data-testid="source-triangles">{countFormat.format(model.triangles)}</dd></div>
                   <div><dt>Source size (X × Y × Z)</dt><dd>{model.bounds.max.map((value, i) =>
                     measureFormat.format(value - model.bounds.min[i])).join(' × ')} mm</dd></div>
                 </dl>
                 {active.asset.source.file.size >= LARGE_STL_BYTES && <p className="tool-note">
-                  Large STL ({measureFormat.format(active.asset.source.file.size / 1e6)} MB). Use Auto or Fast if orbiting feels slow.
+                  Large mesh. Use Auto or Fast if orbiting feels slow.
                 </p>}
                 <Health asset={active.asset} />
                 {model.readMs > 0 && <small data-testid="import-timing">Read {durationFormat.format(model.readMs / 1_000)} s · Prepare {durationFormat.format(model.prepareMs / 1_000)} s</small>}
-                {!active.asset.source.generated && active.asset.source.millimetersPerUnit !== unitScales[units] &&
+                {imported?.unitsFile && imported.millimetersPerUnit !== unitScales[units] &&
                   <button type="button" className="text-button" disabled={busy}
-                    onClick={() => openFile(active.asset.source.file, active.id)}>Reopen current file with these units</button>}
+                    onClick={() => openFile(imported.unitsFile!, active.id)}>Reopen current file with these units</button>}
                 {model.problem && !activeRepair && <button type="button" className="button secondary repair-button" disabled={busy}
                   onClick={() => previewRepair(active)}>Repair mesh</button>}
                 {activeRepair && <div className="repair-summary" aria-label="Repair preview">
-                  <p>Removed {activeRepair.report.removedZeroArea} zero-area faces and {activeRepair.report.removedDuplicates} duplicates.
-                    Filled {activeRepair.report.filledHoles} small holes.</p>
+                  <p>Removed {quantity(activeRepair.report.removedZeroArea, 'zero-area face')} and {quantity(activeRepair.report.removedDuplicates, 'duplicate')}.
+                    {' '}Stitched {quantity(activeRepair.report.stitchedSeams, 'seam')} and filled {quantity(activeRepair.report.filledHoles, 'small hole')}.</p>
                   <Health asset={activeRepair.asset} />
-                  <div className="scene-actions history-actions">
-                    <button type="button" disabled={busy || !activeRepair.asset.inspection.volume} onClick={() => applyRepair(activeRepair)}>Apply repair</button>
-                    <button type="button" disabled={busy} onClick={() => setRepair(null)}>Discard repair</button>
-                  </div>
+                  {activeRepair.asset.inspection.problem && <p className="tool-note">
+                    This proposal still needs topology repair. Try closing the remaining openings or correcting winding in a mesh editor.
+                  </p>}
                 </div>}
               </div>}
             </section>}
@@ -552,20 +618,22 @@ export function App() {
                 label="Move group by" unit="mm" value={[0, 0, 0]} disabled={busy}
                 onChange={(delta) => applyPoses(selected.map((part) => ({ ...part,
                   translation: part.translation.map((v, i) => v + delta[i]) as Vec3 })), 'move parts')} />}
-              <div className="part-commands"><label className="plane-visibility"><input type="checkbox" checked={snap}
+              <div className="part-commands"><button type="button" className="text-button" disabled={busy}
+                onClick={() => placeParts()}>Drop to plate</button>
+                <label className="plane-visibility"><input type="checkbox" checked={snap}
                 onChange={(event) => setSnap(event.target.checked)} /> Snap 1 mm / 15°</label>
                 <button type="button" className="text-button" disabled={busy || !selected.some((p) => [...p.rotation, ...p.translation].some(Boolean))}
                   onClick={() => applyPoses(selected.map((p) => ({ id: p.id, translation: [0, 0, 0], rotation: [0, 0, 0] })), 'reset transform')}>Reset transform</button>
               </div>
             </section>}
             {cutter && <section className="tool-panel" aria-labelledby="plane-heading">
-              <h2 id="plane-heading"><Icon name="cut" /> Cutting plane <small>{selected.length} selected</small></h2>
+              <h2 id="plane-heading"><Icon name="cut" /> Cutting plane <small>{solids.length} {solids.length === 1 ? 'target' : 'targets'}</small></h2>
               <div className="segmented axis-buttons cut-modes" role="group" aria-label="Cut scope">
                 <button type="button" disabled={busy} aria-pressed={!plane.region} onClick={() => {
                   if (tool === 'size') setTool('move');
                   setPlane({ ...plane, center: plane.region ? [plane.region.u, plane.region.v] : plane.center, region: undefined });
                 }}>Global</button>
-                <button type="button" disabled={busy || selected.length !== 1} aria-pressed={Boolean(plane.region)} onClick={() => {
+                <button type="button" disabled={busy || solids.length !== 1} aria-pressed={Boolean(plane.region)} onClick={() => {
                   if (!plane.region) setPlane(localPlane());
                 }}>Local</button>
               </div>
@@ -600,20 +668,38 @@ export function App() {
               {cut && outputs.length > 0 && <p className="tool-note" data-testid="cut-timing">
                 {cut.plane.rotation?.some(Boolean) ? 'Offset' : cut.plane.axis} = {measureFormat.format(cut.plane.offset)} mm · Cut {durationFormat.format(cut.cutMs / 1_000)} s · Export {durationFormat.format(cut.exportMs / 1_000)} s
               </p>}
-              {(canExport ? selected : []).map((part) => <button type="button" key={part.id} className="piece-button"
+              <div className="field export-format">
+                <label htmlFor="export-format">Export format</label>
+                <select id="export-format" ref={exportSelect} value={exportFormat} disabled={busy}
+                  onChange={(event) => setExportFormat(event.target.value as ExportFormat)}>
+                  <option value="stl">Binary STL · one file per part</option>
+                  <option value="3mf">3MF Core · selected parts together</option>
+                  <option value="obj">OBJ · selected parts together</option>
+                </select>
+              </div>
+              {exportFormat === 'stl' && solids.map((part) => <button type="button" key={part.id} className="piece-button"
                 disabled={busy} onClick={() => exportPart(part)} data-testid={part.side ? `download-${part.side}` : 'download-source'}>
                 <span className={`swatch ${part.side ?? ''}`} />
                 <span><strong>{part.name}</strong>
                   <small>{countFormat.format(part.asset.inspection.triangles)} triangles · {measureFormat.format(part.asset.inspection.volume ?? 0)} mm³</small></span>
                 <Icon name="download" size={17} />
               </button>)}
-              {!canExport && <p className="tool-note">Select closed parts to download their STLs in millimeters.</p>}
+              {exportFormat !== 'stl' && <button type="button" className="button secondary" disabled={busy || !canExport}
+                onClick={exportSelection}><Icon name="download" /> Download {exportFormat === '3mf' ? '3MF' : 'OBJ'}</button>}
+              {!canExport && <p className="tool-note">Select closed parts to export their geometry in millimeters.</p>}
+              {canExport && invalidCount > 0 && <p className="tool-note">Exports include the selected closed parts.</p>}
             </section>
             </div>
             <div className="inspector-action">
-              {cutter && !cutReady && !busy && <p className="tool-note">Place the plane inside the selection and give the region positive dimensions.</p>}
-              <button type="button" className="button primary" disabled={cutter ? !cutReady : !canCut}
-                onClick={cutter ? split : toggleCutter}><Icon name="cut" /> {cutter ? 'Split model' : 'Edit cutting plane'} <Icon name="arrow" size={16} /></button>
+              {activeRepair ? <div className="repair-actions">
+                <button type="button" className="button secondary" disabled={busy} onClick={() => setRepair(null)}>Discard repair</button>
+                <button type="button" className="button primary" disabled={busy || !activeRepair.asset.inspection.volume}
+                  onClick={() => applyRepair(activeRepair)}>Apply repair</button>
+              </div> : <>
+                {cutter && !busy && cutHint && <p className="tool-note">{cutHint}</p>}
+                <button type="button" className="button primary" disabled={cutter ? !cutReady : !canEnterCutter}
+                  onClick={cutter ? split : toggleCutter}><Icon name="cut" /> {cutter ? 'Split model' : 'Edit cutting plane'} <Icon name="arrow" size={16} /></button>
+              </>}
             </div>
           </aside>
         </div>

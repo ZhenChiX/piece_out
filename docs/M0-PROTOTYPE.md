@@ -1,5 +1,7 @@
 # M0 prototype
 
+This document records an earlier development stage. Use the current controls, format limits, and verification steps in the release guide. [Editor foundation v0.2](EDITOR-RELEASE.md)
+
 This page records the original feasibility spike. See the [editor update](EDITOR-UPDATE.md) for current behavior and file limits.
 
 ## Scope and acceptance

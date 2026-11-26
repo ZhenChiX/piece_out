@@ -76,6 +76,7 @@ p, h1, h2, dl, dd { margin: 0; }
 .inspector-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #505549 transparent; }
 .inspector-action { flex: none; padding: 12px 14px; border-top: 1px solid var(--line); background: #1c1f19; }
 .inspector-action p { margin-bottom: 7px; }
+.repair-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .dock-grip { position: relative; cursor: col-resize; touch-action: none; }
 .dock-grip::after { content: ""; position: absolute; top: calc(50% - 18px); left: calc(50% - 1px);
   width: 2px; height: 36px; border-radius: 2px; background: #464a40; }

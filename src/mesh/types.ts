@@ -17,11 +17,25 @@ export const axisIndex = { X: 0, Y: 1, Z: 2 } as const;
 /** The in-plane axes are also used by the renderer, in this order. */
 export const planeAxes = { X: [1, 2], Y: [0, 2], Z: [0, 1] } as const;
 
+export type ImportFormat = 'Binary STL' | 'ASCII STL' | '3MF Core' | 'OBJ';
+export type ExportFormat = 'stl' | '3mf' | 'obj';
+
+/** Keep the original format, filename, and unit assumption next to each canonical part. */
+export type ImportedModel = {
+  filename: string;
+  format: ImportFormat;
+  millimetersPerUnit: number;
+  /** Unitless files can be reopened from their original bytes. 3MF declares its own units. */
+  unitsFile?: File;
+};
+
 export type Source = {
+  /** Authoritative binary STL. Native STL can keep its original units and bytes. */
   file: File;
   millimetersPerUnit: number;
   /** Kernel-generated geometry has a separate, bounded output limit. */
   generated?: boolean;
+  imported?: ImportedModel;
   /** Only planes with surviving cap facets are carried through subsequent edits. */
   caps?: CapPlane[];
 };
@@ -31,6 +45,7 @@ export type RepairReport = {
   removedZeroArea: number;
   removedDuplicates: number;
   filledHoles: number;
+  stitchedSeams: number;
 };
 
 export type Inspection = {
@@ -51,22 +66,28 @@ export type MeshAsset = { source: Source; inspection: Inspection };
 /** Rotation is XYZ degrees about the source bounds center. Translation is a world-space mm offset. */
 export type ScenePart = { id: string; asset: MeshAsset; rotation: Vec3; translation: Vec3; name: string; originalName: string; side?: 'positive' | 'negative' };
 export type Target = { id: string; source: Source; rotation: Vec3; translation: Vec3; name: string };
+export type PartPose = Pick<Target, 'id' | 'rotation' | 'translation'>;
+/** Full-resolution pick from the source mesh before its scene transform. */
+export type FaceAnchor = { id: string; point: Vec3; normal: Vec3 };
+
 export type SplitResult = {
   id: string;
   pieces: [MeshAsset, MeshAsset];
 };
 
 export type Job =
-  | { kind: 'open'; source: Source; replaceId?: string }
+  | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
   | { kind: 'sample' }
   | { kind: 'cut'; plane: Plane; targets: Target[] }
   | { kind: 'repair'; target: Target }
-  | { kind: 'export'; targets: Target[] };
+  | { kind: 'place'; targets: Target[]; face?: FaceAnchor }
+  | { kind: 'export'; targets: Target[]; format?: ExportFormat };
 
 export type WorkerReply =
   | { kind: 'progress'; label: string }
-  | { kind: 'opened'; asset: MeshAsset; replaceId?: string }
+  | { kind: 'opened'; assets: MeshAsset[]; replaceId?: string; notice?: string }
   | { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number }
   | { kind: 'repaired'; id: string; asset: MeshAsset; report: RepairReport }
+  | { kind: 'placed'; poses: PartPose[] }
   | { kind: 'exported'; files: File[] }
   | { kind: 'error'; message: string };

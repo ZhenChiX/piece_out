@@ -3,10 +3,11 @@ import test from 'node:test';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
 import { createDetail, createPreview } from '../src/mesh/preview.ts';
 import { LARGE_STL_BYTES, MAX_INPUT_TRIANGLES, MAX_STL_BYTES, readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
-import { makeFixture } from './fixture.mjs';
+import { makeFixture, makeStitchFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
 import { planeFrame, planeCenter, placePlane, projectedRange, transformCap } from '../src/mesh/plane.ts';
+import { platePose } from '../src/mesh/placement.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
 import { meshHealth, repairMesh } from '../src/mesh/repair.ts';
 import { rotationMatrix, transformPoint } from '../src/mesh/transform.ts';
@@ -171,7 +172,7 @@ test('repair removes collapsed and duplicate faces, caps small holes, and flags 
   indices.set([a, a, c, b, c, a], mesh.indices.length);
   const damaged = { ...mesh, indices, degenerate: true, zeroArea: 1 };
   const { mesh: repaired, report } = repairMesh(kernel, damaged);
-  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 1, filledHoles: 1 });
+  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 1, filledHoles: 1, stitchedSeams: 0 });
   assert.deepEqual(meshHealth(repaired).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });
   const body = createSolid(kernel, repaired);
   assert.equal(body.volume, 1);
@@ -182,6 +183,19 @@ test('repair removes collapsed and duplicate faces, caps small holes, and flags 
   assert.equal(incomplete.report.filledHoles, 0);
   assert.equal(meshHealth(incomplete.mesh).health.boundary, 3);
   assert.throws(() => createSolid(kernel, incomplete.mesh), /closed/);
+});
+
+test('repair fills a narrow three-edge opening longer than the general hole limit', () => {
+  const open = parse(makeFixture({ size: 6, omitLast: true }));
+  for (let i = 0; i < open.positions.length; i += 3) open.positions[i] *= 0.05;
+  const source = parse(Buffer.from(writeBinaryStl(open)));
+  assert.equal(meshHealth(source).health.boundary, 3);
+  const { mesh, report } = repairMesh(kernel, source);
+  assert.equal(report.filledHoles, 1);
+  assert.equal(report.stitchedSeams, 0);
+  assert.deepEqual(mesh.positions, source.positions);
+  const inspected = inspectStl(Buffer.from(writeBinaryStl(mesh)));
+  assert.ok(Math.abs(inspected.volume - 10.8) < 1e-5);
 });
 
 test('scene history keeps 15 actions, supports redo, and clears redo on a new edit', () => {
@@ -332,4 +346,38 @@ test('a grazing cap stays flat after another pose and cut while neighboring curv
       assert.ok(facets > 0);
     }
   } finally { [...second, posed, ...first, sphere].forEach((body) => body.delete()); }
+});
+
+test('repair stitches a collinear three-edge seam and produces two closed cuts', () => {
+  const source = parse(makeStitchFixture());
+  assert.deepEqual(meshHealth(source).health, { zeroArea: 1, boundary: 3, nonManifold: 0 });
+  const { mesh, report } = repairMesh(kernel, source);
+  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 0, filledHoles: 0, stitchedSeams: 1 });
+  assert.deepEqual(mesh.positions, source.positions);
+  const repaired = Buffer.from(writeBinaryStl(mesh));
+  const measured = inspectStl(repaired, { topology: true });
+  assert.ok(Math.abs(measured.volume - 64_000) < 1e-8);
+  assert.equal(measured.degenerateFacets, 0);
+  const input = createSolid(kernel, parse(repaired));
+  const halves = splitSolid(input, { axis: 'X', offset: 5 });
+  try {
+    const total = halves.map((half) => verifyHalf(half, { axis: 0, offset: 5 }).volume).reduce((a, b) => a + b);
+    assert.ok(Math.abs(total - measured.volume) < 1e-8);
+  } finally {
+    halves.forEach((half) => half.delete());
+    input.body.delete();
+  }
+});
+
+test('face placement keeps exact contact near a 90-degree pitch and rejects a recessed anchor', () => {
+  const mesh = parse(makeFixture());
+  const pose = { id: 'cube', translation: [2, 3, 4], rotation: [0, 0.001, 0.01] };
+  const anchor = { id: 'cube', normal: [1, 0, 0], point: [20, 4, 3] };
+  const placed = platePose(mesh, pose, anchor);
+  const translation = [pose.translation[0], pose.translation[1], pose.translation[2] - placed.minZ];
+  const matrix = rotationMatrix(mesh.bounds, placed.pose.rotation, translation);
+  for (const point of [[20, -20, -20], [20, 20, -20], [20, 20, 20]]) {
+    assert.ok(Math.abs(transformPoint(matrix, point)[2]) < 1e-8);
+  }
+  assert.throws(() => platePose(mesh, pose, { ...anchor, point: [19, 4, 3] }), /below the plate/);
 });

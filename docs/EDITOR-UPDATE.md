@@ -1,5 +1,7 @@
 # Editor update
 
+This document records an earlier development stage. Use the current controls, format limits, and verification steps in the release guide. [Editor foundation v0.2](EDITOR-RELEASE.md)
+
 ## Acceptance fixtures
 
 - A native 150,000,084-byte binary STL with 3,000,000 decoded triangles can be opened. An import just over either limit is rejected before geometry allocation. The 100 MB advisory never alters geometry.

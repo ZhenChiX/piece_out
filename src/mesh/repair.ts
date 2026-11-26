@@ -1,4 +1,5 @@
 import type { ManifoldToplevel } from 'manifold-3d';
+import { dot } from './plane.ts';
 import { facetNormal } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import type { MeshHealth, RepairReport, Vec3 } from './types.ts';
@@ -6,6 +7,8 @@ import type { MeshHealth, RepairReport, Vec3 } from './types.ts';
 const EDGE_VERTEX_BASE = 2 ** 24; // Up to 15 million indexed vertices under the bounded STL limits.
 const MAX_HOLE_EDGES = 32;
 const MAX_HOLE_DIAMETER = 2;
+const MAX_SLIVER_DIAMETER = 10;
+const MAX_SLIVER_AREA = 1;
 const PLANAR_TOLERANCE = 0.01;
 
 type BoundaryEdge = [number, number];
@@ -160,12 +163,14 @@ function capLoop(kernel: ManifoldToplevel, positions: Float32Array, loop: number
   }
   const length = Math.hypot(...normal);
   if (length === 0) return [];
+  // Small three-edge slivers may be long and narrow. Bound both the span and the added area.
+  const diameter = points.length === 3 && length / 2 <= MAX_SLIVER_AREA ? MAX_SLIVER_DIAMETER : MAX_HOLE_DIAMETER;
   for (let i = 0; i < points.length; i++) {
     const point = points[i];
     const distance = Math.abs(point.reduce((sum, value, axis) => sum + (value - first[axis]) * normal[axis], 0)) / length;
     if (distance > PLANAR_TOLERANCE) return [];
     for (let j = i + 1; j < points.length; j++) {
-      if (Math.hypot(...point.map((value, axis) => value - points[j][axis])) > MAX_HOLE_DIAMETER) return [];
+      if (Math.hypot(...point.map((value, axis) => value - points[j][axis])) > diameter) return [];
     }
   }
   const main = normal.reduce((axis, value, i) => Math.abs(value) > Math.abs(normal[axis]) ? i : axis, 0);
@@ -180,23 +185,98 @@ function capLoop(kernel: ManifoldToplevel, positions: Float32Array, loop: number
   return triangles.flatMap(([a, b, c]) => [vertexId(a), vertexId(reversed ? c : b), vertexId(reversed ? b : c)]);
 }
 
-/** Build a candidate in source coordinates. The worker validates it before offering Apply. */
+/** Find the long edge of a three-vertex T-junction and the vertex that must split it.
+ * The tolerance accounts for float32 positions and limits any change to five microns. */
+function stitchEdge(positions: Float32Array, loop: number[]): { key: number; middle: number } | null {
+  if (loop.length !== 3) return null;
+  for (let i = 0; i < 3; i++) {
+    const a = loop[i] * 3, b = loop[(i + 1) % 3] * 3, c = loop[(i + 2) % 3] * 3;
+    const direction = [0, 1, 2].map((axis) => positions[b + axis] - positions[a + axis]);
+    const relative = direction.map((_, axis) => positions[c + axis] - positions[a + axis]);
+    const lengthSquared = direction.reduce((sum, value) => sum + value * value, 0);
+    const projection = relative.reduce((sum, value, axis) => sum + value * direction[axis], 0) / lengthSquared;
+    if (!(projection > 0 && projection < 1)) continue;
+    const tolerance = Math.min(0.005, Math.max(0.000001, ...direction.map((_, axis) =>
+      Math.max(Math.abs(positions[a + axis]), Math.abs(positions[b + axis]), Math.abs(positions[c + axis])) * 2e-7)));
+    const distance = Math.hypot(...relative.map((value, axis) => value - projection * direction[axis]));
+    if (distance <= tolerance) {
+      // The cap boundary runs opposite the existing face, so look up the reversed edge.
+      return { key: edgeKey(loop[(i + 1) % 3], loop[i]), middle: loop[(i + 2) % 3] };
+    }
+  }
+  return null;
+}
+
+/** Split the existing face that owns each long edge. The new triangles retain its winding.
+ * Process all planned stitches in one pass through the full mesh. */
+function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: RepairReport): Uint32Array {
+  if (!stitches.size) return mesh.indices;
+  const output = new Uint32Array(mesh.indices.length + stitches.size * 3);
+  let length = 0;
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+    if (!stitches.has(edgeKey(a, b)) && !stitches.has(edgeKey(b, c)) && !stitches.has(edgeKey(c, a))) {
+      output[length++] = a;
+      output[length++] = b;
+      output[length++] = c;
+      continue;
+    }
+    const original = [a, b, c];
+    let replacement: number[][] | undefined;
+    for (let edge = 0; edge < 3; edge++) {
+      const from = original[edge], to = original[(edge + 1) % 3];
+      const middle = stitches.get(edgeKey(from, to));
+      if (middle === undefined) continue;
+      replacement ??= [original];
+      const index = replacement.findIndex((face) => face.includes(from) && face.includes(to));
+      const face = replacement[index];
+      const other = face.find((vertex) => vertex !== from && vertex !== to)!;
+      const positions = mesh.positions;
+      const normal = facetNormal(positions, from * 3, to * 3, other * 3);
+      const first = facetNormal(positions, from * 3, middle * 3, other * 3);
+      const second = facetNormal(positions, middle * 3, to * 3, other * 3);
+      if (dot(normal, first) <= 0 || dot(normal, second) <= 0) continue;
+      replacement.splice(index, 1, [from, middle, other], [middle, to, other]);
+      report.stitchedSeams++;
+    }
+    if (replacement) {
+      for (const face of replacement) {
+        output.set(face, length);
+        length += 3;
+      }
+    } else {
+      output.set(original, length);
+      length += 3;
+    }
+  }
+  return output.subarray(0, length);
+}
+
+/** Build a candidate in source millimeters without moving vertices.
+ * The worker validates the serialized candidate before enabling Apply. */
 export function repairMesh(kernel: ManifoldToplevel, original: ParsedStl): { mesh: ParsedStl; report: RepairReport } {
-  const report = { removedZeroArea: 0, removedDuplicates: 0, filledHoles: 0 };
+  const report: RepairReport = { removedZeroArea: 0, removedDuplicates: 0, filledHoles: 0, stitchedSeams: 0 };
   const indices = cleanFaces(original, report);
   const mesh = { ...original, indices, degenerate: false, zeroArea: 0 };
   const { health, edges } = meshHealth(mesh, true);
   if (health.nonManifold || health.boundary > 10_000) return { mesh, report };
   const caps: number[] = [];
+  const stitches = new Map<number, number>();
   for (const loop of boundaryLoops(edges)) {
+    const stitch = stitchEdge(mesh.positions, loop);
+    if (stitch) {
+      stitches.set(stitch.key, stitch.middle);
+      continue;
+    }
     const cap = capLoop(kernel, mesh.positions, loop);
     if (!cap.length) continue;
     caps.push(...cap);
     report.filledHoles++;
   }
-  if (!caps.length) return { mesh, report };
-  const combined = new Uint32Array(indices.length + caps.length);
-  combined.set(indices);
-  combined.set(caps, indices.length);
+  const stitched = stitchFaces(mesh, stitches, report);
+  if (!caps.length) return { mesh: { ...mesh, indices: stitched }, report };
+  const combined = new Uint32Array(stitched.length + caps.length);
+  combined.set(stitched);
+  combined.set(caps, stitched.length);
   return { mesh: { ...mesh, indices: combined }, report };
 }

@@ -93,7 +93,7 @@ export async function editorInteractions(page, downloadPieces) {
   const group = (name) => page.getByRole('group', { name, exact: true });
   const numbers = (name) => group(name).getByRole('spinbutton').evaluateAll((nodes) => nodes.map((node) => Number(node.value)));
   const cube = makeFixture();
-  await page.getByLabel('Binary STL file').setInputFiles({ name: 'original.stl', mimeType: 'model/stl', buffer: cube });
+  await page.getByLabel('Model file').setInputFiles({ name: 'original.stl', mimeType: 'model/stl', buffer: cube });
   await page.getByText('Closed mesh · ready to cut').waitFor();
   await page.getByLabel('Part name').fill('Housing');
   await page.getByLabel('Part name').press('Enter');
@@ -106,7 +106,7 @@ export async function editorInteractions(page, downloadPieces) {
   assert.deepEqual(await readFile(await file.path()), cube);
   await file.delete();
 
-  await button('Camera').click();
+  await button('Clear selection').click();
   await drag(page, [0.48, 0.48], [0.54, 0.55]);
   assert.equal(await row.getAttribute('aria-pressed'), 'false');
   await row.click();

@@ -13,7 +13,8 @@ piece_out/
 ├── docs/
 │   ├── CODE-MAP.md           File layout, ownership, and change guide
 │   ├── DESKTOP-EDITING.md   Interaction design, phase evidence, and format sequence
-│   ├── EDITOR-UPDATE.md      Editor controls, import limits, and validation
+│   ├── EDITOR-RELEASE.md    Current workflow, limits, repair and release checks
+│   ├── EDITOR-UPDATE.md      Earlier STL editing evidence
 │   ├── LOCAL-SETUP.md        Native and Docker setup, checks, and troubleshooting
 │   └── M0-PROTOTYPE.md       Spike procedure, evidence, and remaining decisions
 ├── index.html                Browser entry HTML
@@ -35,7 +36,13 @@ piece_out/
 │   └── mesh/
 │       ├── budget.ts        Retained asset accounting and limits
 │       ├── types.ts         Units, bounds, geometry, and worker message contracts
-│       ├── mesh.worker.ts   Import → prepare → split → export orchestration
+│       ├── mesh.worker.ts   Import, repair, placement, cut, and export transactions
+│       ├── modelFiles.ts   Import routing, native STL passthrough, and source provenance
+│       ├── meshData.ts     Bounded typed buffers and indexed mesh construction
+│       ├── asciiStl.ts     Text STL parser and shared text numeric parsing
+│       ├── obj.ts          Named OBJ meshes and planar polygon triangulation
+│       ├── threeMf.ts      3MF ZIP/XML, component placement, and named build export
+│       ├── placement.ts    Picked-face orientation and exact lowest Z
 │       ├── stl.ts           Binary STL I/O, exact welding, and size limits
 │       ├── kernel.ts        Manifold adapter and split validity checks
 │       ├── plane.ts         Shared preset basis, rotation, projections, and signed plane offsets
@@ -56,7 +63,8 @@ piece_out/
 
 | Change | Start here | Verify |
 | --- | --- | --- |
-| Add ASCII STL or a new format | Add an adapter in `src/mesh/`, then change worker dispatch and the file picker. STL and 3MF have different unit rules. | Round-trip geometry, placement, units, malformed inputs, and file-size limits. |
+| Add or change an import or output format | `modelFiles.ts` routes input and retains provenance. Format modules parse or serialize, `mesh.worker.ts` owns export dispatch, and `App.tsx` exposes the choices. | Round-trip named geometry, world placement, units, malformed inputs, and size limits. |
+| Change face placement or orientation | `Viewport.tsx` picks a facet in asset coordinates, `viewportTools.ts` routes face clicks, and `placement.ts` computes the pose and plate contact in mm. | Check the chosen face's exported normal and minimum Z, then undo and export again. |
 | Change caps, allowable mesh defects, or cut tolerance | `kernel.ts` for partition validation, `repair.ts` for edge diagnostics and cleanup, and `stl.ts` for exact indexing and binary limits. | Inspect exported topology, winding, bounds, and volume with independent fixtures. |
 | Change plane orientation or footprint | `mesh/plane.ts` defines the frame and placement. `kernel.ts` performs global splits. `localCut.ts` measures seam footprints in that frame. | Rotate and translate the prong fixture, then independently inspect exported caps and neighboring geometry. |
 | Change mouse focus, movement, or resizing | `ui/viewportTools.ts` resolves ownership and returns live poses. `Viewport.tsx` draws the handles. `App.tsx` commits scene edits. | Run the mouse-driven production tests, including Shift selection, Escape during a drag, and group export. |
@@ -66,10 +74,10 @@ piece_out/
 
 ## Data and ownership
 
-1. **Import.** The UI passes an immutable browser `File` and a conversion factor in millimeters per file unit. The worker validates the limits and decodes float32 XYZ positions, uint32 triangle indices, and bounds. Exact coincident positions share indices.
+1. **Import.** The UI passes an immutable browser `File` and a conversion factor in millimeters per file unit. The worker validates limits and decodes float32 XYZ positions, uint32 triangle indices, and bounds. 3MF instances compose transforms before unit conversion. OBJ uses named face ranges. Exact coincident positions share indices within each part. The worker retains a binary STL source per part and keeps original STL or eligible text input for unit correction.
 2. **Inspect.** Manifold checks whether the input is a closed solid that can be cut. The worker calculates edge diagnostics for rejected inputs. The viewport receives exact indexed draw geometry and a compact preview. Their appearance is independent of the worker's full-resolution edit input.
 3. **Rotate and cut.** Each part has a stable ID, display name, original filename, immutable asset, XYZ rotation in degrees, and world translation in mm. The viewport and worker rotate about the same bounds-center pivot before translating. The cutter has an axis preset, optional XYZ rotation and in-plane center, and a signed offset along its unit normal. Global mode splits intersected parts. Local mode selects complete cap footprints inside a world-space rectangle. Both validate piece status and volumes before committing. Generated assets keep only the equations of surviving cap surfaces. The worker transforms those equations on a recut and the detailed renderer assigns exact outward normals to matching facets.
-4. **Repair or export.** Repair returns an inspectable proposal and report that the user can apply if it passes validation. Export returns the original millimeter file when there is no transform. Otherwise the worker writes the full posed mesh in millimeters.
+4. **Repair or export.** Repair cleans faces, stitches collinear T-junctions and caps supported small openings. The worker validates the canonical candidate before Apply. Native millimeter STL can reuse original bytes. When a rigid pose or unit conversion is needed, the worker writes full posed coordinates. 3MF and OBJ stream named parts into one file.
 5. **Commit and recover.** A worker handles one job and is terminated after completion or cancellation. The scene owns the retained files and buffer references. Undo and redo share unchanged assets and restore named scene revisions. Undoing a cut also restores its cutter draft.
 
 The STL encoder accepts interleaved kernel vertex properties using the supplied stride. Source and exact preview positions have a stride of three. Keep future precision conversions explicit at this boundary.

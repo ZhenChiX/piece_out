@@ -18,5 +18,5 @@
 ## Development commands
 
 - Use the Node version in `.nvmrc`. Run `npm ci` and `npm run dev` from the repository root.
-- Run `npm test`, `npm run build`, and `npm run test:browser` for the prototype. See `docs/M0-PROTOTYPE.md` for the dense benchmark and `docs/CODE-MAP.md` for module ownership.
+- Run `npm test`, `npm run build`, and `npm run test:browser` for editor changes. See `docs/EDITOR-RELEASE.md` for milestone checks and `docs/CODE-MAP.md` for module ownership.
 - Document units, input/output shape, ownership, and assumptions when adding or changing geometry interfaces. Update the code map when files or responsibilities move.

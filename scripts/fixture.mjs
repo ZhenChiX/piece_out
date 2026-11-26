@@ -75,3 +75,24 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   await writeFile(output, bytes);
   console.log(`Wrote ${bytes.readUInt32LE(80).toLocaleString('en-US')} triangles to ${output}`);
 }
+
+/** Replace one cube facet with a split edge and a zero-area bridge.
+ * Dropping the bridge leaves a three-edge T-junction, matching the reported topology counts. */
+export function makeStitchFixture(options) {
+  const original = makeFixture(options);
+  const first = [0, 1, 2].map((i) => [0, 1, 2].map((axis) => original.readFloatLE(96 + i * 12 + axis * 4)));
+  const [a, b, c] = first;
+  const midpoint = a.map((value, i) => (value + b[i]) / 2);
+  const output = Buffer.alloc(original.length + 100);
+  original.copy(output, 0, 0, 84);
+  output.writeUInt32LE(original.readUInt32LE(80) + 2, 80);
+  original.copy(output, 84, 84 + 50);
+  const replacement = [[a, midpoint, c], [midpoint, b, c], [a, b, midpoint]];
+  for (const [index, vertices] of replacement.entries()) {
+    const offset = original.length - 50 + index * 50 + 12;
+    for (const [corner, vertex] of vertices.entries()) {
+      for (const [axis, value] of vertex.entries()) output.writeFloatLE(value, offset + corner * 12 + axis * 4);
+    }
+  }
+  return output;
+}

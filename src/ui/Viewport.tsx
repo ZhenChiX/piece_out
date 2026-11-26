@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AmbientLight, Box3, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, EdgesGeometry,
-  GridHelper, Group, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial,
+  GridHelper, Group, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, MOUSE,
   PerspectiveCamera, Points, PointsMaterial, Scene, Sphere, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -17,7 +17,7 @@ export type Quality = 'Auto' | 'Full' | 'Fast';
 const FULL_PREVIEW_TRIANGLES = 3_000_000;
 const FAST_ORBIT_TRIANGLES = 1_000_000;
 const NEUTRAL = 0xa5aaa5, POSITIVE = 0xc6ad91, NEGATIVE = 0x83a59b, SELECTED = 0x76bad1, HOVER = 0xffc485;
-type Props = ToolProps & { quality: Quality; frame: number };
+type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null };
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
 type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset };
 type ViewState = {
@@ -208,6 +208,8 @@ export function Viewport(props: Props) {
     const camera = new PerspectiveCamera(40, 1, 0.01, 10_000);
     camera.up.set(0, 0, 1);
     const controls = new OrbitControls(camera, renderer.domElement);
+    // Middle drag always orbits, even when left drag belongs to a model or cutter tool.
+    controls.mouseButtons.MIDDLE = MOUSE.ROTATE;
     const gizmo = new TransformControls(camera, renderer.domElement);
     // The shared pointer router forwards normalized rays only after resolving selection and corner hits.
     gizmo.disconnect();
@@ -235,6 +237,16 @@ export function Viewport(props: Props) {
         ray.params.Points = { threshold: controls.target.distanceTo(camera.position) / 450 };
         const surfaces = [...state.parts.values()].map(({ full, fast }) => exact && full.visible ? full : fast);
         return ray.intersectObjects(surfaces, false)[0]?.object.parent?.userData.id ?? null;
+      },
+      // A placement anchor always comes from the true triangle and its geometric normal.
+      pickFace: (ray) => {
+        const hit = ray.intersectObjects([...state.parts.values()].map(({ full }) => full), false)[0];
+        if (!hit?.face) return null;
+        return {
+          id: hit.object.parent?.userData.id,
+          normal: hit.face.normal.toArray(),
+          point: hit.object.worldToLocal(hit.point.clone()).toArray(),
+        };
       },
       hover: (id) => {
         if (id === state.hovered) return;
@@ -326,7 +338,7 @@ export function Viewport(props: Props) {
     const center = bounds ? centerOf(bounds) : [0, 0, 0];
     state.floor = new GridHelper(size * 5, 40, 0x51584e, 0x343a32);
     state.floor.rotation.x = Math.PI / 2;
-    state.floor.position.set(center[0], center[1], (bounds?.min[2] ?? -12) - size * 0.03);
+    state.floor.position.set(center[0], center[1], 0);
     state.models.parent?.add(state.floor);
   }, [props.parts]);
 
@@ -335,9 +347,15 @@ export function Viewport(props: Props) {
     if (!state) return;
     if (props.cutter || props.locked) state.hovered = null;
     highlight(state, props);
+    if (state.floor?.material instanceof LineBasicMaterial) {
+      // Keep the plate visible through navigation and subdued behind the cutter.
+      state.floor.material.transparent = true;
+      state.floor.material.depthWrite = false;
+      state.floor.material.opacity = props.cutter ? 0.4 : 0.75;
+    }
     applyQuality(state, props);
     const selected = props.parts.filter((part) => props.selection.includes(part.id));
-    const bounds = sceneBounds(selected);
+    const bounds = props.cutter ? props.cutterBounds : sceneBounds(selected);
     const plane = props.cutter ? props.plane : null;
     state.corners = drawPlane(state.plane, plane, bounds);
     if (plane && bounds && state.plane.visible) {
@@ -346,7 +364,7 @@ export function Viewport(props: Props) {
     }
     if (!state.dragging()) {
       state.gizmo.detach();
-      if (bounds && !props.locked && (!props.cutter || state.plane.visible)) {
+      if (bounds && !props.locked && !props.pickingFace && (!props.cutter || state.plane.visible)) {
         if (!plane) {
           state.pivot.quaternion.identity();
           state.pivot.position.fromArray(centerOf(bounds));
@@ -361,7 +379,7 @@ export function Viewport(props: Props) {
       }
     }
     state.render();
-  }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap]);
+  }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap, props.cutterBounds, props.pickingFace]);
 
   useEffect(() => {
     const state = graph.current;

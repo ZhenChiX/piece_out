@@ -25,6 +25,17 @@ export function rotationMatrix(bounds: Bounds, degrees: Vec3, translation: Vec3 
   return matrix;
 }
 
+/** Convert the rotation of a column-major rigid matrix to XYZ degrees.
+ * The matrix retains tiny cosine terms near a 90° pitch. Using them avoids tilting
+ * an exactly aligned face when the Euler representation is nearly singular. */
+export function xyzDegrees(matrix: ArrayLike<number>): Vec3 {
+  const cosPitch = Math.hypot(matrix[0], matrix[4]);
+  const y = Math.atan2(matrix[8], cosPitch);
+  const x = cosPitch > 1e-12 ? Math.atan2(-matrix[9], matrix[10]) : Math.atan2(matrix[6], matrix[5]);
+  const z = cosPitch > 1e-12 ? Math.atan2(-matrix[4], matrix[0]) : 0;
+  return [x * 180 / Math.PI, y * 180 / Math.PI, z * 180 / Math.PI];
+}
+
 /** Apply the same affine transform used by the kernel to an XYZ point. */
 export function transformPoint(matrix: Mat4, point: Vec3): Vec3 {
   const [x, y, z] = point;

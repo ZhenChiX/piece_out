@@ -19,7 +19,7 @@ export const MAX_COORDINATE_MM = 1_000_000;
  * a JS string for each vertex of a dense triangle soup. Coincident vertices are welded
  * without moving them. Near-coincident vertices remain separate.
  */
-class VertexIndex {
+export class VertexIndex {
   private values = new Float32Array(3072);
   private words = new Uint32Array(this.values.buffer);
   private table = new Uint32Array(2048);
@@ -89,9 +89,7 @@ export type ParsedStl = IndexedMesh & { bounds: Bounds; degenerate: boolean; zer
  * and keep the original winding. Bounds and degeneracy are measured after conversion.
  */
 export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number, triangleLimit = MAX_INPUT_TRIANGLES): ParsedStl {
-  if (!Number.isFinite(millimetersPerUnit) || millimetersPerUnit <= 0) {
-    throw new Error('Enter a positive unit conversion.');
-  }
+  checkScale(millimetersPerUnit);
   if (bytes.byteLength < HEADER_BYTES) throw new Error('The file is too short for a binary STL header.');
   const view = new DataView(bytes);
   const triangles = view.getUint32(80, true);
@@ -114,10 +112,7 @@ export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number, tr
     for (let corner = 0; corner < 3; corner++) {
       const offset = corner * 3;
       for (let axis = 0; axis < 3; axis++) {
-        const value = Math.fround(view.getFloat32(start + (offset + axis) * 4, true) * millimetersPerUnit);
-        if (!Number.isFinite(value) || Math.abs(value) > MAX_COORDINATE_MM) {
-          throw new Error('A coordinate is non-finite or exceeds the prototype millimeter limit.');
-        }
+        const value = millimeterCoordinate(view.getFloat32(start + (offset + axis) * 4, true) * millimetersPerUnit);
         coordinates[offset + axis] = value;
         if (value < min[axis]) min[axis] = value;
         if (value > max[axis]) max[axis] = value;
@@ -129,6 +124,20 @@ export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number, tr
   }
 
   return { positions: vertices.positions(), indices, bounds: { min, max }, degenerate: zeroArea > 0, zeroArea };
+}
+
+/** Reject invalid units before multiplying source coordinates. */
+export function checkScale(scale: number): void {
+  if (!Number.isFinite(scale) || scale <= 0) throw new Error('Enter a positive unit conversion.');
+}
+
+/** All editable geometry uses the same finite float32 millimeter coordinates as STL. */
+export function millimeterCoordinate(value: number): number {
+  const rounded = Math.fround(value);
+  if (!Number.isFinite(rounded) || Math.abs(rounded) > MAX_COORDINATE_MM) {
+    throw new Error('A coordinate is non-finite or exceeds the millimeter limit.');
+  }
+  return rounded || 0;
 }
 
 /** Return the unnormalized outward vector of a triangle from its winding. */

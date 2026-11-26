@@ -1,14 +1,16 @@
-import { Euler, Group, MathUtils, PerspectiveCamera, Plane as RayPlane, Quaternion, Raycaster, Vector2, Vector3 } from 'three';
+import { Euler, Group, MathUtils, Matrix4, PerspectiveCamera, Plane as RayPlane, Quaternion, Raycaster, Vector2, Vector3 } from 'three';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { dot, placePlane, planeFrame } from '../mesh/plane.ts';
-import { centerOf } from '../mesh/transform.ts';
-import type { Plane, ScenePart, Vec3 } from '../mesh/types.ts';
+import { centerOf, xyzDegrees } from '../mesh/transform.ts';
+import type { FaceAnchor, PartPose, Plane, ScenePart, Vec3 } from '../mesh/types.ts';
 
 export type Tool = 'move' | 'rotate' | 'size';
-export type Pose = Pick<ScenePart, 'id' | 'translation' | 'rotation'>;
+export type Pose = PartPose;
 export type ToolProps = {
   parts: ScenePart[]; selection: string[]; cutter: boolean; tool: Tool; plane: Plane | null; snap: boolean; locked: boolean;
+  pickingFace: boolean;
+  onFace: (face: FaceAnchor) => void;
   onSelect: (id: string | null, toggle: boolean) => void;
   onPose: (poses: Pose[]) => void;
   onPlane: (plane: Plane) => void;
@@ -17,6 +19,7 @@ export type ToolProps = {
 type Bindings = {
   canvas: HTMLCanvasElement; camera: PerspectiveCamera; orbit: OrbitControls; gizmo: TransformControls; pivot: Group;
   props: () => ToolProps; corners: () => Vector3[]; pick: (ray: Raycaster, exact: boolean) => string | null;
+  pickFace: (ray: Raycaster) => FaceAnchor | null;
   hover: (id: string | null) => void; preview: (poses: Pose[]) => void; render: () => void;
 };
 
@@ -27,8 +30,7 @@ export function xyzQuaternion(degrees: Vec3): Quaternion {
 
 /** The worker consumes XYZ angles in degrees, independently of the current camera. */
 function degreesOf(quaternion: Quaternion): Vec3 {
-  const { x, y, z } = new Euler().setFromQuaternion(quaternion, 'XYZ');
-  return [x, y, z].map(MathUtils.radToDeg) as Vec3;
+  return xyzDegrees(new Matrix4().makeRotationFromQuaternion(quaternion).elements);
 }
 
 /** Rotate each source pivot around the selection center and translate the group as a rigid body. */
@@ -88,7 +90,7 @@ export function bindTools(binding: Bindings) {
     const toggle = event.shiftKey && !props.cutter;
     click = { pointer: event.pointerId, start, toggle, moved: false };
     // Shift always reaches the mesh beneath the handles, including at the pivot.
-    if (toggle || !props.selection.length) return;
+    if (toggle || !props.selection.length || props.pickingFace) return;
     const plane = props.cutter ? props.plane : null;
     if (props.cutter && !plane) return;
     const freeTurn = Boolean(plane && event.shiftKey);
@@ -212,7 +214,10 @@ export function bindTools(binding: Bindings) {
       const props = binding.props();
       if (!candidate.moved && !props.locked && !props.cutter) {
         pointRay(event);
-        binding.props().onSelect(binding.pick(ray, true), candidate.toggle);
+        if (props.pickingFace) {
+          const face = binding.pickFace(ray);
+          if (face && props.selection.includes(face.id)) props.onFace(face);
+        } else props.onSelect(binding.pick(ray, true), candidate.toggle);
       }
     }
   }
@@ -229,7 +234,8 @@ export function bindTools(binding: Bindings) {
       const cutter = binding.props().cutter;
       const id = cutter ? null : binding.pick(ray, false);
       binding.hover(id);
-      canvas.style.cursor = cutter || gizmo.object && gizmo.axis ? 'grab' : id ? 'pointer' : '';
+      canvas.style.cursor = binding.props().pickingFace
+        ? 'crosshair' : cutter || gizmo.object && gizmo.axis ? 'grab' : id ? 'pointer' : '';
     });
   }
 

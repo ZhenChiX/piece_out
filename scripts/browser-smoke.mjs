@@ -6,6 +6,7 @@ import { extname, resolve, sep } from 'node:path';
 import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { PerspectiveCamera, Vector3 } from 'three';
+import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
 import { editorInteractions } from './editor-interactions.mjs';
 import { makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
@@ -68,7 +69,7 @@ async function inWorkspace(browser, origin, mount, run, display = {}) {
   page.on('pageerror', (error) => pageErrors.push(error.message));
   try {
     await page.goto(origin + mount);
-    await page.getByRole('heading', { name: 'Plane cut' }).waitFor();
+    await page.getByRole('heading', { name: 'Print prep' }).waitFor();
     await page.locator('canvas').waitFor();
     await run(page, context);
     assert.deepEqual(external, [], 'the built app attempted requests off-origin');
@@ -173,11 +174,11 @@ async function smoke(browser, origin) {
     await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, null, { timeout: 5_000 });
   });
   await inWorkspace(browser, origin, '/piece_out/', async (page) => {
-    const file = page.getByLabel('Binary STL file', { exact: true });
+    const file = page.getByLabel('Model file', { exact: true });
     const cube = makeFixture({ units: 25.4 });
     await file.setInputFiles({ name: 'cube.stl', mimeType: 'model/stl', buffer: cube });
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
-    await page.getByLabel('STL units').selectOption('inches');
+    await page.getByLabel('Import units').selectOption('inches');
     await page.getByRole('button', { name: 'Reopen current file with these units' }).click();
     await page.getByText('40 × 40 × 40 mm', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Cutter', exact: true }).click();
@@ -229,12 +230,15 @@ async function smoke(browser, origin) {
     assert.equal(await parts.getByRole('listitem').count(), 2);
     await page.getByRole('button', { name: 'Redo', exact: true }).click();
     assert.equal(await parts.getByRole('listitem').count(), 3);
-    await page.getByLabel('STL units').selectOption('millimeters');
+    await page.getByLabel('Import units').selectOption('millimeters');
 
     await file.setInputFiles({ name: 'open.stl', mimeType: 'model/stl', buffer: makeFixture({ omitLast: true }) });
     await page.getByText(/mesh must be closed/i).waitFor();
-    assert.ok(await page.getByRole('button', { name: 'Edit cutting plane' }).isDisabled());
+    await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    assert.ok(await page.getByRole('button', { name: 'Split model' }).isDisabled());
+    await page.getByText(/Repair a selected mesh in Model/).waitFor();
     assert.equal(await page.getByTestId('download-positive').count(), 0);
+    await page.getByRole('button', { name: 'Model', exact: true }).click();
 
     const small = makeFixture({ size: 1, omitLast: true });
     const previous = Buffer.from(small.subarray(84, 134));
@@ -244,8 +248,8 @@ async function smoke(browser, origin) {
     await file.setInputFiles({ name: 'repair.stl', mimeType: 'model/stl', buffer: damaged });
     await page.getByText(/zero-area triangles must be repaired/i).waitFor();
     await page.getByRole('button', { name: 'Repair mesh' }).click();
-    await page.getByText(/Removed 1 zero-area faces/).waitFor();
-    assert.ok(await page.getByRole('button', { name: 'Edit cutting plane' }).isDisabled());
+    await page.getByText(/Removed 1 zero-area face/).waitFor();
+    assert.ok(await page.getByRole('button', { name: 'Apply repair' }).isEnabled());
     await page.getByRole('button', { name: 'Apply repair' }).click();
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
     assert.ok(await page.getByRole('button', { name: 'Edit cutting plane' }).isEnabled());
@@ -261,11 +265,11 @@ async function benchmark(browser, origin, name, run) {
   await inWorkspace(browser, origin, '/piece_out/', async (page) => {
     const expected = triangles.toLocaleString('en-US');
     console.log(`Running ${name} fixture, repetition ${run}…`);
-    await page.getByLabel('Binary STL file', { exact: true }).setInputFiles(file);
+    await page.getByLabel('Model file', { exact: true }).setInputFiles(file);
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
     assert.equal(await page.getByTestId('source-triangles').textContent(), expected);
     await page.waitForFunction((count) => window.maxDrawnIndices === count, triangles * 3);
-    if (name === '3m') assert.ok(await page.getByText(/Large STL \(/).isVisible());
+    if (name === '3m') assert.ok(await page.getByText(/Large mesh/).isVisible());
     if (name === '2m' && run === 1) {
       const quality = page.getByRole('combobox', { name: 'Viewport detail' });
       await page.evaluate(() => { window.maxDrawnIndices = 0; });
@@ -328,6 +332,7 @@ try {
   console.log(`Chromium ${browser.version()}`);
   await smoke(browser, origin);
   await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
+  await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
   await inWorkspace(browser, origin, '/', async (page) => {
     await page.getByRole('button', { name: 'Load sample' }).click();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
@@ -337,6 +342,8 @@ try {
   }, { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
 
   if (dense) {
+    await inWorkspace(browser, origin, '/piece_out/', denseRepair);
+    await inWorkspace(browser, origin, '/piece_out/', denseThreeMf);
     for (const name of Object.keys(sizes)) {
       for (let run = 1; run <= repeats; run++) await benchmark(browser, origin, name, run);
     }

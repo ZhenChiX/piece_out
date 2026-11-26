@@ -1,6 +1,6 @@
 # Codex playbook for FDM Miniature Print Prep
 
-Draft v0.1 · 25 November 2026
+Updated for the editor foundation release · 26 November 2026
 
 Keep [PROJECT_SPEC.md](PROJECT_SPEC.md) at the GitHub repository root as the source of truth for product scope and acceptance criteria. Use this playbook to set up Codex and write one milestone prompt at a time. The prompts below are ready to paste when you are ready to open the corresponding task.
 
@@ -38,7 +38,7 @@ For day-to-day work, start with **GPT‑6.2 Sol at Medium**. Use **GPT‑6.2 Ast
 Read AGENTS.md if present, PROJECT_SPEC.md, and the issue below. Inspect
 the current repo and work within the scope of this task.
 
-Issue and milestone: [issue link or number, M0–M4]
+Issue and milestone: [issue link or milestone from PROJECT_SPEC.md]
 Outcome: [one user-visible result or one decision supported by evidence]
 Scope: [what this task includes and which behavior it should preserve]
 Relevant context: [files, tests, decisions, and known issues]
@@ -59,35 +59,20 @@ is unverified, state exactly what evidence is missing.
 
 For an iteration after a failed attempt, keep the same issue and append the actual fixture, command or UI steps, observed result, expected result, and the last verified commit. Ask Codex to isolate the cause and verify a focused correction. If the fix reveals a design tradeoff, add a short decision with the options, evidence, and consequence. Use the updated issue on the next attempt. [OpenAI guide to defining goals and finish conditions](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex)
 
-## Paste-ready first prompt · M0 planning only
+## Paste-ready prompt · Manual hybrid-support pilot
 
 ~~~text
-Work on M0 planning for the FDM Miniature Print Prep website.
-Read PROJECT_SPEC.md and AGENTS.md if present. This task is documentation
-only. Do not write application code, install dependencies, set up CI,
-or deploy anything.
+Read PROJECT_SPEC.md, AGENTS.md, and docs/CODE-MAP.md. Start from the current
+test_branch. Define one manual placement workflow and a fixture with a face,
+fingers, or folds that could be scarred during support removal.
 
-Produce a reviewable technical spike plan covering:
+Reuse world millimeters and the Z = 0 build plate. Propose editable tapered
+contacts, clearance checks, and one shared path to the plate. Keep model and
+support geometry independently selectable and exportable together in 3MF.
 
-1. A fixture matrix for 2M and 3M decoded triangles. Include a clean,
-   dense miniature, an input with representative mesh defects, a
-   multi-object or instanced 3MF, and a reproducible synthetic fixture.
-   Specify units, mesh validity and expected results where known.
-2. The browser benchmark protocol from the spec. Identify what will be
-   measured for import, viewport, full-resolution plane cut, export and
-   cancellation. Define the hardware and browser details to capture.
-3. The geometry-kernel candidates and a small test that can distinguish
-   them on correctness, peak memory and time. Include a supported-input
-   policy for imperfect meshes and a fallback worth evaluating.
-4. The first implementation issue with scope, fixtures and explicit
-   pass/fail checks. Target a narrow end-to-end proof on the dense
-   fixtures before building the full editor. Keep support generation
-   outside that issue.
-5. A short list of unresolved product decisions. Mark proposed targets,
-   known facts and assumptions awaiting a benchmark or physical print.
-
-Done when the spike plan gives another Codex session enough information
-to execute a narrowly scoped benchmark and report reproducible results.
-Keep the result in the conversation unless this task identifies a repo
-document to update.
+Record the fixture, reference printer profile, and expected toolpaths before
+implementing. Verify edit, cancel, undo, and export through the browser. In
+OrcaSlicer, confirm units, named objects, placement, and support clearances.
+Compare physical print results only after defining the stock and tuned organic
+baselines. Record which observations are from code, toolpaths, or prints.
 ~~~

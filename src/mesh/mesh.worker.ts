@@ -3,14 +3,18 @@ import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import { assetBytes, SCENE_BYTES } from './budget.ts';
 import { createSolid, loadKernel, splitIntersected } from './kernel.ts';
 import { splitLocal } from './localCut.ts';
+import { importModel, modelStem, stlFile } from './modelFiles.ts';
+import { writeObj } from './obj.ts';
+import { writeThreeMf } from './threeMf.ts';
 import { createDetail, createPreview } from './preview.ts';
 import { meshHealth, repairMesh } from './repair.ts';
 import { sampleStl } from './sample.ts';
 import { MAX_INPUT_TRIANGLES, MAX_OUTPUT_TRIANGLES, readBinaryStl, stlBytes, writeBinaryStl } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
+import { platePose } from './placement.ts';
 import { planeFrame, projectedRange, transformCap } from './plane.ts';
 import { rotationMatrix } from './transform.ts';
-import type { CapPlane, Inspection, Job, MeshAsset, Plane, Source, SplitResult, Target, WorkerReply } from './types.ts';
+import type { CapPlane, ExportFormat, Inspection, Job, MeshAsset, Plane, Source, SplitResult, Target, WorkerReply } from './types.ts';
 
 const worker = self as DedicatedWorkerGlobalScope;
 
@@ -105,7 +109,7 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     const cutMs = performance.now() - started;
     reply({ kind: 'progress', label: 'Preparing both STL downloads…' });
     const exportStarted = performance.now();
-    const name = target.name.replace(/\.stl$/i, '');
+    const name = modelStem(target.name) || 'Part';
     const positive = await fromKernel(halves[0], `${name}-positive.stl`, caps);
     const negative = await fromKernel(halves[1], `${name}-negative.stl`, caps);
     const result: SplitResult = { id: target.id, pieces: [positive, negative] };
@@ -117,12 +121,10 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
   }
 }
 
-/** Bake the committed rigid pose and unit conversion into a named millimeter STL. */
-async function exportTarget(target: Target): Promise<File> {
-  if (!target.rotation.some(Boolean) && !target.translation.some(Boolean) && target.source.millimetersPerUnit === 1) {
-    return new File([target.source.file], target.name, { type: 'model/stl' });
-  }
+/** Decode one authoritative part and bake its committed XYZ pose in world millimeters. */
+async function posedMesh(target: Target): Promise<ParsedStl> {
   const mesh = await decode(target.source);
+  if (!target.rotation.some(Boolean) && !target.translation.some(Boolean)) return mesh;
   const matrix = rotationMatrix(mesh.bounds, target.rotation, target.translation);
   for (let i = 0; i < mesh.positions.length; i += 3) {
     const x = mesh.positions[i], y = mesh.positions[i + 1], z = mesh.positions[i + 2];
@@ -130,12 +132,29 @@ async function exportTarget(target: Target): Promise<File> {
     mesh.positions[i + 1] = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
     mesh.positions[i + 2] = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
   }
-  return stlFile(target.name, writeBinaryStl(mesh));
+  return mesh;
 }
 
-/** Use the browser STL media type for generated files and exports. */
-function stlFile(name: string, bytes: ArrayBuffer): File {
-  return new File([bytes], name, { type: 'model/stl' });
+/** Original mm STL bytes are reusable. Scene packages stream posed parts through one writer. */
+async function exportTargets(targets: Target[], format: ExportFormat): Promise<File[]> {
+  if (format === 'stl') {
+    const files: File[] = [];
+    for (const target of targets) {
+      const { source, rotation, translation, name } = target;
+      if (!rotation.some(Boolean) && !translation.some(Boolean) && source.millimetersPerUnit === 1) {
+        files.push(new File([source.file], name, { type: 'model/stl' }));
+      } else {
+        files.push(stlFile(name, writeBinaryStl(await posedMesh(target))));
+      }
+    }
+    return files;
+  }
+  async function* namedParts() {
+    for (const target of targets) yield { name: modelStem(target.name) || 'Part', mesh: await posedMesh(target) };
+  }
+  const content = await (format === '3mf' ? writeThreeMf : writeObj)(namedParts());
+  const stem = targets.length === 1 ? modelStem(targets[0].name) || 'part' : 'piece-out-parts';
+  return [new File([content], stem + '.' + format, { type: content.type })];
 }
 
 /** Keep job errors readable across the worker boundary. */
@@ -147,10 +166,25 @@ function messageOf(error: unknown): string {
 worker.onmessage = async ({ data }: MessageEvent<Job>) => {
   try {
     if (data.kind === 'export') {
-      reply({ kind: 'progress', label: 'Preparing STL download…' });
-      const files: File[] = [];
-      for (const target of data.targets) files.push(await exportTarget(target));
-      reply({ kind: 'exported', files });
+      const format = data.format ?? 'stl';
+      reply({ kind: 'progress', label: 'Preparing ' + format.toUpperCase() + ' download…' });
+      reply({ kind: 'exported', files: await exportTargets(data.targets, format) });
+      return;
+    }
+    if (data.kind === 'place') {
+      reply({ kind: 'progress', label: 'Measuring build plate contact…' });
+      const placed = [];
+      let lowest = Infinity;
+      for (const target of data.targets) {
+        const result = platePose(await decode(target.source), target, data.face?.id === target.id ? data.face : undefined);
+        placed.push(result.pose);
+        lowest = Math.min(lowest, result.minZ);
+      }
+      // The group moves vertically as a unit. XY placement and relative spacing stay intact.
+      const poses = placed.map((pose) => ({
+        ...pose, translation: [pose.translation[0], pose.translation[1], pose.translation[2] - lowest] as typeof pose.translation,
+      }));
+      reply({ kind: 'placed', poses });
       return;
     }
     const kernel = await loadKernel(wasmUrl);
@@ -177,23 +211,34 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       const original = await decode(data.target.source);
       const { mesh, report } = repairMesh(kernel, original);
       if (!Object.values(report).some(Boolean)) throw new Error('No supported repair was found. Larger holes and complex edge defects need an external mesh editor.');
-      const source = {
-        file: stlFile(data.target.source.file.name, writeBinaryStl(mesh)),
-        millimetersPerUnit: 1, generated: true,
+      const imported = data.target.source.imported;
+      const source: Source = {
+        file: stlFile(data.target.name, writeBinaryStl(mesh)), millimetersPerUnit: 1, generated: true,
+        imported: imported && { ...imported, unitsFile: undefined },
+        caps: data.target.source.caps,
       };
       // Decode the proposed STL so the bounds, pivot, and vertex buffers match future jobs.
       const asset = await inspect(kernel, source, await decode(source), 0);
       reply({ kind: 'repaired', id: data.target.id, asset, report }, [asset]);
       return;
     }
-    reply({ kind: 'progress', label: 'Reading binary STL…' });
-    const source = data.kind === 'sample' ? { file: sampleStl(), millimetersPerUnit: 1 } : data.source;
+    reply({ kind: 'progress', label: 'Reading model geometry…' });
     const started = performance.now();
-    const mesh = await decode(source);
-    const readMs = performance.now() - started;
-    reply({ kind: 'progress', label: 'Checking mesh topology and building previews…' });
-    const asset = await inspect(kernel, source, mesh, readMs);
-    reply({ kind: 'opened', asset, replaceId: data.kind === 'open' ? data.replaceId : undefined }, [asset]);
+    const file = data.kind === 'sample' ? sampleStl() : data.file;
+    const { parts, notice } = await importModel(file, data.kind === 'sample' ? 1 : data.millimetersPerUnit);
+    const assets: MeshAsset[] = [];
+    let bytes = 0, readMs = performance.now() - started;
+    for (const { source, mesh } of parts) {
+      reply({ kind: 'progress', label: 'Checking mesh topology and building previews…' });
+      const asset = await inspect(kernel, source, mesh, readMs);
+      bytes += assetBytes(asset);
+      if (bytes > SCENE_BYTES) throw new Error('The imported parts exceed the scene memory budget.');
+      assets.push(asset);
+      readMs = 0;
+    }
+    const replaceId = data.kind === 'open' ? data.replaceId : undefined;
+    if (replaceId && assets.length !== 1) throw new Error('Unit correction applies to one STL or OBJ part.');
+    reply({ kind: 'opened', assets, replaceId, notice }, assets);
   } catch (error) {
     reply({ kind: 'error', message: messageOf(error) });
   }
