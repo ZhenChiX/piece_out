@@ -1,0 +1,55 @@
+import type { Mat4 } from 'manifold-3d';
+import type { Bounds, Vec3 } from './types.ts';
+
+/** Find the rotation pivot from the source bounds in millimeters. */
+export function centerOf({ min, max }: Bounds): Vec3 {
+  return [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+}
+
+/** Match Three.js's XYZ Euler order and rotate around the model's own center. */
+export function rotationMatrix(bounds: Bounds, degrees: Vec3): Mat4 {
+  const [x, y, z] = degrees.map((value) => value * Math.PI / 180);
+  const a = Math.cos(x), b = Math.sin(x);
+  const c = Math.cos(y), d = Math.sin(y);
+  const e = Math.cos(z), f = Math.sin(z);
+  const matrix: Mat4 = [
+    c * e, a * f + b * e * d, b * f - a * e * d, 0,
+    -c * f, a * e - b * f * d, b * e + a * f * d, 0,
+    d, -b * c, a * c, 0,
+    0, 0, 0, 1,
+  ];
+  const pivot = centerOf(bounds);
+  for (let i = 0; i < 3; i++) {
+    matrix[i + 12] = pivot[i] - matrix[i] * pivot[0] - matrix[i + 4] * pivot[1] - matrix[i + 8] * pivot[2];
+  }
+  return matrix;
+}
+
+/** Apply the same affine transform used by the kernel to an XYZ point. */
+export function transformPoint(matrix: Mat4, point: Vec3): Vec3 {
+  const [x, y, z] = point;
+  return [
+    matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12],
+    matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13],
+    matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14],
+  ];
+}
+
+/** Enclose all eight transformed corners. The kernel later checks actual intersections. */
+export function rotatedBounds(bounds: Bounds, rotation: Vec3): Bounds {
+  if (!rotation.some(Boolean)) return bounds;
+  const matrix = rotationMatrix(bounds, rotation);
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const x of [bounds.min[0], bounds.max[0]]) {
+    for (const y of [bounds.min[1], bounds.max[1]]) {
+      for (const z of [bounds.min[2], bounds.max[2]]) {
+        transformPoint(matrix, [x, y, z]).forEach((value, i) => {
+          min[i] = Math.min(min[i], value);
+          max[i] = Math.max(max[i], value);
+        });
+      }
+    }
+  }
+  return { min, max };
+}

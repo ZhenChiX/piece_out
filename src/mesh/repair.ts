@@ -1,0 +1,202 @@
+import type { ManifoldToplevel } from 'manifold-3d';
+import { facetNormal } from './stl.ts';
+import type { ParsedStl } from './stl.ts';
+import type { MeshHealth, RepairReport, Vec3 } from './types.ts';
+
+const EDGE_VERTEX_BASE = 2 ** 24; // Up to 15 million indexed vertices under the bounded STL limits.
+const MAX_HOLE_EDGES = 32;
+const MAX_HOLE_DIAMETER = 2;
+const PLANAR_TOLERANCE = 0.01;
+
+type BoundaryEdge = [number, number];
+
+/** Compute exact zero-area status from the stored coordinate precision. */
+function zeroArea(positions: Float32Array, a: number, b: number, c: number): boolean {
+  return facetNormal(positions, a * 3, b * 3, c * 3).every((component) => component === 0);
+}
+
+/**
+ * Count edges by sorted vertex pair and winding. Numeric keys stay exact in double
+ * precision and avoid allocating one JS object per edge in a dense input.
+ */
+export function meshHealth(mesh: ParsedStl, collectBoundary = false): { health: MeshHealth; edges: BoundaryEdge[] } {
+  const keys = new Float64Array(mesh.indices.length);
+  let size = 0;
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+    if (mesh.degenerate && zeroArea(mesh.positions, a, b, c)) continue;
+    keys[size++] = edgeKey(a, b);
+    keys[size++] = edgeKey(b, c);
+    keys[size++] = edgeKey(c, a);
+  }
+  const used = keys.subarray(0, size);
+  used.sort();
+  const health = { zeroArea: mesh.zeroArea ?? 0, boundary: 0, nonManifold: 0 };
+  const edges: BoundaryEdge[] = [];
+  for (let i = 0; i < used.length;) {
+    const key = Math.floor(used[i] / 2);
+    let end = i + 1;
+    while (end < used.length && Math.floor(used[end] / 2) === key) end++;
+    if (end === i + 1) {
+      health.boundary++;
+      if (collectBoundary && edges.length <= 10_000) {
+        const low = Math.floor(key / EDGE_VERTEX_BASE), high = key % EDGE_VERTEX_BASE;
+        // Reverse the remaining face edge so a cap winds against it.
+        edges.push(used[i] % 2 ? [low, high] : [high, low]);
+      }
+    } else if (end !== i + 2 || used[i] === used[i + 1]) {
+      health.nonManifold++;
+    }
+    i = end;
+  }
+  return { health, edges };
+}
+
+/** Pack an ordered vertex pair and its direction into an exact integer. */
+function edgeKey(from: number, to: number): number {
+  return 2 * (Math.min(from, to) * EDGE_VERTEX_BASE + Math.max(from, to)) + Number(from > to);
+}
+
+/** Return a cyclically normalized, winding-preserving triangle key. */
+function rotateToSmallest(a: number, b: number, c: number): Vec3 {
+  if (b < a && b < c) return [b, c, a];
+  if (c < a && c < b) return [c, a, b];
+  return [a, b, c];
+}
+
+/** Remove exactly collapsed and same-winding duplicate triangles, preserving vertex positions. */
+function cleanFaces(mesh: ParsedStl, report: RepairReport): Uint32Array {
+  const output = new Uint32Array(mesh.indices.length);
+  const capacity = 2 ** Math.ceil(Math.log2(Math.max(2, mesh.indices.length / 2)));
+  const table = new Uint32Array(capacity);
+  let length = 0;
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+    if (zeroArea(mesh.positions, a, b, c)) {
+      report.removedZeroArea++;
+      continue;
+    }
+    const [x, y, z] = rotateToSmallest(a, b, c);
+    let slot = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & (capacity - 1);
+    while (table[slot]) {
+      const previous = table[slot] - 1;
+      if (output[previous] === x && output[previous + 1] === y && output[previous + 2] === z) break;
+      slot = (slot + 1) & (capacity - 1);
+    }
+    if (table[slot]) {
+      report.removedDuplicates++;
+      continue;
+    }
+    table[slot] = length + 1;
+    output[length++] = x;
+    output[length++] = y;
+    output[length++] = z;
+  }
+  return output.subarray(0, length);
+}
+
+/** Extract unbranched, closed loops with a unique incoming and outgoing edge at every vertex. */
+function boundaryLoops(edges: BoundaryEdge[]): number[][] {
+  const next = new Map<number, number>();
+  const incoming = new Set<number>();
+  for (const [from, to] of edges) {
+    if (next.has(from) || incoming.has(to)) return [];
+    next.set(from, to);
+    incoming.add(to);
+  }
+  const loops: number[][] = [];
+  while (next.size) {
+    const first = next.keys().next().value!;
+    const loop = [first];
+    let vertex = first;
+    while (next.has(vertex)) {
+      const following = next.get(vertex)!;
+      next.delete(vertex);
+      vertex = following;
+      if (vertex === first) {
+        if (loop.length >= 3 && loop.length <= MAX_HOLE_EDGES) loops.push(loop);
+        break;
+      }
+      loop.push(vertex);
+    }
+  }
+  return loops;
+}
+
+type Point2 = [number, number];
+
+/** Reject projected loops whose non-neighboring edges cross or touch. */
+function isSimpleLoop(points: Point2[]): boolean {
+  const orientation = (a: Point2, b: Point2, c: Point2) =>
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i], b = points[(i + 1) % points.length];
+    for (let j = i + 2; j < points.length; j++) {
+      if (i === 0 && j === points.length - 1) continue;
+      const c = points[j], d = points[(j + 1) % points.length];
+      const boundsOverlap = [0, 1].every((axis) =>
+        Math.max(Math.min(a[axis], b[axis]), Math.min(c[axis], d[axis])) <=
+        Math.min(Math.max(a[axis], b[axis]), Math.max(c[axis], d[axis])));
+      if (boundsOverlap && orientation(a, b, c) * orientation(a, b, d) <= 0 &&
+          orientation(c, d, a) * orientation(c, d, b) <= 0) return false;
+    }
+  }
+  return true;
+}
+
+/** Triangulate only small planar holes with a consistent boundary and no vertex movement. */
+function capLoop(kernel: ManifoldToplevel, positions: Float32Array, loop: number[]): number[] {
+  const points = loop.map((index): Vec3 => [
+    positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2],
+  ]);
+  const [first] = points;
+  const normal: Vec3 = [0, 0, 0];
+  for (let i = 1; i + 1 < points.length; i++) {
+    const a = points[i].map((value, j) => value - first[j]);
+    const b = points[i + 1].map((value, j) => value - first[j]);
+    normal[0] += a[1] * b[2] - a[2] * b[1];
+    normal[1] += a[2] * b[0] - a[0] * b[2];
+    normal[2] += a[0] * b[1] - a[1] * b[0];
+  }
+  const length = Math.hypot(...normal);
+  if (length === 0) return [];
+  for (let i = 0; i < points.length; i++) {
+    const point = points[i];
+    const distance = Math.abs(point.reduce((sum, value, axis) => sum + (value - first[axis]) * normal[axis], 0)) / length;
+    if (distance > PLANAR_TOLERANCE) return [];
+    for (let j = i + 1; j < points.length; j++) {
+      if (Math.hypot(...point.map((value, axis) => value - points[j][axis])) > MAX_HOLE_DIAMETER) return [];
+    }
+  }
+  const main = normal.reduce((axis, value, i) => Math.abs(value) > Math.abs(normal[axis]) ? i : axis, 0);
+  const u = (main + 1) % 3, v = (main + 2) % 3;
+  const reversed = normal[main] < 0;
+  const ordered = reversed ? [...points].reverse() : points;
+  const projected = ordered.map((point): Point2 => [point[u] - first[u], point[v] - first[v]]);
+  if (!isSimpleLoop(projected)) return [];
+  const triangles = kernel.triangulate([projected]);
+  if (triangles.length !== loop.length - 2) return [];
+  const vertexId = (index: number) => loop[reversed ? loop.length - 1 - index : index];
+  return triangles.flatMap(([a, b, c]) => [vertexId(a), vertexId(reversed ? c : b), vertexId(reversed ? b : c)]);
+}
+
+/** Build a candidate in source coordinates. The worker validates it before offering Apply. */
+export function repairMesh(kernel: ManifoldToplevel, original: ParsedStl): { mesh: ParsedStl; report: RepairReport } {
+  const report = { removedZeroArea: 0, removedDuplicates: 0, filledHoles: 0 };
+  const indices = cleanFaces(original, report);
+  const mesh = { ...original, indices, degenerate: false, zeroArea: 0 };
+  const { health, edges } = meshHealth(mesh, true);
+  if (health.nonManifold || health.boundary > 10_000) return { mesh, report };
+  const caps: number[] = [];
+  for (const loop of boundaryLoops(edges)) {
+    const cap = capLoop(kernel, mesh.positions, loop);
+    if (!cap.length) continue;
+    caps.push(...cap);
+    report.filledHoles++;
+  }
+  if (!caps.length) return { mesh, report };
+  const combined = new Uint32Array(indices.length + caps.length);
+  combined.set(indices);
+  combined.set(caps, indices.length);
+  return { mesh: { ...mesh, indices: combined }, report };
+}

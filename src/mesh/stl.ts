@@ -2,9 +2,16 @@ import type { Bounds, IndexedMesh, Vec3 } from './types.ts';
 
 const HEADER_BYTES = 84;
 const FACET_BYTES = 50;
-export const MAX_INPUT_TRIANGLES = 3_200_000;
+export const MAX_INPUT_TRIANGLES = 3_000_000;
 export const MAX_OUTPUT_TRIANGLES = 5_000_000;
-export const MAX_STL_BYTES = HEADER_BYTES + MAX_INPUT_TRIANGLES * FACET_BYTES;
+export const LARGE_STL_BYTES = 100_000_000;
+
+/** Each binary facet occupies 50 bytes after the fixed 84-byte header. */
+export function stlBytes(triangles: number): number {
+  return HEADER_BYTES + triangles * FACET_BYTES;
+}
+
+export const MAX_STL_BYTES = stlBytes(MAX_INPUT_TRIANGLES);
 const MAX_COORDINATE_MM = 1_000_000;
 
 /**
@@ -75,24 +82,24 @@ class VertexIndex {
   }
 }
 
-export type ParsedStl = IndexedMesh & { bounds: Bounds; degenerate: boolean };
+export type ParsedStl = IndexedMesh & { bounds: Bounds; degenerate: boolean; zeroArea?: number };
 
 /**
  * Decode fixed-width binary STL records, discard advisory facet normals and attributes,
  * and keep the original winding. Bounds and degeneracy are measured after conversion.
  */
-export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number): ParsedStl {
+export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number, triangleLimit = MAX_INPUT_TRIANGLES): ParsedStl {
   if (!Number.isFinite(millimetersPerUnit) || millimetersPerUnit <= 0) {
     throw new Error('Enter a positive unit conversion.');
   }
   if (bytes.byteLength < HEADER_BYTES) throw new Error('The file is too short for a binary STL header.');
   const view = new DataView(bytes);
   const triangles = view.getUint32(80, true);
-  if (!triangles || HEADER_BYTES + triangles * FACET_BYTES !== bytes.byteLength) {
+  if (!triangles || stlBytes(triangles) !== bytes.byteLength) {
     throw new Error('Expected a nonempty binary STL with a complete triangle table.');
   }
-  if (triangles > MAX_INPUT_TRIANGLES) {
-    throw new Error(`This prototype accepts up to ${MAX_INPUT_TRIANGLES.toLocaleString()} triangles.`);
+  if (triangles > triangleLimit) {
+    throw new Error(`This prototype accepts up to ${triangleLimit.toLocaleString()} triangles.`);
   }
 
   const indices = new Uint32Array(triangles * 3);
@@ -100,7 +107,7 @@ export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number): P
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
   const coordinates = new Float32Array(9);
-  let degenerate = false;
+  let zeroArea = 0;
 
   for (let triangle = 0; triangle < triangles; triangle++) {
     const start = HEADER_BYTES + triangle * FACET_BYTES + 12;
@@ -117,17 +124,15 @@ export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number): P
       }
       indices[triangle * 3 + corner] = vertices.add(coordinates[offset], coordinates[offset + 1], coordinates[offset + 2]);
     }
-    if (!degenerate) {
-      const [nx, ny, nz] = facetNormal(coordinates, 0, 3, 6);
-      degenerate = nx === 0 && ny === 0 && nz === 0;
-    }
+    const [nx, ny, nz] = facetNormal(coordinates, 0, 3, 6);
+    if (nx === 0 && ny === 0 && nz === 0) zeroArea++;
   }
 
-  return { positions: vertices.positions(), indices, bounds: { min, max }, degenerate };
+  return { positions: vertices.positions(), indices, bounds: { min, max }, degenerate: zeroArea > 0, zeroArea };
 }
 
 /** Return the unnormalized outward vector of a triangle from its winding. */
-function facetNormal(positions: Float32Array, a: number, b: number, c: number): Vec3 {
+export function facetNormal(positions: Float32Array, a: number, b: number, c: number): Vec3 {
   const ux = positions[b] - positions[a];
   const uy = positions[b + 1] - positions[a + 1];
   const uz = positions[b + 2] - positions[a + 2];
@@ -143,7 +148,7 @@ export function writeBinaryStl(mesh: IndexedMesh, stride = 3): ArrayBuffer {
   if (!triangles || triangles > MAX_OUTPUT_TRIANGLES) {
     throw new Error('The piece is empty or exceeds the STL output limit.');
   }
-  const bytes = new ArrayBuffer(HEADER_BYTES + triangles * FACET_BYTES);
+  const bytes = new ArrayBuffer(stlBytes(triangles));
   const view = new DataView(bytes);
   new Uint8Array(bytes).set(new TextEncoder().encode('Piece Out | binary STL | millimeters'));
   view.setUint32(80, triangles, true);

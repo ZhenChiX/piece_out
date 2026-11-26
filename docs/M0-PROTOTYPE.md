@@ -1,5 +1,7 @@
 # M0 prototype
 
+This page records the original feasibility spike. See the [editor update](EDITOR-UPDATE.md) for current behavior and file limits.
+
 ## Scope and acceptance
 
 The first spike opens a closed binary STL, displays an orbitable preview, performs an axis-aligned global plane split on the full model, and exports two capped binary STLs in millimeters. Manifold WASM is the first kernel candidate. ASCII STL, 3MF, density editing, advanced cutters and supports belong to later work.

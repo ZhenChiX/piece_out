@@ -2,9 +2,9 @@
 
 A browser-based tool for preparing detailed miniatures for FDM printing. The workflow is to open a mesh, inspect its scale and surface, adjust mesh density, split it into parts that print in better orientations, and export the results to a slicer. An experimental support tool will combine shared FDM-style branches with tapered, resin-inspired contact tips.
 
-**Status** · M0 prototype. Open a binary STL, choose an X/Y/Z plane, and download two capped pieces. The roadmap and reference-machine release gates still apply.
+**Status** · Binary STL editor prototype. Inspect full-detail models, rotate and select parts, preview repairs, and split with global or bounded local planes. The roadmap and reference-machine release gates still apply.
 
-[Project requirements and acceptance criteria](PROJECT_SPEC.md) · [Codex and GitHub workflow](CODEX_PLAYBOOK.md) · [Code map](docs/CODE-MAP.md) · [M0 procedure and results](docs/M0-PROTOTYPE.md)
+[Project requirements and acceptance criteria](PROJECT_SPEC.md) · [Codex and GitHub workflow](CODEX_PLAYBOOK.md) · [Code map](docs/CODE-MAP.md) · [M0 procedure and results](docs/M0-PROTOTYPE.md) · [Editor controls and limits](docs/EDITOR-UPDATE.md)
 
 ## Run the prototype
 
@@ -15,7 +15,7 @@ npm ci
 npm run dev
 ~~~
 
-Open the address Vite prints and select **Load sample** to try a plane cut. See the [local setup guide](docs/LOCAL-SETUP.md) for Windows 11, macOS, Linux, Docker, and test commands.
+Open the address Vite prints and select **Load sample** to try a plane cut. The import limit is 3 million triangles, about 150 MB per binary STL. See the [local setup guide](docs/LOCAL-SETUP.md) for Windows 11, macOS, Linux, Docker, and test commands.
 
 ## Intended workflow
 

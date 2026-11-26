@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { once } from 'node:events';
 import { chromium } from 'playwright-core';
+import { PerspectiveCamera, Vector3 } from 'three';
 import { makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
@@ -51,6 +52,16 @@ async function inWorkspace(browser, origin, mount, run) {
     external.push(url);
     return route.abort();
   });
+  // Measure actual indexed draw calls so dense preview tests also catch accidental decimation.
+  await context.addInitScript(() => {
+    window.maxDrawnIndices = 0;
+    const gl = WebGL2RenderingContext.prototype;
+    const drawElements = gl.drawElements;
+    gl.drawElements = function (mode, count, type, offset) {
+      if (mode === this.TRIANGLES) window.maxDrawnIndices = Math.max(window.maxDrawnIndices, count);
+      return drawElements.call(this, mode, count, type, offset);
+    };
+  });
   const page = await context.newPage();
   page.setDefaultTimeout(180_000);
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -90,14 +101,74 @@ async function waitFor(page, expected) {
   assert.deepEqual(await error.allTextContents(), []);
 }
 
+/** Drag the upper corner of the 40 mm fixture's Z plane using the framed camera pose. */
+async function resizeLocalPlane(page) {
+  const canvas = await page.locator('canvas').boundingBox();
+  const camera = new PerspectiveCamera(40, canvas.width / canvas.height);
+  const size = 40 * Math.max(1, 0.9 / camera.aspect);
+  camera.up.set(0, 0, 1);
+  camera.position.set(size * 1.27, size * -1.82, size * 1.25);
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld();
+  function project(x, y) {
+    const point = new Vector3(x, y, 0).project(camera);
+    return [canvas.x + (point.x + 1) * canvas.width / 2, canvas.y + (1 - point.y) * canvas.height / 2];
+  }
+  const width = page.getByRole('spinbutton', { name: 'Width X (mm)' });
+  const before = Number(await width.inputValue());
+  await page.mouse.move(...project(20.4, 20.4));
+  await page.mouse.down();
+  await page.mouse.move(...project(26, 22), { steps: 4 });
+  await page.mouse.up();
+  assert.ok(Number(await width.inputValue()) > before + 4);
+}
+
 /** Walk the normal and invalid-input paths of the shipped user interface. */
 async function smoke(browser, origin) {
   await inWorkspace(browser, origin, '/', async (page) => {
     await page.getByRole('button', { name: 'Load sample' }).click();
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
+    assert.equal(await page.getByTestId('source-triangles').textContent(), '2,432');
+    await page.keyboard.press('r');
+    assert.equal(await page.getByRole('button', { name: 'Gizmo (R)' }).getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('Escape');
+    const rotateX = page.getByRole('spinbutton', { name: 'X (°)', exact: true });
+    await rotateX.fill('90');
+    await rotateX.press('Enter');
+    const pending = page.waitForEvent('download');
+    await page.getByTestId('download-source').click();
+    const exported = await pending;
+    const mesh = inspectStl(await readFile(await exported.path()), { topology: true });
+    assert.ok(Math.abs(mesh.max[1] - mesh.min[1] - 32.4) < 1e-4);
+    assert.ok(Math.abs(mesh.max[2] - mesh.min[2] - 24) < 1e-4);
+    assert.equal(mesh.triangles, 2432);
+    await exported.delete();
+    await page.getByRole('button', { name: 'Reset transform' }).click();
+
+    const canvas = page.locator('canvas');
+    const canvasBounds = await canvas.boundingBox();
+    await canvas.click({ position: { x: canvasBounds.width / 2, y: canvasBounds.height / 2 }, modifiers: ['Shift'] });
+    assert.equal(await page.getByRole('list', { name: 'Scene parts' }).getByRole('button').getAttribute('aria-pressed'), 'false');
+    await canvas.click({ position: { x: canvasBounds.width / 2, y: canvasBounds.height / 2 } });
     await page.getByRole('button', { name: 'Split model' }).click();
     await waitFor(page, page.getByTestId('download-positive'));
-    assert.equal(await page.getByTestId('source-triangles').textContent(), '2,432');
+    const parts = page.getByRole('list', { name: 'Scene parts' });
+    assert.equal(await parts.getByRole('listitem').count(), 2);
+    await page.getByRole('button', { name: 'Add sample' }).click();
+    await parts.getByRole('button', { name: 'sample-pawn.stl 2,432' }).waitFor();
+    assert.equal(await parts.getByRole('listitem').count(), 3);
+    await page.getByRole('button', { name: 'Delete selected' }).click();
+    assert.equal(await parts.getByRole('listitem').count(), 2);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    assert.equal(await parts.getByRole('listitem').count(), 3);
+    await page.getByRole('button', { name: 'Redo', exact: true }).click();
+    assert.equal(await parts.getByRole('listitem').count(), 2);
+    await page.getByRole('button', { name: 'Reset scene' }).click();
+    await page.getByText('Scene is empty').waitFor();
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    assert.equal(await parts.getByRole('listitem').count(), 2);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, null, { timeout: 5_000 });
   });
   await inWorkspace(browser, origin, '/piece_out/', async (page) => {
     const file = page.getByLabel('Binary STL file', { exact: true });
@@ -107,6 +178,9 @@ async function smoke(browser, origin) {
     await page.getByLabel('STL units').selectOption('inches');
     await page.getByRole('button', { name: 'Reopen current file with these units' }).click();
     await page.getByText('40 × 40 × 40 mm', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Local', exact: true }).click();
+    await resizeLocalPlane(page);
+    await page.getByRole('button', { name: 'Global', exact: true }).click();
     await page.getByRole('button', { name: 'X', exact: true }).click();
     const offset = page.getByRole('spinbutton', { name: 'Position (mm)' });
     await offset.fill('20');
@@ -124,13 +198,55 @@ async function smoke(browser, origin) {
 
     await file.setInputFiles({ name: 'truncated.stl', mimeType: 'model/stl', buffer: cube.subarray(0, -1) });
     await page.getByRole('alert').getByText(/complete triangle table/).waitFor();
+    // The full-cap acceptance is covered by the dense fixture. One extra byte must fail at the picker.
+    await file.evaluate((input) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([new ArrayBuffer(150_000_085)], 'oversized.stl'));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.getByRole('alert').getByText(/150 MB import limit/).waitFor();
     assert.ok(await page.getByTestId('download-positive').isVisible());
-    assert.ok(await page.getByText('cube.stl', { exact: true }).isVisible());
+    const parts = page.getByRole('list', { name: 'Scene parts' });
+    assert.equal(await parts.getByRole('listitem').count(), 2);
+    await parts.getByRole('button', { name: /^cube-positive\.stl/ }).click();
+    await page.getByRole('button', { name: 'Z', exact: true }).click();
+    await page.getByRole('button', { name: 'Local', exact: true }).click();
+    await page.getByRole('spinbutton', { name: 'Width X (mm)' }).fill('2');
+    await page.getByRole('button', { name: 'Split model' }).click();
+    await page.getByRole('alert').getByText(/part of a cut seam/).waitFor();
+    assert.equal(await parts.getByRole('listitem').count(), 2);
+    await page.getByRole('button', { name: 'Fit region to selection' }).click();
+    await page.getByRole('button', { name: 'Split model' }).click();
+    await parts.getByRole('button', { name: /^cube-positive-positive\.stl/ }).waitFor();
+    assert.equal(await parts.getByRole('listitem').count(), 3);
+    assert.equal(await parts.getByRole('button', { name: /^cube-negative\.stl/ }).count(), 1);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    assert.equal(await parts.getByRole('listitem').count(), 2);
+    await page.getByRole('button', { name: 'Redo', exact: true }).click();
+    assert.equal(await parts.getByRole('listitem').count(), 3);
+    await page.getByLabel('STL units').selectOption('millimeters');
 
     await file.setInputFiles({ name: 'open.stl', mimeType: 'model/stl', buffer: makeFixture({ omitLast: true }) });
     await page.getByText(/mesh must be closed/i).waitFor();
     assert.ok(await page.getByRole('button', { name: 'Split model' }).isDisabled());
     assert.equal(await page.getByTestId('download-positive').count(), 0);
+
+    const small = makeFixture({ size: 1, omitLast: true });
+    const previous = Buffer.from(small.subarray(84, 134));
+    previous.copy(previous, 24, 12, 24);
+    const damaged = Buffer.concat([small, previous]);
+    damaged.writeUInt32LE(12, 80);
+    await file.setInputFiles({ name: 'repair.stl', mimeType: 'model/stl', buffer: damaged });
+    await page.getByText(/zero-area triangles must be repaired/i).waitFor();
+    await page.getByRole('button', { name: 'Repair mesh' }).click();
+    await page.getByText(/Removed 1 zero-area faces/).waitFor();
+    assert.ok(await page.getByRole('button', { name: 'Split model' }).isDisabled());
+    await page.getByRole('button', { name: 'Apply repair' }).click();
+    await waitFor(page, page.getByText('Closed mesh · ready to cut'));
+    assert.ok(await page.getByRole('button', { name: 'Split model' }).isEnabled());
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.getByText(/zero-area triangles must be repaired/i).waitFor();
   });
   console.log('PASS production smoke at / and /piece_out/ with off-origin requests blocked');
 }
@@ -144,6 +260,17 @@ async function benchmark(browser, origin, name, run) {
     await page.getByLabel('Binary STL file', { exact: true }).setInputFiles(file);
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
     assert.equal(await page.getByTestId('source-triangles').textContent(), expected);
+    await page.waitForFunction((count) => window.maxDrawnIndices === count, triangles * 3);
+    if (name === '3m') assert.ok(await page.getByText(/Large STL \(/).isVisible());
+    if (name === '2m' && run === 1) {
+      const quality = page.getByRole('combobox', { name: 'Viewport detail' });
+      await page.evaluate(() => { window.maxDrawnIndices = 0; });
+      await quality.selectOption('Fast');
+      await page.waitForFunction(() => window.maxDrawnIndices > 6 && window.maxDrawnIndices <= 72_000);
+      await quality.selectOption('Full');
+      await page.waitForFunction((count) => window.maxDrawnIndices === count, triangles * 3);
+      await quality.selectOption('Auto');
+    }
     const importTiming = await page.getByTestId('import-timing').textContent();
 
     const offset = page.getByRole('spinbutton', { name: 'Position (mm)' });
@@ -166,6 +293,7 @@ async function benchmark(browser, origin, name, run) {
     console.log(`PASS ${name} run ${run} (${expected} triangles) · ${importTiming} · ${await page.getByTestId('cut-timing').textContent()} · ${positive.triangles} + ${negative.triangles} output triangles · ${drift.toExponential(2)} mm³ drift`);
 
     if (name === '2m' && run === 1) {
+      await page.getByRole('list', { name: 'Scene parts' }).getByRole('button', { name: /^2m-positive\.stl/ }).click();
       await offset.fill('2.5');
       await split.click();
       await page.getByRole('status').getByText('Splitting and capping full mesh…').waitFor();

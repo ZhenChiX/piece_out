@@ -53,23 +53,28 @@ export function splitSolid(source: Solid, plane: Plane): [Manifold, Manifold] {
   const normal = planeNormal(source.bounds, plane);
   const halves = source.body.splitByPlane(normal, plane.offset);
   try {
-    const volumes = halves.map((half) => {
-      const status = half.status();
-      if (status !== 'NoError') throw new Error(`The kernel could not complete the split (${status}).`);
-      const volume = half.volume();
-      if (!Number.isFinite(volume) || volume <= 0) {
-        throw new Error('The plane did not leave solid geometry on both sides.');
-      }
-      return volume;
-    });
-    const boxVolume = source.bounds.max.reduce((volume, max, axis) => volume * (max - source.bounds.min[axis]), 1);
-    const tolerance = Math.max(source.volume * 1e-4, boxVolume * 1e-8);
-    if (Math.abs(volumes[0] + volumes[1] - source.volume) > tolerance) {
-      throw new Error('The split exceeded the prototype volume tolerance. Try a different plane.');
-    }
+    verifyPartition(source, halves);
     return halves;
   } catch (error) {
     halves.forEach((half) => half.delete());
     throw error;
+  }
+}
+
+/** Verify kernel status, positive volumes, and conservation for either cut mode. */
+export function verifyPartition(source: Solid, halves: [Manifold, Manifold]): void {
+  const volumes = halves.map((half) => {
+    const status = half.status();
+    if (status !== 'NoError') throw new Error(`The kernel could not complete the split (${status}).`);
+    const volume = half.volume();
+    if (!Number.isFinite(volume) || volume <= 0) {
+      throw new Error('The plane did not leave solid geometry on both sides.');
+    }
+    return volume;
+  });
+  const boxVolume = source.bounds.max.reduce((volume, max, axis) => volume * (max - source.bounds.min[axis]), 1);
+  const tolerance = Math.max(source.volume * 1e-4, boxVolume * 1e-8);
+  if (Math.abs(volumes[0] + volumes[1] - source.volume) > tolerance) {
+    throw new Error('The split exceeded the prototype volume tolerance. Try a different plane.');
   }
 }
