@@ -7,7 +7,7 @@ git clone --branch main https://github.com/ZhenChiX/piece_out.git
 cd piece_out
 ~~~
 
-For an existing clone, run `git switch main` and `git pull --ff-only` from the repository root.
+For an existing clone, stop Vite before updating. Run `git switch main`, `git pull --ff-only`, and `npm ci` from the repository root, then restart Vite. Use `npm.cmd ci` in PowerShell. Reinstall from the lockfile after switching to a revision with dependency changes. A Vite error about resolving `saxes` calls for this reinstall.
 
 ## Windows 11 · PowerShell
 
@@ -65,7 +65,7 @@ Open `http://127.0.0.1:5173` in the host browser. The published port is bound to
 
 Select **Load sample** and confirm that the viewport shows the model. Choose **Edit cutting plane** or press **C**. Drag the plane or Shift+drag to rotate it. Choose **Split model** and download each result under **Export parts**. For your own STL or OBJ file, choose **Import units** before opening it. A 3MF file supplies its own scale. Choose **Export format** to download binary STL, 3MF Core, or OBJ in millimeters. The host browser handles the downloads. [Editor release guide](EDITOR-RELEASE.md)
 
-For the native setup, run `npm test` for geometry checks and `npm run build` for strict type checks and a production build. Then run `npm run test:browser` for the Chromium smoke test. On PowerShell, use `npm.cmd` in these commands. The runner defaults to `/usr/bin/chromium` on Linux. Set `CHROMIUM_PATH` if your browser lives elsewhere.
+For the native setup, run `npm test` for geometry checks and `npm run build` for strict type checks and a production build. Run `npm run test:browser` for the production Chromium smoke test and `npm run test:browser -- --dev` to check imports on a fresh Vite dev server. On PowerShell, use `npm.cmd` in these commands. The runner defaults to `/usr/bin/chromium` on Linux. Set `CHROMIUM_PATH` if your browser lives elsewhere.
 
 | Shell | Example browser override |
 | --- | --- |

@@ -21,6 +21,7 @@ const sizes = {
 };
 const args = process.argv.slice(2);
 const dense = args.includes('--dense');
+const dev = args.includes('--dev');
 const repeatsArgument = args.find((arg) => arg.startsWith('--repeats='));
 const repeats = repeatsArgument ? Number(repeatsArgument.split('=')[1]) : 1;
 assert.ok(Number.isSafeInteger(repeats) && repeats > 0, 'Expected a positive repeat count');
@@ -318,11 +319,49 @@ async function benchmark(browser, origin, name, run) {
   });
 }
 
-await stat(resolve(dist, 'index.html'));
-const server = createServer((request, response) => void serve(request, response));
-server.listen(0, '127.0.0.1');
-await once(server, 'listening');
-const origin = `http://127.0.0.1:${server.address().port}`;
+/** Exercise imports against a cold Vite server, including the first worker startup. */
+async function devImports(browser, origin) {
+  await inWorkspace(browser, origin, '/', async (page) => {
+    let navigations = 0;
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame()) navigations++;
+    });
+    await page.getByRole('button', { name: 'Load sample' }).click();
+    await waitFor(page, page.getByText('Closed mesh · ready to cut', { exact: true }));
+    assert.equal(await page.getByTestId('source-triangles').textContent(), '2,432');
+    await page.getByRole('button', { name: 'Reset scene', exact: true }).click();
+    // This flow opens binary and ASCII STL, reimports 3MF and OBJ, and checks model readiness.
+    await milestoneWorkflow(page, downloadPieces);
+    assert.equal(navigations, 0, 'imports must not reload the dev page');
+  });
+  console.log('PASS cold Vite server imports sample, binary and ASCII STL, 3MF, and OBJ without reloading');
+}
+
+/** Start one loopback server for the requested browser checks. */
+async function startServer() {
+  if (dev) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      optimizeDeps: { force: true },
+      server: { host: '127.0.0.1', port: 0, watch: null },
+    });
+    try {
+      await vite.listen();
+      return { origin: new URL(vite.resolvedUrls.local[0]).origin, close: () => vite.close() };
+    } catch (error) {
+      await vite.close();
+      throw error;
+    }
+  }
+
+  await stat(resolve(dist, 'index.html'));
+  const server = createServer((request, response) => void serve(request, response));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { origin: 'http://127.0.0.1:' + server.address().port, close: () => server.close() };
+}
+
+const { origin, close } = await startServer();
 let browser;
 try {
   browser = await chromium.launch({
@@ -330,25 +369,29 @@ try {
     args: ['--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
   });
   console.log(`Chromium ${browser.version()}`);
-  await smoke(browser, origin);
-  await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
-  await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
-  await inWorkspace(browser, origin, '/', async (page) => {
-    await page.getByRole('button', { name: 'Load sample' }).click();
-    await page.getByRole('button', { name: 'Edit cutting plane' }).click();
-    await page.getByRole('button', { name: 'Local', exact: true }).click();
-    assert.ok(await page.evaluate(() => devicePixelRatio === 1.5 && document.documentElement.scrollHeight <= innerHeight &&
-      document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight));
-  }, { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
+  if (dev) {
+    await devImports(browser, origin);
+  } else {
+    await smoke(browser, origin);
+    await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
+    await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
+    await inWorkspace(browser, origin, '/', async (page) => {
+      await page.getByRole('button', { name: 'Load sample' }).click();
+      await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+      await page.getByRole('button', { name: 'Local', exact: true }).click();
+      assert.ok(await page.evaluate(() => devicePixelRatio === 1.5 && document.documentElement.scrollHeight <= innerHeight &&
+        document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight));
+    }, { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
 
-  if (dense) {
-    await inWorkspace(browser, origin, '/piece_out/', denseRepair);
-    await inWorkspace(browser, origin, '/piece_out/', denseThreeMf);
-    for (const name of Object.keys(sizes)) {
-      for (let run = 1; run <= repeats; run++) await benchmark(browser, origin, name, run);
+    if (dense) {
+      await inWorkspace(browser, origin, '/piece_out/', denseRepair);
+      await inWorkspace(browser, origin, '/piece_out/', denseThreeMf);
+      for (const name of Object.keys(sizes)) {
+        for (let run = 1; run <= repeats; run++) await benchmark(browser, origin, name, run);
+      }
     }
   }
 } finally {
   await browser?.close();
-  server.close();
+  await close();
 }
