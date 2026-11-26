@@ -6,6 +6,7 @@ import { extname, resolve, sep } from 'node:path';
 import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { PerspectiveCamera, Vector3 } from 'three';
+import { editorInteractions } from './editor-interactions.mjs';
 import { makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
@@ -42,8 +43,8 @@ async function serve(request, response) {
 }
 
 /** Open a fresh browser context with every non-app origin blocked. */
-async function inWorkspace(browser, origin, mount, run) {
-  const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1360, height: 900 } });
+async function inWorkspace(browser, origin, mount, run, display = {}) {
+  const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1360, height: 900 }, ...display });
   const external = [];
   const pageErrors = [];
   await context.route('**/*', (route) => {
@@ -130,8 +131,8 @@ async function smoke(browser, origin) {
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
     assert.equal(await page.getByTestId('source-triangles').textContent(), '2,432');
     await page.keyboard.press('r');
-    assert.equal(await page.getByRole('button', { name: 'Gizmo (R)' }).getAttribute('aria-pressed'), 'true');
-    await page.keyboard.press('Escape');
+    assert.equal(await page.getByRole('button', { name: 'Rotate', exact: true }).getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('g');
     const rotateX = page.getByRole('spinbutton', { name: 'X (°)', exact: true });
     await rotateX.fill('90');
     await rotateX.press('Enter');
@@ -150,6 +151,7 @@ async function smoke(browser, origin) {
     await canvas.click({ position: { x: canvasBounds.width / 2, y: canvasBounds.height / 2 }, modifiers: ['Shift'] });
     assert.equal(await page.getByRole('list', { name: 'Scene parts' }).getByRole('button').getAttribute('aria-pressed'), 'false');
     await canvas.click({ position: { x: canvasBounds.width / 2, y: canvasBounds.height / 2 } });
+    await page.getByRole('button', { name: 'Cutter', exact: true }).click();
     await page.getByRole('button', { name: 'Split model' }).click();
     await waitFor(page, page.getByTestId('download-positive'));
     const parts = page.getByRole('list', { name: 'Scene parts' });
@@ -178,6 +180,7 @@ async function smoke(browser, origin) {
     await page.getByLabel('STL units').selectOption('inches');
     await page.getByRole('button', { name: 'Reopen current file with these units' }).click();
     await page.getByText('40 × 40 × 40 mm', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Cutter', exact: true }).click();
     await page.getByRole('button', { name: 'Local', exact: true }).click();
     await resizeLocalPlane(page);
     await page.getByRole('button', { name: 'Global', exact: true }).click();
@@ -210,6 +213,7 @@ async function smoke(browser, origin) {
     const parts = page.getByRole('list', { name: 'Scene parts' });
     assert.equal(await parts.getByRole('listitem').count(), 2);
     await parts.getByRole('button', { name: /^cube-positive\.stl/ }).click();
+    await page.getByRole('button', { name: 'Edit cutting plane' }).click();
     await page.getByRole('button', { name: 'Z', exact: true }).click();
     await page.getByRole('button', { name: 'Local', exact: true }).click();
     await page.getByRole('spinbutton', { name: 'Width X (mm)' }).fill('2');
@@ -229,7 +233,7 @@ async function smoke(browser, origin) {
 
     await file.setInputFiles({ name: 'open.stl', mimeType: 'model/stl', buffer: makeFixture({ omitLast: true }) });
     await page.getByText(/mesh must be closed/i).waitFor();
-    assert.ok(await page.getByRole('button', { name: 'Split model' }).isDisabled());
+    assert.ok(await page.getByRole('button', { name: 'Edit cutting plane' }).isDisabled());
     assert.equal(await page.getByTestId('download-positive').count(), 0);
 
     const small = makeFixture({ size: 1, omitLast: true });
@@ -241,10 +245,10 @@ async function smoke(browser, origin) {
     await page.getByText(/zero-area triangles must be repaired/i).waitFor();
     await page.getByRole('button', { name: 'Repair mesh' }).click();
     await page.getByText(/Removed 1 zero-area faces/).waitFor();
-    assert.ok(await page.getByRole('button', { name: 'Split model' }).isDisabled());
+    assert.ok(await page.getByRole('button', { name: 'Edit cutting plane' }).isDisabled());
     await page.getByRole('button', { name: 'Apply repair' }).click();
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
-    assert.ok(await page.getByRole('button', { name: 'Split model' }).isEnabled());
+    assert.ok(await page.getByRole('button', { name: 'Edit cutting plane' }).isEnabled());
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await page.getByText(/zero-area triangles must be repaired/i).waitFor();
   });
@@ -272,6 +276,7 @@ async function benchmark(browser, origin, name, run) {
       await quality.selectOption('Auto');
     }
     const importTiming = await page.getByTestId('import-timing').textContent();
+    await page.getByRole('button', { name: 'Edit cutting plane' }).click();
 
     const offset = page.getByRole('spinbutton', { name: 'Position (mm)' });
     const split = page.getByRole('button', { name: 'Split model' });
@@ -294,6 +299,7 @@ async function benchmark(browser, origin, name, run) {
 
     if (name === '2m' && run === 1) {
       await page.getByRole('list', { name: 'Scene parts' }).getByRole('button', { name: /^2m-positive\.stl/ }).click();
+      await page.getByRole('button', { name: 'Edit cutting plane' }).click();
       await offset.fill('2.5');
       await split.click();
       await page.getByRole('status').getByText('Splitting and capping full mesh…').waitFor();
@@ -321,6 +327,15 @@ try {
   });
   console.log(`Chromium ${browser.version()}`);
   await smoke(browser, origin);
+  await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
+  await inWorkspace(browser, origin, '/', async (page) => {
+    await page.getByRole('button', { name: 'Load sample' }).click();
+    await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    await page.getByRole('button', { name: 'Local', exact: true }).click();
+    assert.ok(await page.evaluate(() => devicePixelRatio === 1.5 && document.documentElement.scrollHeight <= innerHeight &&
+      document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight));
+  }, { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
+
   if (dense) {
     for (const name of Object.keys(sizes)) {
       for (let run = 1; run <= repeats; run++) await benchmark(browser, origin, name, run);

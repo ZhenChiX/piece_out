@@ -63,7 +63,7 @@ Open `http://127.0.0.1:5173` in the host browser. The published port is bound to
 
 ## Verify the setup
 
-Select **Load sample** and confirm that the viewport shows the model. Select **Split model** and download both STL pieces. For your own files, choose the source units before opening a closed binary STL. The exports use millimeters and appear in your host browser's downloads.
+Select **Load sample** and confirm that the viewport shows the model. Choose **Edit cutting plane** or press **C**. Drag the plane or Shift+drag to rotate it. Choose **Split model** and download each result under **Export parts**. For your own files, choose the source units before opening a closed binary STL. The exports use millimeters and appear in your host browser's downloads.
 
 For the native setup, run `npm test` for geometry checks and `npm run build` for strict type checks and a production build. Then run `npm run test:browser` for the Chromium smoke test. On PowerShell, use `npm.cmd` in these commands. The runner defaults to `/usr/bin/chromium` on Linux. Set `CHROMIUM_PATH` if your browser lives elsewhere.
 

@@ -1,0 +1,54 @@
+import type { Mat4 } from 'manifold-3d';
+import { centerOf, rotationMatrix } from './transform.ts';
+import { axisIndex, planeAxes } from './types.ts';
+import type { Bounds, CapPlane, Plane, Vec3 } from './types.ts';
+
+const origin: Bounds = { min: [0, 0, 0], max: [0, 0, 0] };
+
+/** Signed coordinate along a unit basis vector in millimeters. */
+export function dot(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/** Apply the same XYZ rotation to the preset normal and its two positive in-plane axes. */
+export function planeFrame(plane: Plane): { u: Vec3; v: Vec3; n: Vec3 } {
+  const m = rotationMatrix(origin, plane.rotation ?? [0, 0, 0]);
+  const columns: Vec3[] = [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]];
+  const [u, v] = planeAxes[plane.axis];
+  return { u: columns[u], v: columns[v], n: columns[axisIndex[plane.axis]] };
+}
+
+/** Exact range of the bounding box projected onto a unit vector. */
+export function projectedRange(bounds: Bounds, axis: Vec3): [number, number] {
+  let low = 0, high = 0;
+  for (let i = 0; i < 3; i++) {
+    const a = axis[i] * bounds.min[i], b = axis[i] * bounds.max[i];
+    low += Math.min(a, b);
+    high += Math.max(a, b);
+  }
+  return [low, high];
+}
+
+/** Reconstruct the visible handle in world space from coordinates in the cutter frame. */
+export function planeCenter(plane: Plane, bounds: Bounds): Vec3 {
+  const { n, u, v } = planeFrame(plane);
+  const center = centerOf(bounds);
+  const x = plane.region?.u ?? plane.center?.[0] ?? dot(center, u);
+  const y = plane.region?.v ?? plane.center?.[1] ?? dot(center, v);
+  return n.map((value, i) => value * plane.offset + u[i] * x + v[i] * y) as Vec3;
+}
+
+/** Move or rotate about a world-space handle, retaining the physical rectangle dimensions. */
+export function placePlane(plane: Plane, point: Vec3, rotation = plane.rotation): Plane {
+  const { n, u, v } = planeFrame({ ...plane, rotation });
+  const center: [number, number] = [dot(point, u), dot(point, v)];
+  return { ...plane, rotation, offset: dot(point, n), center,
+    region: plane.region && { ...plane.region, u: center[0], v: center[1] } };
+}
+
+/** Carry an existing cap through the same rigid transform as the source before a recut. */
+export function transformCap(cap: CapPlane, matrix: Mat4): CapPlane {
+  const [x, y, z] = cap.normal;
+  const normal: Vec3 = [0, 1, 2].map((i) => matrix[i] * x + matrix[4 + i] * y + matrix[8 + i] * z) as Vec3;
+  return { normal, offset: cap.offset + dot(normal, [matrix[12], matrix[13], matrix[14]]) };
+}

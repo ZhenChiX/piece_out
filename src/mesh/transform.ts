@@ -6,8 +6,8 @@ export function centerOf({ min, max }: Bounds): Vec3 {
   return [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
 }
 
-/** Match Three.js's XYZ Euler order and rotate around the model's own center. */
-export function rotationMatrix(bounds: Bounds, degrees: Vec3): Mat4 {
+/** Match Three.js's XYZ Euler order and rotate around the source center, then translate by world mm. */
+export function rotationMatrix(bounds: Bounds, degrees: Vec3, translation: Vec3 = [0, 0, 0]): Mat4 {
   const [x, y, z] = degrees.map((value) => value * Math.PI / 180);
   const a = Math.cos(x), b = Math.sin(x);
   const c = Math.cos(y), d = Math.sin(y);
@@ -20,7 +20,7 @@ export function rotationMatrix(bounds: Bounds, degrees: Vec3): Mat4 {
   ];
   const pivot = centerOf(bounds);
   for (let i = 0; i < 3; i++) {
-    matrix[i + 12] = pivot[i] - matrix[i] * pivot[0] - matrix[i + 4] * pivot[1] - matrix[i + 8] * pivot[2];
+    matrix[i + 12] = translation[i] + pivot[i] - matrix[i] * pivot[0] - matrix[i + 4] * pivot[1] - matrix[i + 8] * pivot[2];
   }
   return matrix;
 }
@@ -36,9 +36,9 @@ export function transformPoint(matrix: Mat4, point: Vec3): Vec3 {
 }
 
 /** Enclose all eight transformed corners. The kernel later checks actual intersections. */
-export function rotatedBounds(bounds: Bounds, rotation: Vec3): Bounds {
-  if (!rotation.some(Boolean)) return bounds;
-  const matrix = rotationMatrix(bounds, rotation);
+export function rotatedBounds(bounds: Bounds, rotation: Vec3, translation: Vec3 = [0, 0, 0]): Bounds {
+  if (!rotation.some(Boolean) && !translation.some(Boolean)) return bounds;
+  const matrix = rotationMatrix(bounds, rotation, translation);
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (const x of [bounds.min[0], bounds.max[0]]) {

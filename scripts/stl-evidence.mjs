@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
  * on small fixtures. Large runs measure bounds, signed volume, and cap facets
  * without building a multi-million-entry JavaScript edge map.
  */
-export function inspectStl(bytes, { axis = 0, offset = 5, topology = true } = {}) {
+export function inspectStl(bytes, { axis = 0, normal, offset = 5, topology = true } = {}) {
   const triangles = bytes.readUInt32LE(80);
   assert.equal(bytes.length, 84 + triangles * 50);
   const edges = topology ? new Map() : null;
@@ -14,6 +14,7 @@ export function inspectStl(bytes, { axis = 0, offset = 5, topology = true } = {}
   const vertices = Array.from({ length: 3 }, () => [0, 0, 0]);
   let volume = 0;
   let capFacets = 0;
+  let minDistance = Infinity, maxDistance = -Infinity;
   let degenerateFacets = 0;
 
   for (let facet = 0; facet < triangles; facet++) {
@@ -38,7 +39,14 @@ export function inspectStl(bytes, { axis = 0, offset = 5, topology = true } = {}
     const nz = ux * vy - uy * vx;
     volume += (a[0] * nx + a[1] * ny + a[2] * nz) / 6;
     if (nx === 0 && ny === 0 && nz === 0) degenerateFacets++;
-    if (vertices.every((point) => Math.abs(point[axis] - offset) < 1e-5)) capFacets++;
+    let onPlane = true;
+    for (const point of vertices) {
+      const distance = (normal ? normal[0] * point[0] + normal[1] * point[1] + normal[2] * point[2] : point[axis]) - offset;
+      minDistance = Math.min(minDistance, distance);
+      maxDistance = Math.max(maxDistance, distance);
+      if (Math.abs(distance) >= 1e-5) onPlane = false;
+    }
+    if (onPlane) capFacets++;
 
     if (edges) {
       const keys = vertices.map((vertex) => vertex.join(','));
@@ -55,5 +63,5 @@ export function inspectStl(bytes, { axis = 0, offset = 5, topology = true } = {}
     }
   }
   if (edges) for (const count of edges.values()) assert.deepEqual(count, { uses: 2, winding: 0 });
-  return { triangles, volume, min, max, capFacets, degenerateFacets };
+  return { triangles, volume, min, max, capFacets, degenerateFacets, minDistance, maxDistance };
 }

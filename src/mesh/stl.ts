@@ -12,7 +12,7 @@ export function stlBytes(triangles: number): number {
 }
 
 export const MAX_STL_BYTES = stlBytes(MAX_INPUT_TRIANGLES);
-const MAX_COORDINATE_MM = 1_000_000;
+export const MAX_COORDINATE_MM = 1_000_000;
 
 /**
  * Index exact float32 positions after unit conversion. Open addressing avoids storing

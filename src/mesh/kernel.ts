@@ -1,7 +1,7 @@
 import Module from 'manifold-3d';
 import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import type { Bounds, Plane, Vec3 } from './types.ts';
-import { axisIndex } from './types.ts';
+import { planeFrame, projectedRange } from './plane.ts';
 import type { ParsedStl } from './stl.ts';
 
 export type Solid = { body: Manifold; bounds: Bounds; volume: number };
@@ -39,20 +39,30 @@ export function createSolid(kernel: ManifoldToplevel, mesh: ParsedStl): Solid {
 
 /** Reject a plane at or outside the input bounds before entering the kernel. */
 export function planeNormal(bounds: Bounds, plane: Plane): Vec3 {
-  const axis = axisIndex[plane.axis];
-  if (!Number.isFinite(plane.offset) || plane.offset <= bounds.min[axis] || plane.offset >= bounds.max[axis]) {
-    throw new Error(`Choose a plane inside the model along ${plane.axis}.`);
+  const { n: normal } = planeFrame(plane);
+  const [low, high] = projectedRange(bounds, normal);
+  if (!(plane.offset > low && plane.offset < high)) {
+    throw new Error('Choose a plane inside the model along its current normal.');
   }
-  const normal: Vec3 = [0, 0, 0];
-  normal[axis] = 1;
   return normal;
 }
 
 /** Split the original solid, evaluate both halves, and return two caller-owned handles. */
 export function splitSolid(source: Solid, plane: Plane): [Manifold, Manifold] {
+  const pieces = splitIntersected(source, plane);
+  if (!pieces) throw new Error('The plane did not leave solid geometry on both sides.');
+  return pieces;
+}
+
+/** A rotated plane can cross a bounding box while missing its solid. Keep such batch targets intact. */
+export function splitIntersected(source: Solid, plane: Plane): [Manifold, Manifold] | null {
   const normal = planeNormal(source.bounds, plane);
   const halves = source.body.splitByPlane(normal, plane.offset);
   try {
+    if (halves.every((half) => half.status() === 'NoError') && halves.some((half) => half.isEmpty())) {
+      halves.forEach((half) => half.delete());
+      return null;
+    }
     verifyPartition(source, halves);
     return halves;
   } catch (error) {

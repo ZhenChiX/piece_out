@@ -6,6 +6,7 @@ import { LARGE_STL_BYTES, MAX_INPUT_TRIANGLES, MAX_STL_BYTES, readBinaryStl, wri
 import { makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
+import { planeFrame, planeCenter, placePlane, projectedRange, transformCap } from '../src/mesh/plane.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
 import { meshHealth, repairMesh } from '../src/mesh/repair.ts';
 import { rotationMatrix, transformPoint } from '../src/mesh/transform.ts';
@@ -213,4 +214,122 @@ test('scene and history byte budgets count each shared geometry asset once', () 
   history = commitScene(history, { parts: [second], selection: ['b'] });
   assert.equal(history.past.length, 0);
   assert.equal(history.evicted, true);
+});
+
+test('a tilted cutter pivots around its handle, then splits a translated cube on that exact plane', () => {
+  const solid = createSolid(kernel, parse(makeFixture()));
+  const moved = solid.body.transform(rotationMatrix(solid.bounds, [0, 0, 0], [35, -12, 3]));
+  const bounds = moved.boundingBox();
+  const anchor = [37, -14, 4];
+  const plane = placePlane({ axis: 'Z', offset: 0 }, anchor, [30, 0, 20]);
+  const normal = [0, -0.5, Math.sqrt(3) / 2]; // XYZ order: spinning about Z first leaves +Z intact.
+  assert.ok(planeCenter(plane, bounds).every((v, i) => Math.abs(v - anchor[i]) < 1e-9));
+  assert.ok(planeFrame(plane).n.every((v, i) => Math.abs(v - normal[i]) < 1e-9));
+  const [low, high] = projectedRange(bounds, normal);
+  assert.ok(plane.offset > low && plane.offset < high);
+  const halves = splitSolid({ body: moved, bounds, volume: solid.volume }, plane);
+  try {
+    const measured = halves.map((body) => verifyHalf(body, { normal, offset: plane.offset }));
+    assert.ok(measured[0].minDistance > -1e-5 && measured[1].maxDistance < 1e-5);
+    assert.ok(Math.abs(measured[0].volume + measured[1].volume - solid.volume) < 0.02);
+    const region = { u: 0, v: 0, width: 100, height: 100, side: 'negative' };
+    const local = placePlane({ axis: 'Y', offset: 0, region }, [35, -12, 14], [-15, 22, 7]);
+    const target = halves[0];
+    const recut = splitLocal(kernel, { body: target, bounds: target.boundingBox(), volume: target.volume() }, local);
+    try {
+      const outputs = recut.map((body) => verifyHalf(body, { normal: planeFrame(local).n, offset: local.offset }));
+      assert.ok(outputs[0].minDistance > -1e-5 && outputs[1].maxDistance < 1e-5);
+      assert.ok(Math.abs(outputs[0].volume + outputs[1].volume - target.volume()) < 0.02);
+    } finally { recut.forEach((body) => body.delete()); }
+  } finally {
+    halves.forEach((body) => body.delete());
+    moved.delete();
+    solid.body.delete();
+  }
+});
+
+test('render normals preserve sharp cube edges, tilted caps, and the original STL triangle coordinates', () => {
+  const mesh = parse(makeFixture());
+  const sourceBytes = Buffer.from(writeBinaryStl(mesh));
+  const detail = createDetail(mesh);
+  assert.equal(detail.indices.length, mesh.indices.length);
+  assert.equal(detail.positions.length / 3, 24);
+  const sparse = new Float32Array(mesh.positions.length + 120);
+  sparse.set(mesh.positions);
+  assert.equal(createDetail({ positions: sparse, indices: mesh.indices }).positions.length / 3, 64);
+  for (let i = 0; i < mesh.indices.length; i++) {
+    const vertex = detail.indices[i];
+    assert.deepEqual(detail.positions.slice(vertex * 3, vertex * 3 + 3),
+      mesh.positions.slice(mesh.indices[i] * 3, mesh.indices[i] * 3 + 3));
+    assert.equal(detail.normals.slice(vertex * 3, vertex * 3 + 3).filter((v) => v !== 0).length, 1);
+  }
+  assert.deepEqual(Buffer.from(writeBinaryStl(mesh)), sourceBytes);
+  const solid = createSolid(kernel, mesh);
+  const plane = { axis: 'Z', offset: 3, rotation: [23, 18, -5] };
+  const { n } = planeFrame(plane);
+  const halves = splitSolid(solid, plane);
+  try {
+    for (const [side, body] of halves.entries()) {
+      const mesh = body.getMesh();
+      const drawn = createDetail({ positions: mesh.vertProperties, indices: mesh.triVerts }, mesh.numProp, [{ normal: n, offset: plane.offset }]);
+      assert.equal(drawn.indices.length / 3, body.numTri());
+      let caps = 0;
+      for (let i = 0; i < drawn.indices.length; i += 3) {
+        const corners = Array.from(drawn.indices.slice(i, i + 3));
+        const project = (values, id) => n.reduce((sum, v, j) => sum + v * values[id * 3 + j], 0);
+        if (!corners.every((id) => Math.abs(project(drawn.positions, id) - plane.offset) < 1e-5)) continue;
+        caps++;
+        for (const id of corners) assert.ok(project(drawn.normals, id) * (side === 0 ? -1 : 1) > 0.99999);
+      }
+      assert.ok(caps > 0);
+    }
+  } finally { halves.forEach((body) => body.delete()); solid.body.delete(); }
+});
+
+test('a rotated local rectangle detaches only the targeted prong in translated world coordinates', () => {
+  const base = kernel.Manifold.cube([20, 8, 4]), prong = kernel.Manifold.cube([4, 6, 12]);
+  const left = prong.translate([2, 1, 2]), right = prong.translate([14, 1, 2]);
+  const body = kernel.Manifold.union([base, left, right]);
+  const rotation = [18, -32, 47];
+  const matrix = rotationMatrix(body.boundingBox(), rotation, [16, -3, 9]);
+  const moved = body.transform(matrix);
+  const plane = placePlane({ axis: 'Z', offset: 6, region: { u: 4, v: 4, width: 6, height: 8, side: 'positive' } },
+    transformPoint(matrix, [4, 4, 6]), rotation);
+  try {
+    const source = { body: moved, bounds: moved.boundingBox(), volume: moved.volume() };
+    const halves = splitLocal(kernel, source, plane);
+    try {
+      const pieces = halves.map((half) => verifyHalf(half, { normal: planeFrame(plane).n, offset: plane.offset }));
+      assert.ok(Math.abs(pieces[0].volume - 192) < 1e-3);
+      assert.ok(Math.abs(pieces[0].volume + pieces[1].volume - source.volume) < 1e-3);
+    } finally { halves.forEach((half) => half.delete()); }
+    assert.throws(() => splitLocal(kernel, source, { ...plane, region: { ...plane.region, width: 2 } }), /part of a cut seam/);
+  } finally { [moved, body, right, left, prong, base].forEach((part) => part.delete()); }
+});
+
+test('a grazing cap stays flat after another pose and cut while neighboring curved normals remain independent', () => {
+  const sphere = kernel.Manifold.sphere(20, 24);
+  const source = { body: sphere, bounds: sphere.boundingBox(), volume: sphere.volume() };
+  const first = splitSolid(source, { axis: 'Z', offset: 19.7 });
+  const matrix = rotationMatrix(first[1].boundingBox(), [17, 32, 5], [5, 2, -1]);
+  const posed = first[1].transform(matrix);
+  const oldCap = transformCap({ normal: [0, 0, 1], offset: 19.7 }, matrix);
+  const second = splitSolid({ body: posed, bounds: posed.boundingBox(), volume: posed.volume() }, { axis: 'X', offset: 0 });
+  try {
+    const mesh = second[0].getMesh(), used = new Set();
+    const caps = [oldCap, { normal: [1, 0, 0], offset: 0 }];
+    const detail = createDetail({ positions: mesh.vertProperties, indices: mesh.triVerts }, mesh.numProp, caps, used);
+    assert.equal(used.size, 2);
+    for (const [capIndex, cap] of caps.entries()) {
+      let facets = 0;
+      for (let i = 0; i < detail.indices.length; i += 3) {
+        const corners = Array.from(detail.indices.subarray(i, i + 3));
+        const project = (a, id) => cap.normal.reduce((sum, value, j) => sum + value * a[3 * id + j], 0);
+        if (!corners.every((id) => Math.abs(project(detail.positions, id) - cap.offset) < 1e-5)) continue;
+        facets++;
+        for (const id of corners) assert.ok(project(detail.normals, id) * (capIndex === 0 ? 1 : -1) > 0.999999);
+      }
+      assert.ok(facets > 0);
+    }
+  } finally { [...second, posed, ...first, sphere].forEach((body) => body.delete()); }
 });

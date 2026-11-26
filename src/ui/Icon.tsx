@@ -1,6 +1,15 @@
 import type { ReactNode } from 'react';
 
 const shapes: Record<string, ReactNode> = {
+  camera: <><rect x="3" y="6" width="18" height="13" rx="3"/><circle cx="12" cy="12.5" r="3.5"/><path d="m7 6 2-3h6l2 3"/></>,
+  model: <><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5m-8 4.5v9"/></>,
+  move: <path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3m14-6 3 3-3 3"/>,
+  rotate: <><path d="M5 8a8 8 0 1 1-1 7M4 3v6h6"/><circle cx="12" cy="12" r="1.5"/></>,
+  size: <><path d="M4 10V4h6m4 16h6v-6M4 4l6 6m10 10-6-6"/><path d="M13 4h7v7M4 13v7h7" strokeDasharray="2 3"/></>,
+  solo: <><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>,
+  undo: <path d="m8 4-5 5 5 5m-5-5h10a7 7 0 0 1 0 14" transform="translate(0,-2)"/>,
+  redo: <path d="m16 4 5 5-5 5m5-5H11a7 7 0 0 0 0 14" transform="translate(0,-2)"/>,
+  check: <path d="m4 12 5 5L20 6"/>,
   split: <><path d="m12 2 8.7 5v10L12 22l-8.7-5V7L12 2Z"/><path d="m3.3 7 8.7 5 8.7-5M12 12v10M7.7 4.5l8.6 5v5"/></>,
   upload: <><path d="M12 16V4m-4 4 4-4 4 4M5 14v5h14v-5"/></>,
   download: <><path d="M12 4v12m-4-4 4 4 4-4M5 16v4h14v-4"/></>,

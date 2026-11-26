@@ -1,16 +1,16 @@
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import { assetBytes, SCENE_BYTES } from './budget.ts';
-import { createSolid, loadKernel, splitSolid } from './kernel.ts';
+import { createSolid, loadKernel, splitIntersected } from './kernel.ts';
 import { splitLocal } from './localCut.ts';
 import { createDetail, createPreview } from './preview.ts';
 import { meshHealth, repairMesh } from './repair.ts';
 import { sampleStl } from './sample.ts';
 import { MAX_INPUT_TRIANGLES, MAX_OUTPUT_TRIANGLES, readBinaryStl, stlBytes, writeBinaryStl } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
-import { axisIndex } from './types.ts';
+import { planeFrame, projectedRange, transformCap } from './plane.ts';
 import { rotationMatrix } from './transform.ts';
-import type { Inspection, Job, MeshAsset, Plane, Source, SplitResult, Target, WorkerReply } from './types.ts';
+import type { CapPlane, Inspection, Job, MeshAsset, Plane, Source, SplitResult, Target, WorkerReply } from './types.ts';
 
 const worker = self as DedicatedWorkerGlobalScope;
 
@@ -51,7 +51,7 @@ async function inspect(kernel: ManifoldToplevel, source: Source, mesh: ParsedStl
     volume, problem,
     health: problem ? meshHealth(mesh).health : { zeroArea: 0, boundary: 0, nonManifold: 0 },
     preview: await createPreview(mesh),
-    detail: createDetail(mesh),
+    detail: createDetail(mesh, 3, source.caps),
     readMs,
     prepareMs: performance.now() - started,
   };
@@ -59,17 +59,20 @@ async function inspect(kernel: ManifoldToplevel, source: Source, mesh: ParsedStl
 }
 
 /** Encode an edited kernel body once, with both exact and lightweight display buffers. */
-async function fromKernel(body: Manifold, name: string): Promise<MeshAsset> {
+async function fromKernel(body: Manifold, name: string, caps: CapPlane[]): Promise<MeshAsset> {
   const mesh = body.getMesh();
   const indexed = { positions: mesh.vertProperties, indices: mesh.triVerts };
-  const source = { file: stlFile(name, writeBinaryStl(indexed, mesh.numProp)), millimetersPerUnit: 1, generated: true };
+  const used = new Set<number>();
+  const detail = createDetail(indexed, mesh.numProp, caps, used);
+  const source: Source = { file: stlFile(name, writeBinaryStl(indexed, mesh.numProp)), millimetersPerUnit: 1,
+    generated: true, caps: caps.filter((_, i) => used.has(i)) };
   return {
     source,
     inspection: {
       name, triangles: mesh.numTri, bounds: body.boundingBox(), volume: body.volume(),
       problem: null, health: { zeroArea: 0, boundary: 0, nonManifold: 0 },
       preview: await createPreview(indexed, mesh.numProp),
-      detail: createDetail(indexed, mesh.numProp),
+      detail,
       readMs: 0, prepareMs: 0,
     },
   };
@@ -80,24 +83,31 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
   const mesh = await decode(target.source);
   const solid = createSolid(kernel, mesh);
   let transformed: Manifold | undefined;
-  let halves: [Manifold, Manifold] | undefined;
+  let halves: [Manifold, Manifold] | null = null;
   try {
-    if (target.rotation.some(Boolean)) transformed = solid.body.transform(rotationMatrix(mesh.bounds, target.rotation));
+    let caps = target.source.caps ?? [];
+    if (target.rotation.some(Boolean) || target.translation.some(Boolean)) {
+      const matrix = rotationMatrix(mesh.bounds, target.rotation, target.translation);
+      transformed = solid.body.transform(matrix);
+      caps = caps.map((cap) => transformCap(cap, matrix));
+    }
+    caps = [...caps, { normal: planeFrame(plane).n, offset: plane.offset }];
     const body = transformed ?? solid.body;
     const source = { body, bounds: body.boundingBox(), volume: solid.volume };
-    const axis = axisIndex[plane.axis];
-    if (!plane.region && (plane.offset <= source.bounds.min[axis] || plane.offset >= source.bounds.max[axis])) return null;
+    const [low, high] = projectedRange(source.bounds, planeFrame(plane).n);
+    if (!plane.region && (plane.offset <= low || plane.offset >= high)) return null;
     reply({ kind: 'progress', label: 'Splitting and capping full mesh…' });
     const started = performance.now();
     halves = plane.region
       ? splitLocal(kernel, source, { ...plane, region: plane.region })
-      : splitSolid(source, plane);
+      : splitIntersected(source, plane);
+    if (!halves) return null;
     const cutMs = performance.now() - started;
     reply({ kind: 'progress', label: 'Preparing both STL downloads…' });
     const exportStarted = performance.now();
-    const name = target.source.file.name.replace(/\.stl$/i, '');
-    const positive = await fromKernel(halves[0], `${name}-positive.stl`);
-    const negative = await fromKernel(halves[1], `${name}-negative.stl`);
+    const name = target.name.replace(/\.stl$/i, '');
+    const positive = await fromKernel(halves[0], `${name}-positive.stl`, caps);
+    const negative = await fromKernel(halves[1], `${name}-negative.stl`, caps);
     const result: SplitResult = { id: target.id, pieces: [positive, negative] };
     return { result, cutMs, exportMs: performance.now() - exportStarted };
   } finally {
@@ -107,18 +117,20 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
   }
 }
 
-/** Encode an uncut or rotated part without uploading it to the geometry kernel. */
+/** Bake the committed rigid pose and unit conversion into a named millimeter STL. */
 async function exportTarget(target: Target): Promise<File> {
-  if (!target.rotation.some(Boolean) && target.source.millimetersPerUnit === 1) return target.source.file;
+  if (!target.rotation.some(Boolean) && !target.translation.some(Boolean) && target.source.millimetersPerUnit === 1) {
+    return new File([target.source.file], target.name, { type: 'model/stl' });
+  }
   const mesh = await decode(target.source);
-  const matrix = rotationMatrix(mesh.bounds, target.rotation);
+  const matrix = rotationMatrix(mesh.bounds, target.rotation, target.translation);
   for (let i = 0; i < mesh.positions.length; i += 3) {
     const x = mesh.positions[i], y = mesh.positions[i + 1], z = mesh.positions[i + 2];
     mesh.positions[i] = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
     mesh.positions[i + 1] = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
     mesh.positions[i + 2] = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
   }
-  return stlFile(target.source.file.name, writeBinaryStl(mesh));
+  return stlFile(target.name, writeBinaryStl(mesh));
 }
 
 /** Use the browser STL media type for generated files and exports. */
