@@ -4,12 +4,12 @@ import { assetBytes, SCENE_BYTES } from './budget.ts';
 import { createSolid, loadKernel, splitIntersected } from './kernel.ts';
 import { splitLocal } from './localCut.ts';
 import { importModel, modelStem, stlFile } from './modelFiles.ts';
-import { writeObj } from './obj.ts';
 import { writeThreeMf } from './threeMf.ts';
 import { createDetail, createPreview } from './preview.ts';
+import { rebuildSolid } from './rebuild.ts';
 import { meshHealth, repairMesh } from './repair.ts';
 import { sampleStl } from './sample.ts';
-import { MAX_INPUT_TRIANGLES, MAX_OUTPUT_TRIANGLES, readBinaryStl, stlBytes, writeBinaryStl } from './stl.ts';
+import { readBinaryStl, writeBinaryStl } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import { platePose } from './placement.ts';
 import { planeFrame, projectedRange, transformCap } from './plane.ts';
@@ -26,13 +26,9 @@ function reply(message: WorkerReply, assets: MeshAsset[] = []): void {
   worker.postMessage(message, [...new Set(buffers)] as Transferable[]);
 }
 
-/** Enforce the serialized byte guard before opening an ArrayBuffer. */
+/** Decode a retained canonical scene asset, which can exceed the external upload limit. */
 async function decode(source: Source): Promise<ParsedStl> {
-  const limit = source.generated ? MAX_OUTPUT_TRIANGLES : MAX_INPUT_TRIANGLES;
-  if (source.file.size > stlBytes(limit)) {
-    throw new Error(`Binary STL exceeds the ${limit.toLocaleString('en-US')}-triangle limit (${Math.floor(stlBytes(limit) / 1e6)} MB).`);
-  }
-  return readBinaryStl(await source.file.arrayBuffer(), source.millimetersPerUnit, limit);
+  return readBinaryStl(await source.file.arrayBuffer(), source.millimetersPerUnit);
 }
 
 /** Build the same display and diagnostic data for an import or a repair preview. */
@@ -69,7 +65,7 @@ async function fromKernel(body: Manifold, name: string, caps: CapPlane[]): Promi
   const used = new Set<number>();
   const detail = createDetail(indexed, mesh.numProp, caps, used);
   const source: Source = { file: stlFile(name, writeBinaryStl(indexed, mesh.numProp)), millimetersPerUnit: 1,
-    generated: true, caps: caps.filter((_, i) => used.has(i)) };
+    caps: caps.filter((_, i) => used.has(i)) };
   return {
     source,
     inspection: {
@@ -152,7 +148,7 @@ async function exportTargets(targets: Target[], format: ExportFormat): Promise<F
   async function* namedParts() {
     for (const target of targets) yield { name: modelStem(target.name) || 'Part', mesh: await posedMesh(target) };
   }
-  const content = await (format === '3mf' ? writeThreeMf : writeObj)(namedParts());
+  const content = await writeThreeMf(namedParts());
   const stem = targets.length === 1 ? modelStem(targets[0].name) || 'part' : 'piece-out-parts';
   return [new File([content], stem + '.' + format, { type: content.type })];
 }
@@ -207,19 +203,24 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       return;
     }
     if (data.kind === 'repair') {
-      reply({ kind: 'progress', label: 'Checking faces and small boundary loops…' });
+      reply({ kind: 'progress', label: data.rebuild ? 'Rebuilding a solid from the surface…' : 'Checking winding, seams and small boundary loops…' });
       const original = await decode(data.target.source);
-      const { mesh, report } = repairMesh(kernel, original);
-      if (!Object.values(report).some(Boolean)) throw new Error('No supported repair was found. Larger holes and complex edge defects need an external mesh editor.');
+      const repaired = repairMesh(kernel, original);
+      const rebuilt = data.rebuild ? rebuildSolid(kernel, repaired.mesh) : null;
+      const mesh = rebuilt?.mesh ?? repaired.mesh;
+      const { report } = repaired;
+      if (!rebuilt && !Object.values(report).some(Boolean)) {
+        throw new Error('Topology repair found no safe local edits. Use Rebuild solid to preview an approximate surface.');
+      }
       const imported = data.target.source.imported;
       const source: Source = {
-        file: stlFile(data.target.name, writeBinaryStl(mesh)), millimetersPerUnit: 1, generated: true,
+        file: stlFile(data.target.name, writeBinaryStl(mesh)), millimetersPerUnit: 1,
         imported: imported && { ...imported, unitsFile: undefined },
-        caps: data.target.source.caps,
+        caps: rebuilt ? undefined : data.target.source.caps,
       };
       // Decode the proposed STL so the bounds, pivot, and vertex buffers match future jobs.
       const asset = await inspect(kernel, source, await decode(source), 0);
-      reply({ kind: 'repaired', id: data.target.id, asset, report }, [asset]);
+      reply({ kind: 'repaired', id: data.target.id, asset, report, gridMm: rebuilt?.gridMm }, [asset]);
       return;
     }
     reply({ kind: 'progress', label: 'Reading model geometry…' });
@@ -237,7 +238,7 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       readMs = 0;
     }
     const replaceId = data.kind === 'open' ? data.replaceId : undefined;
-    if (replaceId && assets.length !== 1) throw new Error('Unit correction applies to one STL or OBJ part.');
+    if (replaceId && assets.length !== 1) throw new Error('Unit correction applies to one STL part.');
     reply({ kind: 'opened', assets, replaceId, notice }, assets);
   } catch (error) {
     reply({ kind: 'error', message: messageOf(error) });

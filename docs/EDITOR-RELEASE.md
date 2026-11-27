@@ -7,16 +7,15 @@ PieceOut keeps model files and geometry processing on your device. This release 
 | Format | Open | Save |
 | --- | --- | --- |
 | STL | Binary or ASCII. Set **Import units** to millimeters or inches before opening. | Binary STL in millimeters, one file per selected closed part. |
-| 3MF Core | Uses declared units. Each placed mesh becomes an editable part. Components within the start model can reuse mesh resources and carry transforms. | One 3MF with separate named mesh objects, explicit millimeter units, and committed world placement. |
-| OBJ | Geometry-only positions and polygon faces. Named objects become separate parts. Set **Import units** before opening. Planar n-gons, including concave faces, are triangulated. | One OBJ with named objects and millimeter coordinates. Set millimeters in software that prompts for an OBJ scale. |
+| 3MF | Uses declared units and supports Core and Production Extension references to models inside the same ZIP package. Each placed mesh becomes an editable part. | One 3MF with separate named mesh objects, explicit millimeter units, and committed world placement. |
 
-Choose **Open model** or drop a file on the canvas. The inspector shows the source format, source size, and triangle count. To correct the units of one STL or a single-object OBJ, choose the new units and click **Reopen current file with these units**. For a multipart OBJ, undo the import and reopen at the intended scale. **Add sample** loads a separate sample whenever you need it.
+Choose **Open model** or drop a file on the canvas. The inspector shows the source format, source size, and triangle count. To correct the units of an STL, choose the new units and click **Reopen current file with these units**. **Add sample** loads a separate sample whenever you need it.
 
-3MF import preserves geometry, names and placement. It reports omitted optional properties, materials, thumbnails, and slicer settings. Packages that require extensions or reference a separate model part need an export from the source app as 3MF Core geometry or STL. OBJ uses geometry and object names, with groups, materials, textures, and normal data omitted. STEP import depends on a CAD tessellation adapter and has a separate roadmap entry. [3MF Core specification](https://3mf.io/spec/core-v1-3-0/) · [Product roadmap](../PROJECT_SPEC.md#roadmap-and-sign-off)
+3MF import preserves geometry, names and placement. It reports omitted optional properties, materials, thumbnails, and slicer settings. Packages that require an unsupported extension can be exported from the slicer as STL geometry. STEP import depends on a CAD tessellation adapter and has a separate roadmap entry. [3MF Core specification](https://3mf.io/spec/core-v1-3-0/) · [Product roadmap](../PROJECT_SPEC.md#roadmap-and-sign-off)
 
-Select the parts to export. Open the export options with the download icon above the viewport or in the inspector. Binary STL offers a download per part. For 3MF or OBJ, choose the format and download the selection as one file. A native untransformed millimeter binary STL can reuse its original file bytes. All formats use full geometry for edits and exports. Auto, Full, and Fast change the viewport only.
+Select the parts to export. Open the export options with the download icon above the viewport or in the inspector. Binary STL offers a download per part. For 3MF, choose the format and download the selection as one file. A native untransformed millimeter binary STL can reuse its original file bytes. All formats use full geometry for edits and exports. Auto, Full, and Fast change the viewport only.
 
-A single import can contain up to 3,000,000 decoded triangles, including the repeated instances in 3MF. Binary STL reaches that limit at 150,000,084 bytes. Text formats and 3MF use a 256 MB file limit. 3MF also has a 512 MiB declared expansion limit and a 4,096-entry package limit. A multipart import can contain up to 512 parts. The scene retains up to 512 MiB of model files and display buffers. It keeps up to 15 committed actions within a combined scene and history budget of 768 MiB. Generated outputs can exceed the import ceiling up to five million triangles per STL or per grouped export. Export subsets when you need to reopen a larger build.
+STL and 3MF uploads use a 150 MB file limit, roughly three million triangles for binary STL. 3MF retains its 512 MiB declared expansion limit and package and scene safeguards. Retained files and display buffers are limited to 512 MiB per scene and 768 MiB including undo history.
 
 ## Model and Cutter
 
@@ -37,7 +36,7 @@ The desktop canvas and main action fit one window height. Drag the inspector div
 
 Select the problem part in Model and choose **Repair mesh**. The preview reports removed zero-area and duplicate faces, stitched seams, filled holes, and any remaining topology problems. **Apply repair** becomes available when the proposal passes the closed-solid check. Undo keeps the original available.
 
-A collinear three-edge opening is a T-junction. The repair inserts the middle vertex into the existing long edge by splitting its adjacent face. This keeps vertex positions and avoids creating another zero-area cap. The stitch allows up to 0.005 mm of geometric deviation for near-collinear stored coordinates. Simple planar loops up to 32 edges and 2 mm across can be capped. A triangular sliver can span up to 10 mm when the cap adds at most 1 mm². Remaining complex openings or inconsistent topology need a dedicated mesh editor. A mixed selection can still cut or export its closed parts.
+A collinear three-edge opening is a T-junction. The repair inserts the middle vertex into the existing long edge by splitting its adjacent face. This keeps vertex positions and avoids creating another zero-area cap. The stitch allows up to 0.005 mm of geometric deviation for near-collinear stored coordinates. Simple planar loops up to 32 edges and 2 mm across can be capped. A triangular sliver can span up to 10 mm when the cap adds at most 1 mm². Repair also corrects winding across two-face edges and skips seam stitches whose new edge is already in use. If defects remain, use **Rebuild solid** to preview an approximate closed surface. Grid spacing appears in the preview. Thin walls, small details, and large openings can change. Apply is available once the candidate passes the same solid check as cutting. A mixed selection can still cut or export its closed parts.
 
 Local cuts require the entire projected seam of the detached component inside the rectangle. Expand the region or switch sides if it only clips part of the seam. After cutting, use Solo or move a part to reveal its cap. The two cap faces initially occupy the same plane. The detailed view gives caps their own shading normals.
 
@@ -55,9 +54,11 @@ npm run test:browser -- --dense --repeats=3
 
 The browser runner serves the production build at both the root and the repository path. It blocks off-origin requests. Small fixtures independently check cap closure, winding, volume, units, and placement. Browser runs exercise the reported three-edge seam, mixed-selection cutting, repair undo and redo, face placement, format export and reimport, and desktop layouts through 3840 × 2160 with scaled viewport checks.
 
-## Measured release checks
+An OrcaSlicer 2.5.2 project with required Production references imported both of its package-local objects. The regression suite also checks internal paths, mixed winding, seam collisions, and a broken STL rebuilt and split into closed exports. The dense runner's current `3m` fixture fits just under 150 MB. Regenerate it if your local copy came from an earlier benchmark.
 
-Linux cloud runs used Chromium 156.0.8078.79 with SwiftShader at 1360 × 900, Node 24.22.3, a four-core CPU quota on AMD EPYC 9V74 and a 32 GiB container limit. The binary STL cut benchmark used Auto detail and a Z = 1.25 mm global split. Times in the table are worker stages in seconds across three fresh browser contexts per fixture.
+## Historical v0.2 measurements
+
+Linux cloud runs used Chromium 156.0.8078.79 with SwiftShader at 1360 × 900, Node 24.22.3, a four-core CPU quota on AMD EPYC 9V74 and a 32 GiB container limit. The original benchmark predates the current upload limit. It used Auto detail and a Z = 1.25 mm global split. Times in the table are worker stages in seconds across three fresh browser contexts per fixture.
 
 | Decoded triangles | Read | Prepare | Cut | Prepare both STLs |
 | ---: | ---: | ---: | ---: | ---: |

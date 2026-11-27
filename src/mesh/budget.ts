@@ -1,6 +1,6 @@
 import type { MeshAsset } from './types.ts';
 
-export const MAX_MODEL_FILE_BYTES = 256_000_000;
+export const MAX_MODEL_FILE_BYTES = 150_000_000;
 
 export const SCENE_BYTES = 512 * 1024 ** 2;
 export const HISTORY_BYTES = 768 * 1024 ** 2;

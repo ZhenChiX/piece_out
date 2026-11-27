@@ -17,7 +17,7 @@ const mime = {
 };
 const sizes = {
   '2m': { file: 'fixtures/2m.stl', triangles: 1_997_568 },
-  '3m': { file: 'fixtures/3m.stl', triangles: 3_000_000 },
+  '3m': { file: 'fixtures/3m.stl', triangles: 2_988_012 },
 };
 const args = process.argv.slice(2);
 const dense = args.includes('--dense');
@@ -206,7 +206,7 @@ async function smoke(browser, origin) {
     // The full-cap acceptance is covered by the dense fixture. One extra byte must fail at the picker.
     await file.evaluate((input) => {
       const transfer = new DataTransfer();
-      transfer.items.add(new File([new ArrayBuffer(150_000_085)], 'oversized.stl'));
+      transfer.items.add(new File([new ArrayBuffer(150_000_001)], 'oversized.stl'));
       input.files = transfer.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     });
@@ -330,11 +330,11 @@ async function devImports(browser, origin) {
     await waitFor(page, page.getByText('Closed mesh · ready to cut', { exact: true }));
     assert.equal(await page.getByTestId('source-triangles').textContent(), '2,432');
     await page.getByRole('button', { name: 'Reset scene', exact: true }).click();
-    // This flow opens binary and ASCII STL, reimports 3MF and OBJ, and checks model readiness.
+    // This flow opens binary and ASCII STL, reimports Core and Production 3MF, and checks model readiness.
     await milestoneWorkflow(page, downloadPieces);
     assert.equal(navigations, 0, 'imports must not reload the dev page');
   });
-  console.log('PASS cold Vite server imports sample, binary and ASCII STL, 3MF, and OBJ without reloading');
+  console.log('PASS cold Vite server imports sample, binary and ASCII STL, and 3MF without reloading');
 }
 
 /** Start one loopback server for the requested browser checks. */

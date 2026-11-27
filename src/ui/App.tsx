@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent } from 'react';
-import { LARGE_STL_BYTES, MAX_COORDINATE_MM, MAX_INPUT_TRIANGLES } from '../mesh/stl.ts';
+import { LARGE_STL_BYTES, MAX_COORDINATE_MM } from '../mesh/stl.ts';
 import { MAX_MODEL_FILE_BYTES } from '../mesh/budget.ts';
 import { placePlane, planeCenter, planeFrame, projectedRange } from '../mesh/plane.ts';
 import { RegionFields, VectorFields } from './InspectorFields.tsx';
@@ -19,7 +19,7 @@ import { useMeshJobs } from './useMeshJobs.ts';
 const axes: Axis[] = ['X', 'Y', 'Z'];
 const unitScales = { millimeters: 1, inches: 25.4 } as const;
 type Unit = keyof typeof unitScales;
-type RepairProposal = { id: string; asset: MeshAsset; report: RepairReport };
+type RepairProposal = { id: string; asset: MeshAsset; report: RepairReport; gridMm?: number };
 const countFormat = new Intl.NumberFormat('en-US');
 const measureFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
 const durationFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
@@ -164,7 +164,7 @@ export function App() {
   /** Check the common file ceiling before dispatch. The worker applies format-specific limits. */
   function openFile(file: File, replaceId?: string): void {
     if (file.size > MAX_MODEL_FILE_BYTES) {
-      jobs.setNotice({ kind: 'error', text: 'This file exceeds the 256 MB import limit.' });
+      jobs.setNotice({ kind: 'error', text: 'This file exceeds the 150 MB import limit.' });
       return;
     }
     add({ kind: 'open', file, millimetersPerUnit: unitScales[units], replaceId });
@@ -265,9 +265,9 @@ export function App() {
   }
 
   /** Prepare a proposed repair. The source is replaced only after Apply repair. */
-  function previewRepair(part: ScenePart): void {
+  function previewRepair(part: ScenePart, rebuild = false): void {
     setPickingFace(false);
-    jobs.start({ kind: 'repair', target: targetOf(part) }, (reply) => {
+    jobs.start({ kind: 'repair', target: targetOf(part), rebuild }, (reply) => {
       if (reply.kind === 'repaired') setRepair(reply);
     });
   }
@@ -480,7 +480,7 @@ export function App() {
               <div className="empty-content">
                 <span className="empty-icon"><Icon name="split" size={34} /></span>
                 <h2>Scene is empty</h2>
-                <p>Drop an STL, 3MF Core, or OBJ model here.</p>
+                <p>Drop an STL or 3MF model here.</p>
                 <button type="button" className="text-button" onClick={() => add({ kind: 'sample' })}
                   disabled={busy}>Load sample <Icon name="arrow" size={15} /></button>
               </div>
@@ -532,12 +532,12 @@ export function App() {
               <h2 id="scene-heading"><Icon name="layers" /> Scene <small>{parts.length} {parts.length === 1 ? 'part' : 'parts'}</small></h2>
               <details key={cutter ? 'cut' : 'scene'} className="import-options" open={!cutter}>
               <summary>Import model</summary>
-              <label className="field" title="Assumed units for STL and OBJ. 3MF uses the units in the file.">Import units
+              <label className="field" title="Assumed units for STL. 3MF uses the units in the file.">Import units
                 <select value={units} disabled={busy} onChange={(event) => setUnits(event.target.value as Unit)}>
                   <option value="millimeters">Millimeters (mm)</option><option value="inches">Inches (in)</option>
                 </select>
               </label>
-              <input ref={picker} type="file" className="sr-only" tabIndex={-1} accept=".stl,.3mf,.obj"
+              <input ref={picker} type="file" className="sr-only" tabIndex={-1} accept=".stl,.3mf"
                 aria-label="Model file" disabled={busy} onChange={(event) => {
                   const file = event.target.files?.[0];
                   if (file) openFile(file);
@@ -549,7 +549,7 @@ export function App() {
                 </button>
                 <button type="button" className="button secondary" disabled={busy} onClick={() => add({ kind: 'sample' })}>Add sample</button>
               </div>
-              <p className="tool-note import-note">STL, 3MF Core, OBJ · {countFormat.format(MAX_INPUT_TRIANGLES)} triangles per import.</p>
+              <p className="tool-note import-note">STL and 3MF · 150 MB upload limit per file. About 3 million triangles in a binary STL.</p>
               </details>
               {history.evicted && <p className="tool-note">Older actions were dropped from history.</p>}
               {parts.length > 0 && <ul className="parts-list" aria-label="Scene parts">{parts.map((part) =>
@@ -596,12 +596,18 @@ export function App() {
                     onClick={() => openFile(imported.unitsFile!, active.id)}>Reopen current file with these units</button>}
                 {model.problem && !activeRepair && <button type="button" className="button secondary repair-button" disabled={busy}
                   onClick={() => previewRepair(active)}>Repair mesh</button>}
+                {model.problem && (!activeRepair || activeRepair.asset.inspection.problem && !activeRepair.gridMm) &&
+                  <button type="button" className="button secondary repair-button" disabled={busy}
+                    title="Preview a new surface. Small features and thin walls may change."
+                    onClick={() => previewRepair(active, true)}>Rebuild solid</button>}
                 {activeRepair && <div className="repair-summary" aria-label="Repair preview">
-                  <p>Removed {quantity(activeRepair.report.removedZeroArea, 'zero-area face')} and {quantity(activeRepair.report.removedDuplicates, 'duplicate')}.
-                    {' '}Stitched {quantity(activeRepair.report.stitchedSeams, 'seam')} and filled {quantity(activeRepair.report.filledHoles, 'small hole')}.</p>
+                  {activeRepair.gridMm ? <p>Approximate rebuild at {measureFormat.format(activeRepair.gridMm)} mm grid spacing.
+                    Small details and thin walls may change. Inspect the preview before applying.</p> :
+                    <p>Removed {quantity(activeRepair.report.removedZeroArea, 'zero-area face')} and {quantity(activeRepair.report.removedDuplicates, 'duplicate')}.
+                    {' '}Stitched {quantity(activeRepair.report.stitchedSeams, 'seam')} and filled {quantity(activeRepair.report.filledHoles, 'small hole')}. Reoriented {quantity(activeRepair.report.flippedFaces, 'face')}.</p>}
                   <Health asset={activeRepair.asset} />
                   {activeRepair.asset.inspection.problem && <p className="tool-note">
-                    This proposal still needs topology repair. Try closing the remaining openings or correcting winding in a mesh editor.
+                    This proposal still has topology defects. A cut needs a closed solid.
                   </p>}
                 </div>}
               </div>}
@@ -673,8 +679,7 @@ export function App() {
                 <select id="export-format" ref={exportSelect} value={exportFormat} disabled={busy}
                   onChange={(event) => setExportFormat(event.target.value as ExportFormat)}>
                   <option value="stl">Binary STL · one file per part</option>
-                  <option value="3mf">3MF Core · selected parts together</option>
-                  <option value="obj">OBJ · selected parts together</option>
+                  <option value="3mf">3MF · selected parts together</option>
                 </select>
               </div>
               {exportFormat === 'stl' && solids.map((part) => <button type="button" key={part.id} className="piece-button"
@@ -685,7 +690,7 @@ export function App() {
                 <Icon name="download" size={17} />
               </button>)}
               {exportFormat !== 'stl' && <button type="button" className="button secondary" disabled={busy || !canExport}
-                onClick={exportSelection}><Icon name="download" /> Download {exportFormat === '3mf' ? '3MF' : 'OBJ'}</button>}
+                onClick={exportSelection}><Icon name="download" /> Download 3MF</button>}
               {!canExport && <p className="tool-note">Select closed parts to export their geometry in millimeters.</p>}
               {canExport && invalidCount > 0 && <p className="tool-note">Exports include the selected closed parts.</p>}
             </section>

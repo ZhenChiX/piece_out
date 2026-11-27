@@ -6,6 +6,8 @@ import { importModel } from '../src/mesh/modelFiles.ts';
 import { readObj, writeObj } from '../src/mesh/obj.ts';
 import { readThreeMf, writeThreeMf } from '../src/mesh/threeMf.ts';
 import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
+import { productionFixture } from './production-fixture.mjs';
+import { MAX_MODEL_FILE_BYTES } from '../src/mesh/budget.ts';
 import { makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
@@ -151,4 +153,38 @@ test('OBJ reads relative indices and concave polygons, and exports named objects
     assert.equal(mesh.indices.length, 36);
     assert.ok(Math.abs(inspectStl(Buffer.from(writeBinaryStl(mesh))).volume - 8) < 1e-8);
   }
+});
+
+test('3MF Production opens package-local components, and rejects missing and external paths', async () => {
+  const packed = new Uint8Array(await (await writeThreeMf([{ name: 'Slicer part', mesh: cube() }])).arrayBuffer());
+  const file = new File([productionFixture(packed)], 'project.3mf');
+  const { parts, notice } = await importModel(file, 25.4);
+  const [{ source, mesh }] = [...parts];
+  assert.equal(source.file.name, 'Slicer part.stl');
+  assert.deepEqual(mesh.bounds, cube().bounds);
+  assert.match(notice, /slicer settings were omitted/);
+  assert.throws(() => readThreeMf(productionFixture(packed, '/3D/missing.model')), /missing or has a malformed/);
+  assert.throws(() => readThreeMf(productionFixture(packed, '/3D/../outside.model')), /Invalid internal/);
+  assert.throws(() => readThreeMf(productionFixture(packed, 'https://example.com/object.model')), /absolute internal/);
+});
+
+test('upload uses the same 150 MB byte ceiling regardless of STL or 3MF format', async () => {
+  for (const name of ['mesh.stl', 'project.3mf']) {
+    const file = { name, size: MAX_MODEL_FILE_BYTES + 1 };
+    await assert.rejects(importModel(file, 1), /150 MB import limit/);
+  }
+  assert.equal(MAX_MODEL_FILE_BYTES, 150_000_000);
+});
+
+test('small 3MF packages can place more than the former triangle cutoff', async () => {
+  const bytes = makeFixture({ divisions: 23 });
+  const mesh = readBinaryStl(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), 1);
+  const packageBytes = new Uint8Array(await (await writeThreeMf([{ name: 'Instance', mesh }])).arrayBuffer());
+  const entries = unzipSync(packageBytes);
+  const path = '3D/3dmodel.model';
+  const xml = new TextDecoder().decode(entries[path]);
+  entries[path] = strToU8(xml.replace('<item objectid="1"/>', '<item objectid="1"/>'.repeat(500)));
+  assert.ok(mesh.indices.length / 3 * 500 > 3_000_000);
+  const { parts } = readThreeMf(zipSync(entries));
+  assert.equal([...parts].length, 500);
 });

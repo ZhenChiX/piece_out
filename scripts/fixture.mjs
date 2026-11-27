@@ -65,7 +65,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     cube: {},
     open: { omitLast: true },
     '2m': { divisions: 408, curved: true },
-    '3m': { divisions: 500, curved: true },
+    '3m': { divisions: 499, curved: true },
   };
   const kind = process.argv[2] ?? 'cube';
   if (!Object.hasOwn(variants, kind)) throw new Error('Usage: npm run fixture -- cube|open|2m|3m [file.stl]');

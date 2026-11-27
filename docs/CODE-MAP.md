@@ -40,14 +40,15 @@ piece_out/
 │       ├── modelFiles.ts   Import routing, native STL passthrough, and source provenance
 │       ├── meshData.ts     Bounded typed buffers and indexed mesh construction
 │       ├── asciiStl.ts     Text STL parser and shared text numeric parsing
-│       ├── obj.ts          Named OBJ meshes and planar polygon triangulation
-│       ├── threeMf.ts      3MF ZIP/XML, component placement, and named build export
+│       ├── obj.ts          Standalone OBJ adapter tests for future format work
+│       ├── threeMf.ts      3MF ZIP/XML, Production components, placement, and build export
 │       ├── placement.ts    Picked-face orientation and exact lowest Z
 │       ├── stl.ts           Binary STL I/O, exact welding, and size limits
 │       ├── kernel.ts        Manifold adapter and split validity checks
 │       ├── plane.ts         Shared preset basis, rotation, projections, and signed plane offsets
 │       ├── localCut.ts      Scoped caps and connected-half selection
-│       ├── repair.ts        Edge diagnostics and bounded topology repair
+│       ├── repair.ts        Edge diagnostics, winding, seam stitching and bounded caps
+│       ├── rebuild.ts      Approximate solid preview using a BVH and a level set
 │       ├── preview.ts       Exact display geometry and lightweight view buffers
 │       ├── sample.ts        Built-in lathed STL fixture
 │       └── transform.ts     Pivot-relative rotation, world translation, and bounds

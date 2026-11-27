@@ -2,7 +2,7 @@
 
 PieceOut opens detailed print meshes in your browser and turns them into independently editable parts. Inspect and repair a mesh, place a face on the build plate, cut it, then export the pieces to your slicer. Files and geometry jobs stay on your device.
 
-**Editor foundation v0.2** includes free-angle global cuts, bounded local cuts, topology repair previews, face placement, and round trips through binary STL, 3MF Core, and geometry-only OBJ. Import also accepts ASCII STL.
+**Editor foundation v0.2** includes free-angle global cuts, bounded local cuts, topology repair previews, face placement, and round trips through binary STL and 3MF, including slicer projects that use the Production Extension. Import also accepts ASCII STL.
 
 ## Run locally
 
@@ -17,13 +17,13 @@ Open the address Vite prints. Choose **Load sample**, press **C** to open Cutter
 
 ## Prepare a model
 
-1. Open an STL, 3MF Core, or OBJ file. **Import units** applies to STL and OBJ. 3MF reads its own units.
+1. Open an STL or 3MF file. **Import units** applies to STL. 3MF reads its own units.
 2. In **Model**, select, move, rotate, or inspect parts. **Place face** aligns an outside face with the Z = 0 build plate. **Drop to plate** moves the selection vertically.
-3. If a part reports open edges or zero-area faces, choose **Repair mesh**. Review the proposed changes and apply a closed result.
+3. If a part reports open edges or zero-area faces, choose **Repair mesh**. Review the proposed changes and apply a closed result. If local repair leaves defects, choose **Rebuild solid** to preview an approximate replacement.
 4. In **Cutter**, move or tilt the plane. Use **Local** to enclose one complete seam on a single part. Use **Global** to cut all eligible targets the plane crosses.
-5. Export individual binary STLs, a named 3MF build, or an OBJ containing the selected objects. Auto, Full, and Fast affect display detail only.
+5. Export individual binary STLs or a named 3MF build. Auto, Full, and Fast affect display detail only.
 
-There is a 3 million decoded triangle limit per import. Binary STL reaches this limit at 150,000,084 bytes. Formats, repair limits, controls, and benchmark results are in the release guide. [Editor release guide](docs/EDITOR-RELEASE.md)
+Uploads use a 150 MB file limit, roughly three million triangles for binary STL. Compressed 3MF packages also have an expansion safeguard. Formats, repair limits, controls, and benchmark results are in the release guide. [Editor release guide](docs/EDITOR-RELEASE.md)
 
 ## Development and roadmap
 

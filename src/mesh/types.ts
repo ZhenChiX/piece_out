@@ -17,8 +17,8 @@ export const axisIndex = { X: 0, Y: 1, Z: 2 } as const;
 /** The in-plane axes are also used by the renderer, in this order. */
 export const planeAxes = { X: [1, 2], Y: [0, 2], Z: [0, 1] } as const;
 
-export type ImportFormat = 'Binary STL' | 'ASCII STL' | '3MF Core' | 'OBJ';
-export type ExportFormat = 'stl' | '3mf' | 'obj';
+export type ImportFormat = 'Binary STL' | 'ASCII STL' | '3MF';
+export type ExportFormat = 'stl' | '3mf';
 
 /** Keep the original format, filename, and unit assumption next to each canonical part. */
 export type ImportedModel = {
@@ -33,8 +33,6 @@ export type Source = {
   /** Authoritative binary STL. Native STL can keep its original units and bytes. */
   file: File;
   millimetersPerUnit: number;
-  /** Kernel-generated geometry has a separate, bounded output limit. */
-  generated?: boolean;
   imported?: ImportedModel;
   /** Only planes with surviving cap facets are carried through subsequent edits. */
   caps?: CapPlane[];
@@ -46,6 +44,7 @@ export type RepairReport = {
   removedDuplicates: number;
   filledHoles: number;
   stitchedSeams: number;
+  flippedFaces: number;
 };
 
 export type Inspection = {
@@ -79,7 +78,7 @@ export type Job =
   | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
   | { kind: 'sample' }
   | { kind: 'cut'; plane: Plane; targets: Target[] }
-  | { kind: 'repair'; target: Target }
+  | { kind: 'repair'; target: Target; rebuild?: boolean }
   | { kind: 'place'; targets: Target[]; face?: FaceAnchor }
   | { kind: 'export'; targets: Target[]; format?: ExportFormat };
 
@@ -87,7 +86,7 @@ export type WorkerReply =
   | { kind: 'progress'; label: string }
   | { kind: 'opened'; assets: MeshAsset[]; replaceId?: string; notice?: string }
   | { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number }
-  | { kind: 'repaired'; id: string; asset: MeshAsset; report: RepairReport }
+  | { kind: 'repaired'; id: string; asset: MeshAsset; report: RepairReport; gridMm?: number }
   | { kind: 'placed'; poses: PartPose[] }
   | { kind: 'exported'; files: File[] }
   | { kind: 'error'; message: string };

@@ -13,13 +13,12 @@ Target the solo developer and one primary user first. Start with the user's Wind
 | Format | Import | Export |
 | --- | --- | --- |
 | STL | Binary and ASCII. Choose the scale before opening. | Binary STL per part using millimeter coordinates. |
-| 3MF Core | Meshes, declared units, build items, and components within the start model. Expand transformed instances into separate editable parts. | One millimeter build with separate named meshes and their placed geometry. |
-| OBJ | Geometry-only positions and planar polygon faces. Import named objects separately and prompt for the unit convention through the import settings. | Named objects with millimeter coordinates. |
+| 3MF | Meshes, declared units, build items, and Production Extension references to other model parts in the same archive. Expand transformed instances into separate editable parts. | One millimeter build with separate named meshes and their placed geometry. |
 | STEP | Evaluate a CAD tessellation adapter with an explicit chord and angle tolerance. | Mesh exports are the verified handoff. Evaluate STEP output separately if a solid CAD representation becomes a product requirement. |
 
 Show a compatibility message when a required 3MF extension is unsupported. Tell the user when an optional extension or slicer-specific metadata will be omitted. Preserve geometry, units, and placement through the supported round trip. A 3MF file exported by a slicer can carry profiles and custom data, so document exactly which parts of the package survive. [3MF Core Specification](https://3mf.io/spec/core-v1-3-0/)
 
-Measure model size in **decoded triangles**. For a multi-object 3MF, count the effective triangles across placed instances in the active job. Test at about **2 million and 3 million triangles**. The 3 million target applies to opening and inspecting models, one global plane cut on valid meshes, and exporting both pieces. Density edits, bounded and custom cuts, and support generation must also be profiled on dense models before their respective releases. Publish the measured per-operation envelope. Cutting caps and added supports increase output size, so define a separate working-memory and output budget before the first editor release.
+Cap external uploads at 150 MB per STL or 3MF file. Estimate about three million facets for a binary STL of that size. Track decoded geometry for performance and memory measurements. Apply package expansion and retained scene budgets independently of the file size limit.
 
 ## Inspection, placement, and future mesh density controls
 
@@ -75,7 +74,7 @@ These time and frame targets are **starting budgets, pending measurements**. The
 
 | Milestone | User-facing outcome | Evidence |
 | --- | --- | --- |
-| Editor foundation · v0.2 | Open STL, 3MF Core or OBJ. Inspect, repair, orient by face, cut globally or locally, and export in the same working session. | Reproduce the three-edge repair, verify closed cuts and named placed exports, run the desktop workflows, and record dense fixture results. Keep Windows reference-PC and real-miniature observations with release evidence. |
+| Editor foundation · v0.2 | Open STL or 3MF. Inspect, repair, orient by face, cut globally or locally, and export in the same working session. | Reproduce the three-edge repair, verify closed cuts and named placed exports, run the desktop workflows, and record dense fixture results. Keep Windows reference-PC and real-miniature observations with release evidence. |
 | Manual hybrid-support pilot | Place and edit tapered contact tips on oriented pieces. Link them to printable trunks and export separate named model and support objects. | Choose a reference printer and profile. Verify toolpaths and compare removal, scars, and print completion against stock and tuned organic supports. |
 | Support suggestions and automatic orientation | Rank candidate orientations using build-plate contact, overhangs, and protected detail. Suggest contacts and shared routes for review. | Reuse the pilot's printed baseline. Demonstrate that users can inspect, adjust, and repeat the suggested result. |
 | Mesh and cutting refinements | Add shell separation, measured density edits, and deeper control over seams and shaped cuts. Evaluate STEP import as a separate CAD feasibility task. | Use part-specific fixtures for each operation. Measure detail preservation, closure and performance at the supported scale. |

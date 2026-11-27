@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
 import { createDetail, createPreview } from '../src/mesh/preview.ts';
-import { LARGE_STL_BYTES, MAX_INPUT_TRIANGLES, MAX_STL_BYTES, readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
+import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
 import { makeFixture, makeStitchFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
 import { planeFrame, planeCenter, placePlane, projectedRange, transformCap } from '../src/mesh/plane.ts';
+import { rebuildSolid } from '../src/mesh/rebuild.ts';
 import { platePose } from '../src/mesh/placement.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
 import { meshHealth, repairMesh } from '../src/mesh/repair.ts';
@@ -106,15 +107,6 @@ test('dense preview is bounded and leaves the full mesh intact', async () => {
   assert.notEqual(preview.indices.buffer, mesh.indices.buffer);
 });
 
-test('binary STL hard limits allow 3M triangles and reject larger tables before decoding', () => {
-  assert.equal(MAX_INPUT_TRIANGLES, 3_000_000);
-  assert.equal(MAX_STL_BYTES, 150_000_084);
-  assert.equal(LARGE_STL_BYTES, 100_000_000);
-  const oversized = new ArrayBuffer(MAX_STL_BYTES + 50);
-  new DataView(oversized).setUint32(80, MAX_INPUT_TRIANGLES + 1, true);
-  assert.throws(() => readBinaryStl(oversized, 1), /3,000,000 triangles/);
-});
-
 test('detail retains full indices and the displayed world rotation matches the kernel export', () => {
   const mesh = parse(makeFixture({ divisions: 4, curved: true }));
   const detail = createDetail(mesh);
@@ -172,7 +164,7 @@ test('repair removes collapsed and duplicate faces, caps small holes, and flags 
   indices.set([a, a, c, b, c, a], mesh.indices.length);
   const damaged = { ...mesh, indices, degenerate: true, zeroArea: 1 };
   const { mesh: repaired, report } = repairMesh(kernel, damaged);
-  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 1, filledHoles: 1, stitchedSeams: 0 });
+  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 1, filledHoles: 1, stitchedSeams: 0, flippedFaces: 0 });
   assert.deepEqual(meshHealth(repaired).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });
   const body = createSolid(kernel, repaired);
   assert.equal(body.volume, 1);
@@ -352,7 +344,7 @@ test('repair stitches a collinear three-edge seam and produces two closed cuts',
   const source = parse(makeStitchFixture());
   assert.deepEqual(meshHealth(source).health, { zeroArea: 1, boundary: 3, nonManifold: 0 });
   const { mesh, report } = repairMesh(kernel, source);
-  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 0, filledHoles: 0, stitchedSeams: 1 });
+  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 0, filledHoles: 0, stitchedSeams: 1, flippedFaces: 0 });
   assert.deepEqual(mesh.positions, source.positions);
   const repaired = Buffer.from(writeBinaryStl(mesh));
   const measured = inspectStl(repaired, { topology: true });
@@ -380,4 +372,49 @@ test('face placement keeps exact contact near a 90-degree pitch and rejects a re
     assert.ok(Math.abs(transformPoint(matrix, point)[2]) < 1e-8);
   }
   assert.throws(() => platePose(mesh, pose, { ...anchor, point: [19, 4, 3] }), /below the plate/);
+});
+
+test('local repair corrects inconsistent winding on a closed shell', () => {
+  const mesh = parse(makeFixture());
+  [mesh.indices[0], mesh.indices[1]] = [mesh.indices[1], mesh.indices[0]];
+  assert.equal(meshHealth(mesh).health.nonManifold, 3);
+  const result = repairMesh(kernel, mesh);
+  assert.equal(result.report.flippedFaces, 1);
+  assert.equal(meshHealth(result.mesh).health.nonManifold, 0);
+  createSolid(kernel, result.mesh).body.delete();
+});
+
+test('solid rebuild closes an open cube beyond the local hole repair limit', () => {
+  const open = parse(makeFixture({ omitLast: true }));
+  assert.equal(repairMesh(kernel, open).report.filledHoles, 0);
+  const { mesh, gridMm } = rebuildSolid(kernel, open);
+  assert.equal(gridMm, 0.5);
+  const solid = createSolid(kernel, parse(Buffer.from(writeBinaryStl(mesh))));
+  const halves = splitSolid(solid, { axis: 'Z', offset: 0 });
+  try {
+    halves.forEach((half) => verifyHalf(half, { axis: 2, offset: 0 }));
+  } finally {
+    halves.forEach((half) => half.delete());
+    solid.body.delete();
+  }
+});
+
+test('seam repair skips a diagonal that already belongs to another shell', () => {
+  const source = parse(makeStitchFixture());
+  const { edges } = meshHealth(source, true);
+  const length = ([a, b]) => Math.hypot(...[0, 1, 2].map((i) => source.positions[a * 3 + i] - source.positions[b * 3 + i]));
+  const [a, b] = [...edges].sort((x, y) => length(y) - length(x))[0];
+  const middle = [...new Set(edges.flat())].find((vertex) => vertex !== a && vertex !== b);
+  const other = Array.from({ length: source.indices.length / 3 }, (_, i) => [...source.indices.slice(i * 3, i * 3 + 3)])
+    .find((face) => face.includes(a) && face.includes(b) && !face.includes(middle)).find((vertex) => vertex !== a && vertex !== b);
+  const c = source.positions.length / 3, d = c + 1;
+  const mesh = {
+    ...source,
+    positions: new Float32Array([...source.positions, 27, 28, 33, 31, 17, 28]),
+    indices: new Uint32Array([...source.indices, middle, other, c, middle, d, other, other, d, c, c, d, middle]),
+  };
+  assert.equal(meshHealth(mesh).health.nonManifold, 0);
+  const repaired = repairMesh(kernel, mesh);
+  assert.equal(repaired.report.stitchedSeams, 0);
+  assert.equal(meshHealth(repaired.mesh).health.nonManifold, 0);
 });

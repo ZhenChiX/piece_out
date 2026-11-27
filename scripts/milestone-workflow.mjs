@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { productionFixture } from './production-fixture.mjs';
 import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { makeFixture, makeStitchFixture } from './fixture.mjs';
@@ -102,14 +103,6 @@ export async function milestoneWorkflow(page, downloadPieces) {
   assert.match(xml, /<vertex x="30"/);
   await zip.delete();
 
-  await picker.selectOption('obj');
-  const obj = await save(page, button('Download OBJ'));
-  assert.equal(obj.suggestedFilename(), 'piece-out-parts.obj');
-  const objBytes = await readFile(await obj.path());
-  assert.match(objBytes.toString(), /^o seam-positive$/m);
-  assert.match(objBytes.toString(), /^o seam-negative$/m);
-  await obj.delete();
-
   await button('Reset scene').click();
   await page.getByLabel('Import units').selectOption('inches');
   await open(page, 'reopened.3mf', packed);
@@ -124,7 +117,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await row(/^seam-positive\.stl/).waitFor();
   await button('Reset scene').click();
   await page.getByLabel('Import units').selectOption('millimeters');
-  await open(page, 'reopened.obj', objBytes);
+  await open(page, 'slicer-project.3mf', Buffer.from(productionFixture(packed)));
   await row(/^seam-negative\.stl/).waitFor();
   assert.equal(await list.getByRole('listitem').count(), 2);
   await row(/^seam-positive\.stl/).click();
@@ -148,7 +141,22 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await page.getByLabel('Import units').selectOption('inches');
   await button('Reopen current file with these units').click();
   await page.getByText('50.8 × 50.8 × 50.8 mm', { exact: true }).waitFor();
-  console.log('PASS mixed-mesh cutting, seam repair, face placement, and STL/3MF/OBJ editor round trips');
+  await button('Reset scene').click();
+  await page.getByLabel('Import units').selectOption('millimeters');
+  await picker.selectOption('stl');
+  await open(page, 'open-for-rebuild.stl', makeFixture({ omitLast: true }));
+  await page.getByText(/3 open edges/).waitFor();
+  await button('Rebuild solid').click();
+  const rebuild = page.getByLabel('Repair preview');
+  await rebuild.getByText(/Approximate rebuild/).waitFor();
+  await rebuild.getByText('Closed mesh · ready to cut').waitFor();
+  await button('Apply repair').click();
+  await button('Edit cutting plane').click();
+  await button('Split model').click();
+  await page.getByTestId('download-positive').waitFor();
+  const rebuiltPieces = await downloadPieces(page, 'open-for-rebuild', { axis: 2, offset: 0 });
+  assert.ok(rebuiltPieces.every((piece) => piece.capFacets > 0 && piece.degenerateFacets === 0));
+  console.log('PASS mixed-mesh cutting, seam repair, solid rebuild, face placement, and STL and 3MF Core/Production editor imports');
 }
 
 /** Verify the reported defect signature near the user's triangle count. */
@@ -179,7 +187,7 @@ export async function denseRepair(page) {
   }
 }
 
-/** Round trip the import ceiling through the actual browser and named 3MF package. */
+/** Round trip a near-limit STL through the actual browser and named 3MF package. */
 export async function denseThreeMf(page) {
   const picker = page.getByLabel('Model file', { exact: true });
   await picker.setInputFiles('fixtures/3m.stl');
@@ -196,14 +204,14 @@ export async function denseThreeMf(page) {
     const { size } = await stat(path);
     await page.getByRole('button', { name: 'Reset scene', exact: true }).click();
     const started = performance.now();
-    // Reset the draw tally. The reimport must render all 9 million indices independently.
+    // Reset the draw tally. The reimport must render all source indices independently.
     await page.evaluate(() => { window.maxDrawnIndices = 0; });
     await picker.setInputFiles(path);
-    await page.getByText('3MF Core', { exact: true }).waitFor();
+    await page.getByText('3MF', { exact: true }).waitFor();
     await page.getByText('Closed mesh · ready to cut').waitFor();
-    assert.equal(await page.getByTestId('source-triangles').textContent(), '3,000,000');
-    await page.waitForFunction(() => window.maxDrawnIndices === 9_000_000);
-    console.log('PASS 3,000,000-triangle 3MF round trip · ' + (size / 1e6).toFixed(2) +
+    assert.equal(await page.getByTestId('source-triangles').textContent(), '2,988,012');
+    await page.waitForFunction(() => window.maxDrawnIndices === 8_964_036);
+    console.log('PASS near-150-MB STL through 3MF round trip · ' + (size / 1e6).toFixed(2) +
       ' MB · export ' + writeSeconds.toFixed(2) + ' s · reimport ' + ((performance.now() - started) / 1000).toFixed(2) + ' s');
   } finally {
     await file.delete();

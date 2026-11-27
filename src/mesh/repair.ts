@@ -4,7 +4,7 @@ import { facetNormal } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import type { MeshHealth, RepairReport, Vec3 } from './types.ts';
 
-const EDGE_VERTEX_BASE = 2 ** 24; // Up to 15 million indexed vertices under the bounded STL limits.
+const EDGE_VERTEX_BASE = 2 ** 26; // Two vertex IDs and a winding bit fit exactly in a Float64 key.
 const MAX_HOLE_EDGES = 32;
 const MAX_HOLE_DIAMETER = 2;
 const MAX_SLIVER_DIAMETER = 10;
@@ -207,11 +207,78 @@ function stitchEdge(positions: Float32Array, loop: number[]): { key: number; mid
   return null;
 }
 
+/** Propagate winding through edges shared by exactly two triangles. Each connected
+ * patch keeps the orientation that requires fewer flips. Contradictory patches stay intact. */
+function orientFaces(mesh: ParsedStl, report: RepairReport): Uint32Array {
+  const { indices } = mesh;
+  const count = indices.length / 3;
+  const keys = new Float64Array(indices.length);
+  const order = new Uint32Array(indices.length);
+  for (let i = 0; i < indices.length; i++) {
+    keys[i] = edgeKey(indices[i], indices[i % 3 === 2 ? i - 2 : i + 1]);
+    order[i] = i;
+  }
+  order.sort((a, b) => keys[a] - keys[b]);
+  const parents = new Int32Array(count).fill(-1);
+  const parity = new Uint8Array(count);
+  const conflict = new Uint8Array(count);
+  function root(face: number): number {
+    const parent = parents[face];
+    if (parent < 0) return face;
+    const result = root(parent);
+    parity[face] ^= parity[parent];
+    parents[face] = result;
+    return result;
+  }
+  for (let i = 0; i < order.length;) {
+    const key = Math.floor(keys[order[i]] / 2);
+    let end = i + 1;
+    while (end < order.length && Math.floor(keys[order[end]] / 2) === key) end++;
+    if (end === i + 2) {
+      const a = Math.floor(order[i] / 3), b = Math.floor(order[i + 1] / 3);
+      let first = root(a), second = root(b);
+      const flip = parity[a] ^ parity[b] ^ Number(keys[order[i]] === keys[order[i + 1]]);
+      if (first === second) conflict[first] |= flip;
+      else {
+        if (parents[first] > parents[second]) [first, second] = [second, first];
+        parents[first] += parents[second];
+        parents[second] = first;
+        parity[second] = flip;
+        conflict[first] |= conflict[second];
+      }
+    }
+    i = end;
+  }
+  const reversed = new Uint32Array(count);
+  for (let i = 0; i < count; i++) {
+    const owner = root(i);
+    reversed[owner] += parity[i];
+  }
+  let result = indices;
+  for (let i = 0; i < count; i++) {
+    const owner = root(i);
+    const flip = parity[i] ^ Number(reversed[owner] * 2 > -parents[owner]);
+    if (!flip || conflict[owner]) continue;
+    if (result === indices) result = indices.slice();
+    const b = i * 3 + 1;
+    [result[b], result[b + 1]] = [result[b + 1], result[b]];
+    report.flippedFaces++;
+  }
+  return result;
+}
+
 /** Split the existing face that owns each long edge. The new triangles retain its winding.
  * Process all planned stitches in one pass through the full mesh. */
 function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: RepairReport): Uint32Array {
   if (!stitches.size) return mesh.indices;
   const output = new Uint32Array(mesh.indices.length + stitches.size * 3);
+  const middles = new Set(stitches.values());
+  const diagonals = new Set<number>();
+  // New seam diagonals must have no original incident faces and belong to only one stitch.
+  for (let i = 0; i < mesh.indices.length; i++) {
+    const a = mesh.indices[i], b = mesh.indices[i % 3 === 2 ? i - 2 : i + 1];
+    if (middles.has(a) || middles.has(b)) diagonals.add(edgeKey(Math.min(a, b), Math.max(a, b)));
+  }
   let length = 0;
   for (let i = 0; i < mesh.indices.length; i += 3) {
     const a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
@@ -229,14 +296,18 @@ function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: Rep
       if (middle === undefined) continue;
       replacement ??= [original];
       const index = replacement.findIndex((face) => face.includes(from) && face.includes(to));
+      if (index < 0) continue;
       const face = replacement[index];
       const other = face.find((vertex) => vertex !== from && vertex !== to)!;
+      const diagonal = edgeKey(Math.min(middle, other), Math.max(middle, other));
+      if (middle === other || diagonals.has(diagonal)) continue;
       const positions = mesh.positions;
       const normal = facetNormal(positions, from * 3, to * 3, other * 3);
       const first = facetNormal(positions, from * 3, middle * 3, other * 3);
       const second = facetNormal(positions, middle * 3, to * 3, other * 3);
       if (dot(normal, first) <= 0 || dot(normal, second) <= 0) continue;
       replacement.splice(index, 1, [from, middle, other], [middle, to, other]);
+      diagonals.add(diagonal);
       report.stitchedSeams++;
     }
     if (replacement) {
@@ -255,11 +326,16 @@ function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: Rep
 /** Build a candidate in source millimeters without moving vertices.
  * The worker validates the serialized candidate before enabling Apply. */
 export function repairMesh(kernel: ManifoldToplevel, original: ParsedStl): { mesh: ParsedStl; report: RepairReport } {
-  const report: RepairReport = { removedZeroArea: 0, removedDuplicates: 0, filledHoles: 0, stitchedSeams: 0 };
+  const report: RepairReport = { removedZeroArea: 0, removedDuplicates: 0, filledHoles: 0, stitchedSeams: 0, flippedFaces: 0 };
   const indices = cleanFaces(original, report);
   const mesh = { ...original, indices, degenerate: false, zeroArea: 0 };
-  const { health, edges } = meshHealth(mesh, true);
-  if (health.nonManifold || health.boundary > 10_000) return { mesh, report };
+  let diagnostics = meshHealth(mesh, true);
+  if (diagnostics.health.nonManifold) {
+    mesh.indices = orientFaces(mesh, report);
+    if (report.flippedFaces) diagnostics = meshHealth(mesh, true);
+  }
+  const { health, edges } = diagnostics;
+  if (health.boundary > 10_000) return { mesh, report };
   const caps: number[] = [];
   const stitches = new Map<number, number>();
   for (const loop of boundaryLoops(edges)) {
@@ -274,9 +350,15 @@ export function repairMesh(kernel: ManifoldToplevel, original: ParsedStl): { mes
     report.filledHoles++;
   }
   const stitched = stitchFaces(mesh, stitches, report);
-  if (!caps.length) return { mesh: { ...mesh, indices: stitched }, report };
+  const stitchedMesh = { ...mesh, indices: stitched };
+  if (!caps.length) return { mesh: stitchedMesh, report };
   const combined = new Uint32Array(stitched.length + caps.length);
   combined.set(stitched);
   combined.set(caps, stitched.length);
-  return { mesh: { ...mesh, indices: combined }, report };
+  const patched = { ...mesh, indices: combined };
+  if (meshHealth(patched).health.nonManifold > meshHealth(stitchedMesh).health.nonManifold) {
+    report.filledHoles = 0;
+    return { mesh: stitchedMesh, report };
+  }
+  return { mesh: patched, report };
 }

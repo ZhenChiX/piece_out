@@ -1,12 +1,12 @@
 import { Earcut } from 'three/src/extras/Earcut.js';
-import { MAX_MODEL_FILE_BYTES } from './budget.ts';
 import { decimal, modelLines } from './asciiStl.ts';
 import { indexMesh, MeshValues } from './meshData.ts';
-import { checkScale, MAX_INPUT_TRIANGLES, MAX_OUTPUT_TRIANGLES, millimeterCoordinate } from './stl.ts';
+import { checkScale, MAX_OUTPUT_TRIANGLES, millimeterCoordinate } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import type { NamedMesh } from './threeMf.ts';
 
 const MAX_FACE_CORNERS = 4096;
+const MAX_OBJ_TRIANGLES = 3_000_000;
 const MAX_OBJ_PARTS = 512;
 
 /** Project a planar polygon into 2D for triangulation. Keep the face's source winding. */
@@ -51,8 +51,8 @@ export function readObj(text: string, scale: number): {
   parts: Iterable<{ name: string; mesh: ParsedStl }>; count: number; omitted: boolean;
 } {
   checkScale(scale);
-  const positions = new MeshValues((size) => new Float64Array(size), MAX_INPUT_TRIANGLES * 9, 'OBJ vertices');
-  const faces = new MeshValues((size) => new Uint32Array(size), MAX_INPUT_TRIANGLES * 3, 'OBJ triangles');
+  const positions = new MeshValues((size) => new Float64Array(size), MAX_OBJ_TRIANGLES * 9, 'OBJ vertices');
+  const faces = new MeshValues((size) => new Uint32Array(size), MAX_OBJ_TRIANGLES * 3, 'OBJ triangles');
   const objects: { name: string; start: number; end: number }[] = [];
   let omitted = false;
   let continuation = '', name = '', start = 0;
@@ -117,7 +117,7 @@ export async function writeObj(parts: Iterable<NamedMesh> | AsyncIterable<NamedM
     if (!end && text.length < 64 * 1024) return;
     const encoded = encoder.encode(text);
     bytes += encoded.length;
-    if (bytes > MAX_MODEL_FILE_BYTES) throw new Error('OBJ export exceeds 256 MB. Export fewer parts.');
+    if (bytes > 256_000_000) throw new Error('OBJ export exceeds 256 MB. Export fewer parts.');
     chunks.push(encoded);
     text = '';
   }

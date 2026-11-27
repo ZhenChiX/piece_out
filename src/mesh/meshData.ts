@@ -1,4 +1,4 @@
-import { facetNormal, MAX_INPUT_TRIANGLES, VertexIndex } from './stl.ts';
+import { facetNormal, VertexIndex } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import type { Vec3 } from './types.ts';
 
@@ -46,7 +46,7 @@ export class TriangleBuilder {
   private max: Vec3 = [-Infinity, -Infinity, -Infinity];
   private zeroArea = 0;
 
-  constructor(limit = MAX_INPUT_TRIANGLES) {
+  constructor(limit = Infinity) {
     this.indices = new MeshValues((size) => new Uint32Array(size), limit * 3, 'Triangle table');
   }
 
