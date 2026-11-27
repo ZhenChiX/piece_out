@@ -1,5 +1,7 @@
 import { Box3, BufferAttribute, BufferGeometry, DoubleSide, Ray, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import { PROFILE_SIDES } from './supportGeometry.ts';
+import type { SupportProfile } from './supportGeometry.ts';
 import type { IndexedMesh } from './types.ts';
 
 export type SupportSpan = { start: Vector3; end: Vector3; low: number; high: number };
@@ -48,6 +50,13 @@ export function supportCollision(meshes: IndexedMesh[]) {
     return { bvh, bounds: bvh.getBoundingBox(new Box3()) };
   });
 
+  function hitsEnvelope(bounds: Box3, planes: { normal: Vector3; offset: number }[], base: Vector3): boolean {
+    return surfaces.some((surface) => bounds.intersectsBox(surface.bounds) && surface.bvh.shapecast({
+      intersectsBounds: (node) => bounds.intersectsBox(node),
+      intersectsTriangle: ({ a, b, c }) => intersectsSpan([a, b, c], planes, base),
+    }));
+  }
+
   return {
     footInside(x: number, y: number): boolean {
       const ray = new Ray(new Vector3(x, y, CONTACT_TOLERANCE), new Vector3(0, 0, 1));
@@ -70,10 +79,28 @@ export function supportCollision(meshes: IndexedMesh[]) {
         planes.push({ normal, offset: low });
       }
       for (const plane of planes) plane.offset += margin * Math.hypot(plane.normal.x, plane.normal.y);
-      return surfaces.some((surface) => bounds.intersectsBox(surface.bounds) && surface.bvh.shapecast({
-        intersectsBounds: (node) => bounds.intersectsBox(node),
-        intersectsTriangle: ({ a, b, c }) => intersectsSpan([a, b, c], planes, start),
-      }));
+      return hitsEnvelope(bounds, planes, start);
+    },
+    /** Check each band of a horizontal profile, including the parts that widen or curve. */
+    hitsProfile({ rings }: SupportProfile, margin: number): boolean {
+      for (let i = 1; i < rings.length; i++) {
+        const lower = rings[i - 1], upper = rings[i];
+        const { x, y, z } = upper.center.clone().sub(lower.center);
+        const bounds = new Box3().setFromPoints([lower.center, upper.center]);
+        const radius = Math.max(lower.radius, upper.radius) + margin + CONTACT_TOLERANCE;
+        bounds.expandByVector(new Vector3(radius, radius, CONTACT_TOLERANCE));
+        if (!surfaces.some((surface) => bounds.intersectsBox(surface.bounds))) continue;
+        const planes = [{ normal: new Vector3(0, 0, -1), offset: 0 }, { normal: new Vector3(0, 0, 1), offset: z }];
+        for (let side = 0; side < PROFILE_SIDES; side++) {
+          const angle = 2 * Math.PI * side / PROFILE_SIDES;
+          const nx = Math.cos(angle), ny = Math.sin(angle);
+          // Shift and widen the side plane continuously between its two horizontal rings.
+          const nz = (lower.radius - upper.radius - nx * x - ny * y) / z;
+          planes.push({ normal: new Vector3(nx, ny, nz), offset: lower.radius + margin });
+        }
+        if (hitsEnvelope(bounds, planes, lower.center)) return true;
+      }
+      return false;
     },
   };
 }

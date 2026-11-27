@@ -27,7 +27,7 @@ const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const groups = [
   { title: 'Contact layout', fields: ['spacing', 'zGap', 'clearance'], note: 'Top Z gap is measured at the needle tip center.' },
   { title: 'Tree branches', fields: ['trunkDiameter', 'branchDiameter', 'branchAngle', 'branchLength'],
-    note: 'The trunks start at the plate. Angles are measured from vertical.' },
+    note: 'Feet widen at the plate when clearance allows. Angles are measured from vertical.' },
   { title: 'Needle tips', fields: ['needleBase', 'needleTip', 'needleAngle', 'needleLength'],
     note: 'Short tapered tips meet the overhang from below. Angles are measured from vertical.' },
 ] as const;

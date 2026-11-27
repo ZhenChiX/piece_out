@@ -60,7 +60,8 @@ piece_out/
 │       ├── supportSettings.ts   Shared defaults, units, and validation
 │       ├── supportPlacement.ts  Automatic outside-face ranking and plate placement
 │       ├── supportContacts.ts   Contact grid sampling on the exact posed overhang mesh
-│       ├── supportCollision.ts  BVH over posed triangles, with tapered span collision checks
+│       ├── supportCollision.ts  BVH checks for swept limbs, stems, feet, and needles
+│       ├── supportGeometry.ts   Horizontal ring profiles and watertight lofts for the tree
 │       ├── supports.ts          Plate-root routing, branch reuse, and output mesh construction
 │       ├── preview.ts       Exact display geometry and lightweight view buffers
 │       ├── sample.ts        Built-in lathed STL fixture
@@ -84,7 +85,7 @@ piece_out/
 | Change caps, allowable mesh defects, or cut tolerance | `kernel.ts` validates closed partitions. `openCut.ts` finds connected components on the detach side, scopes their seams, and validates both caps. `repair.ts` handles defect diagnostics and local fixes. | Inspect exported topology, winding, bounds, and volume with independent fixtures. |
 | Change plane orientation or footprint | `mesh/plane.ts` defines the frame and placement. `kernel.ts` performs global splits. `localCut.ts` measures seam footprints in that frame. | Rotate and translate the prong fixture, then independently inspect exported caps and neighboring geometry. |
 | Change Draw cut or Support inspection | `viewportTools.ts` samples a gesture on the visible part. `cutGuide.ts` fits the section on the posed mesh. `surfaceOverlay.ts` shades the preview. `overhang.ts` measures the selected part above Z = 0. | Check nearby contours, a broken seam, angle and plate contact, then run the browser prototype workflow. |
-| Change automatic support settings or routing | `supportSettings.ts` defines defaults and limits. `supportPlacement.ts` proposes a pose, `supportContacts.ts` samples the posed mesh, and `supports.ts` uses `supportCollision.ts` to find clear spans. `SupportTools.tsx` owns the control layout. | Check the built-in sample, a sparse underside, an obstructed route, and STL and 3MF exports. |
+| Change automatic support settings or routing | `supportSettings.ts` defines defaults and limits. `supportPlacement.ts` proposes a pose, `supportContacts.ts` samples the posed mesh, and `supports.ts` uses `supportGeometry.ts` and `supportCollision.ts` to build and check routes. `SupportTools.tsx` owns the control layout. | Check the built-in sample, a sparse underside, foot clearance, an obstructed route, and STL and 3MF exports. |
 | Change mouse focus, movement, or resizing | `ui/viewportTools.ts` resolves ownership and returns live poses. `Viewport.tsx` draws the handles. `App.tsx` commits scene edits. | Run the mouse-driven production tests, including Shift selection, Escape during a drag, and group export. |
 | Change preview quality or mesh memory cost | `preview.ts` owns display simplification. `stl.ts` owns parser allocations. The scene owns immutable full-resolution assets. The worker owns temporary kernel allocations. | Record timings, memory, output volume, and viewport responsiveness on both dense fixtures. |
 | Add undo, cancellation behavior, or persistent state | `scene.ts` owns history and asset accounting. `useMeshJobs.ts` owns cancellation and worker lifecycle. | Cancel an active job, confirm the last result persists, then run a second cut. |
