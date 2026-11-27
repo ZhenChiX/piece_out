@@ -1,18 +1,44 @@
 import type { ManifoldToplevel, Vec2 } from 'manifold-3d';
-import { dot, planeFrame } from './plane.ts';
-import type { IndexedMesh, Plane, Vec3 } from './types.ts';
+import { containsCutSeam, cutFootprintScope, dot, planeFrame, validateCutRegion } from './plane.ts';
+import type { CutFootprint } from './plane.ts';
+import type { CutRegion, IndexedMesh, Plane, Vec3 } from './types.ts';
 
 type Edge = { from: number; to: number; paired: boolean };
 type Edges = Map<string, Edge>;
 const seamError = 'The cut seam is open, crossed, or inconsistently wound. Move the plane away from damaged areas or seal the openings first.';
+const coincidentFace = 'The plane overlaps an existing face. Nudge it slightly to cut a distinct seam.';
 
-/** Count directed edges on the plane or in the cap. Two uses must oppose each other. */
-function addEdge(edges: Edges, from: number, to: number): void {
-  const key = from < to ? `${from}/${to}` : `${to}/${from}`;
+function edgeKey(from: number, to: number): string {
+  return from < to ? `${from}/${to}` : `${to}/${from}`;
+}
+
+/** The second use of a directed edge must oppose the first. */
+function recordEdge(edges: Edges, key: string, from: number, to: number): boolean {
   const previous = edges.get(key);
   if (!previous) edges.set(key, { from, to, paired: false });
-  else if (previous.paired || previous.from === from) throw new Error(seamError);
+  else if (previous.paired || previous.from === from) return false;
   else previous.paired = true;
+  return true;
+}
+
+/** Clip a triangle in its original winding, sharing intersections along source edges. */
+function clipTriangle(face: number[], side: number, distances: Float64Array, intersection: (a: number, b: number) => number): number[] {
+  const polygon: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const a = face[i], b = face[(i + 1) % 3];
+    if (distances[a] * side >= 0) polygon.push(a);
+    if (distances[a] * distances[b] < 0) polygon.push(intersection(a, b));
+  }
+  return polygon;
+}
+
+/** New vertices and original vertices with zero signed distance are on the cutting plane. */
+function* planeEdges(polygon: number[], distances: Float64Array) {
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i], b = polygon[(i + 1) % polygon.length];
+    if ((a >= distances.length || distances[a] === 0) &&
+        (b >= distances.length || distances[b] === 0)) yield [a, b];
+  }
 }
 
 /** Store the clipped index streams without allocating boxed numbers for the original facets. */
@@ -34,21 +60,127 @@ class Half {
     this.indices[this.length++] = c;
   }
 
-  /** Clip a triangle in its original winding, then record the cut edges of the resulting polygon. */
-  clip(face: number[], side: number, distances: Float64Array, intersection: (a: number, b: number) => number): void {
-    const polygon: number[] = [];
-    for (let i = 0; i < 3; i++) {
-      const a = face[i], b = face[(i + 1) % 3];
-      if (distances[a] * side >= 0) polygon.push(a);
-      if (distances[a] * distances[b] < 0) polygon.push(intersection(a, b));
-    }
+  /** Record just the selected boundary when bordering an untouched region. */
+  addPolygon(polygon: number[], distances: Float64Array, selectedSeams?: Set<string>): void {
     for (let i = 1; i + 1 < polygon.length; i++) this.push(polygon[0], polygon[i], polygon[i + 1]);
-    for (let i = 0; i < polygon.length; i++) {
-      const a = polygon[i], b = polygon[(i + 1) % polygon.length];
-      if ((a >= distances.length || distances[a] === 0) &&
-          (b >= distances.length || distances[b] === 0)) addEdge(this.edges, a, b);
+    for (const [a, b] of planeEdges(polygon, distances)) {
+      const key = edgeKey(a, b);
+      if (selectedSeams && !selectedSeams.has(key)) continue;
+      if (!recordEdge(this.edges, key, a, b)) throw new Error(seamError);
     }
   }
+}
+
+/** Join each part of the source surface above or below the plane using its surviving vertices.
+ * Shared vertices may join otherwise separate shells. Treat those as one component conservatively. */
+function surfaceComponents(indices: Uint32Array, distances: Float64Array, side: number) {
+  const parents = new Int32Array(distances.length);
+  const inside = (vertex: number) => side * distances[vertex] > 0;
+  function root(vertex: number): number {
+    // A negative entry stores the root's weight. A positive entry stores parent ID + 1.
+    while (parents[vertex] > 0) {
+      const parent = parents[vertex] - 1;
+      if (parents[parent] > 0) parents[vertex] = parents[parent];
+      vertex = parent;
+    }
+    return vertex;
+  }
+  function join(a: number, b: number): void {
+    let left = root(a), right = root(b);
+    if (left === right) return;
+    if (parents[left] > parents[right]) [left, right] = [right, left];
+    parents[left] += parents[right];
+    parents[right] = left + 1;
+  }
+  for (let i = 0; i < indices.length; i += 3) {
+    let first = -1;
+    for (let j = i; j < i + 3; j++) {
+      const vertex = indices[j];
+      if (!inside(vertex)) continue;
+      if (parents[vertex] === 0) parents[vertex] = -1;
+      if (first < 0) first = vertex;
+      else join(first, vertex);
+    }
+  }
+  return {
+    inside, parents, root,
+    component: (a: number, b: number, c: number) => inside(a) ? root(a) : inside(b) ? root(b) : inside(c) ? root(c) : -1,
+  };
+}
+
+/** Collect the entire seam footprint of each component on the detach side.
+ * Damage at excluded seams is kept in the original facets and need not form closed loops. */
+function selectLocalSeams(
+  mesh: IndexedMesh, distances: Float64Array, region: CutRegion, u: Vec3, v: Vec3,
+  intersection: (a: number, b: number) => number, point: (id: number) => Vec3,
+) {
+  validateCutRegion(region);
+  const side = region.side === 'negative' ? -1 : 1;
+  const { indices, positions } = mesh;
+  const { inside, component, root, parents } = surfaceComponents(indices, distances, side);
+  const rims = new Map<number, { edges: Edges; valid: boolean }>();
+  const low: Vec3 = [Infinity, Infinity, Infinity], high: Vec3 = [-Infinity, -Infinity, -Infinity];
+  function extendBounds(x: number, y: number, z: number): void {
+    low[0] = Math.min(low[0], x); high[0] = Math.max(high[0], x);
+    low[1] = Math.min(low[1], y); high[1] = Math.max(high[1], y);
+    low[2] = Math.min(low[2], z); high[2] = Math.max(high[2], z);
+  }
+  function footprint(vertices: Iterable<number>): CutFootprint {
+    const result: CutFootprint = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const vertex of vertices) {
+      const position = point(vertex);
+      const x = dot(position, u), y = dot(position, v);
+      result[0] = Math.min(result[0], x); result[1] = Math.min(result[1], y);
+      result[2] = Math.max(result[2], x); result[3] = Math.max(result[3], y);
+    }
+    return result;
+  }
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i], b = indices[i + 1], c = indices[i + 2];
+    if (inside(a) && inside(b) && inside(c)) continue;
+    const id = component(a, b, c);
+    if (id < 0) {
+      if (distances[a] === 0 && distances[b] === 0 && distances[c] === 0 &&
+          cutFootprintScope(footprint([a, b, c]), region) !== 'outside') throw new Error(coincidentFace);
+      continue;
+    }
+    const polygon = clipTriangle([a, b, c], side, distances, intersection);
+    for (const [from, to] of planeEdges(polygon, distances)) {
+      let rim = rims.get(id);
+      if (!rim) {
+        rim = { edges: new Map(), valid: true };
+        rims.set(id, rim);
+      }
+      if (!recordEdge(rim.edges, edgeKey(from, to), from, to)) rim.valid = false;
+    }
+  }
+  const selected = new Set<number>(), seams = new Set<string>(), touchesPlane = new Set<number>();
+  for (const [id, rim] of rims) {
+    const boundary = [...rim.edges].filter(([, edge]) => !edge.paired);
+    if (!boundary.length) continue;
+    touchesPlane.add(id);
+    const vertices = new Set(boundary.flatMap(([, { from, to }]) => [from, to]));
+    if (!containsCutSeam(footprint(vertices), region)) continue;
+    if (!rim.valid) throw new Error(seamError);
+    selected.add(id);
+    for (const [key] of boundary) seams.add(key);
+    for (const vertex of vertices) extendBounds(...point(vertex));
+  }
+  if (!selected.size) throw new Error('The local region contains no complete cut seam on that side. Move or enlarge it, or switch sides.');
+
+  // A closed cavity could be an independent shell entirely within the detached surface.
+  // Decline that ambiguity instead of leaving a possible cavity behind with the other piece.
+  for (let i = 0; i < parents.length; i++) {
+    if (!parents[i] || !selected.has(root(i))) continue;
+    extendBounds(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
+  }
+  for (let i = 0; i < parents.length; i++) {
+    if (!parents[i] || touchesPlane.has(root(i))) continue;
+    if (low.every((value, axis) => value <= positions[i * 3 + axis] && positions[i * 3 + axis] <= high[axis])) {
+      throw new Error('A separate shell may be enclosed by the local piece. Move the plane to include its seam or seal the mesh first.');
+    }
+  }
+  return { side, seams, detaches: (a: number, b: number, c: number) => selected.has(component(a, b, c)) };
 }
 
 /** Each unpaired edge must be present, oppositely directed, in the other half. Follow its reverse
@@ -134,9 +266,9 @@ function capLoops(kernel: ManifoldToplevel, loops: number[][], point: (id: numbe
     if (!(area > 0)) throw new Error(seamError);
     covered += area;
     const a = vertices[i], b = vertices[j], c = vertices[k];
-    addEdge(edges, a, b);
-    addEdge(edges, b, c);
-    addEdge(edges, c, a);
+    if (!recordEdge(edges, edgeKey(a, b), a, b) ||
+        !recordEdge(edges, edgeKey(b, c), b, c) ||
+        !recordEdge(edges, edgeKey(c, a), c, a)) throw new Error(seamError);
     return [a, b, c];
   });
   let boundary = vertices.length;
@@ -151,13 +283,14 @@ function capLoops(kernel: ManifoldToplevel, loops: number[][], point: (id: numbe
   return triangles;
 }
 
-/** Split an already cleaned, posed surface at a global plane in world mm.
- * Exterior defects remain. Only a complete, non-self-crossing seam can produce capped outputs. */
+/** Split an already cleaned, posed surface at a plane in world mm. A local region detaches
+ * components with complete seams inside the rectangle. Existing defects can remain outside it. */
 export function splitOpenSurface(
   kernel: ManifoldToplevel, mesh: IndexedMesh, plane: Plane,
 ): [IndexedMesh, IndexedMesh] | null {
   const { positions, indices } = mesh;
   const { u, v, n } = planeFrame(plane);
+  if (!Number.isFinite(plane.offset) || !n.every(Number.isFinite)) throw new Error('Set a valid cutting plane.');
   const distances = new Float64Array(positions.length / 3);
   for (let i = 0; i < positions.length; i += 3) {
     const x = positions[i] * n[0], y = positions[i + 1] * n[1], z = positions[i + 2] * n[2];
@@ -168,7 +301,7 @@ export function splitOpenSurface(
   const extra: number[] = [];
   const crossing = new Map<string, number>();
   function intersection(a: number, b: number): number {
-    const key = a < b ? `${a}/${b}` : `${b}/${a}`;
+    const key = edgeKey(a, b);
     let id = crossing.get(key);
     if (id !== undefined) return id;
     id = distances.length + extra.length / 3;
@@ -180,26 +313,32 @@ export function splitOpenSurface(
     }
     return id;
   }
-  const positive = new Half(Math.ceil(indices.length / 2)), negative = new Half(Math.ceil(indices.length / 2));
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = indices[i], b = indices[i + 1], c = indices[i + 2];
-    const x = distances[a], y = distances[b], z = distances[c];
-    if (x > 0 && y > 0 && z > 0) positive.push(a, b, c);
-    else if (x < 0 && y < 0 && z < 0) negative.push(a, b, c);
-    else {
-      if (!x && !y && !z) throw new Error('The plane overlaps an existing face. Nudge it slightly to cut a distinct seam.');
-      const face = [a, b, c];
-      if (x > 0 || y > 0 || z > 0) positive.clip(face, 1, distances, intersection);
-      if (x < 0 || y < 0 || z < 0) negative.clip(face, -1, distances, intersection);
-    }
-  }
-  if (!positive.length || !negative.length) return null;
-  const loops = cutLoops(positive.edges, negative.edges);
   const get = (id: number): Vec3 => {
     const array = id < distances.length ? positions : extra;
     const i = (id < distances.length ? id : id - distances.length) * 3;
     return [array[i], array[i + 1], array[i + 2]];
   };
+  const local = plane.region && selectLocalSeams(mesh, distances, plane.region, u, v, intersection, get);
+  const positive = new Half(Math.ceil(indices.length / 2)), negative = new Half(Math.ceil(indices.length / 2));
+  const retained = local?.side === -1 ? positive : negative;
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i], b = indices[i + 1], c = indices[i + 2];
+    const x = distances[a], y = distances[b], z = distances[c];
+    if (local && !local.detaches(a, b, c)) {
+      // Off-region triangles keep their exact source facets, including those crossed by the plane.
+      if (!x || !y || !z) retained.addPolygon([a, b, c], distances, local.seams);
+      else retained.push(a, b, c);
+    } else if (x > 0 && y > 0 && z > 0) positive.push(a, b, c);
+    else if (x < 0 && y < 0 && z < 0) negative.push(a, b, c);
+    else {
+      if (!x && !y && !z) throw new Error(coincidentFace);
+      const face = [a, b, c];
+      if (x > 0 || y > 0 || z > 0) positive.addPolygon(clipTriangle(face, 1, distances, intersection), distances, local?.seams);
+      if (x < 0 || y < 0 || z < 0) negative.addPolygon(clipTriangle(face, -1, distances, intersection), distances, local?.seams);
+    }
+  }
+  if (!positive.length || !negative.length) return null;
+  const loops = cutLoops(positive.edges, negative.edges);
   // Distinct seam vertices must still be distinct after encoding the output STL.
   const encoded = new Set<string>();
   for (const loop of loops) for (const id of loop) {

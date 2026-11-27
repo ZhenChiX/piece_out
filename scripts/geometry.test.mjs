@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
 import { createDetail, createPreview } from '../src/mesh/preview.ts';
 import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
-import { makeFixture, makeStitchFixture } from './fixture.mjs';
+import { makeFixture, makeOpenProngsFixture, makeStitchFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
 import { planeFrame, planeCenter, placePlane, projectedRange, transformCap } from '../src/mesh/plane.ts';
@@ -214,12 +214,17 @@ test('scene and history byte budgets count each shared geometry asset once', () 
   }
   const first = part('a', 400);
   const second = part('b', 400);
+  const third = part('c', 400);
   let history = commitScene(initialHistory, { parts: [first], selection: ['a'] });
   history = commitScene(history, { parts: [{ ...first, rotation: [0, 0, 90] }], selection: ['a'] });
   assert.equal(history.past.length, 2);
   assert.throws(() => commitScene(history, { parts: [first, second], selection: [] }), /memory budget/);
   history = commitScene(history, { parts: [second], selection: ['b'] });
-  assert.equal(history.past.length, 0);
+  assert.equal(history.past.length, 3);
+  assert.equal(restoreScene(history, 'undo').present.parts[0].asset, first.asset);
+  history = commitScene(history, { parts: [third], selection: ['c'] });
+  assert.equal(history.past.length, 1);
+  assert.equal(restoreScene(history, 'undo').present.parts[0].asset, second.asset);
   assert.equal(history.evicted, true);
 });
 
@@ -450,6 +455,57 @@ test('global surface cut caps a complete seam while retaining an opening away fr
   assert.equal(meshHealth(parse(positive)).health.nonManifold, 0);
   assert.throws(() => splitOpenSurface(kernel, open, { axis: 'X', offset: 2 }), /seam/);
   assert.throws(() => splitOpenSurface(kernel, open, { axis: 'Z', offset: 20 }), /face.*plane|plane.*face/);
+});
+
+test('local surface cut detaches an intact prong and preserves four open edges across the excluded seam', () => {
+  const source = parse(makeOpenProngsFixture());
+  assert.deepEqual(meshHealth(source).health, { zeroArea: 0, boundary: 4, nonManifold: 0 });
+  assert.equal(repairMesh(kernel, source, true).report.filledHoles, 0);
+  const plane = { axis: 'Z', offset: 6, region: { u: 4, v: 4, width: 6, height: 8, side: 'positive' } };
+  assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: undefined }), /seam is open/);
+  const [detached, retained] = splitOpenSurface(kernel, source, plane);
+  const detachedBytes = Buffer.from(writeBinaryStl(detached));
+  const included = inspectStl(detachedBytes, { axis: 2, offset: 6 });
+  assert.deepEqual(included.min, [2, 1, 6]);
+  assert.deepEqual(included.max, [6, 7, 14]);
+  assert.equal(included.volume, 192);
+  const rest = parse(Buffer.from(writeBinaryStl(retained)));
+  assert.deepEqual(meshHealth(rest).health, { zeroArea: 0, boundary: 4, nonManifold: 0 });
+  function neighboringFacets(mesh) {
+    const faces = [];
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const vertices = Array.from(mesh.indices.subarray(i, i + 3), (id) => mesh.positions.subarray(id * 3, id * 3 + 3));
+      if (vertices.every(([x, , z]) => x >= 14 && z >= 4)) faces.push(vertices.flatMap((p) => [...p]).join(','));
+    }
+    return faces.sort();
+  }
+  assert.deepEqual(neighboringFacets(rest), neighboringFacets(source));
+  assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, width: 2 } }), /part of a cut seam/);
+  assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, u: 16 } }), /seam is open/);
+  assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, side: 'negative' } }), /part of a cut seam/);
+});
+
+test('local surface cut preserves detach side after a world pose and rejects enclosed shell ambiguity', () => {
+  const source = parse(makeOpenProngsFixture());
+  const matrix = rotationMatrix(source.bounds, [180, 0, 0], [11, 16, 7]);
+  for (let i = 0; i < source.positions.length; i += 3) {
+    source.positions.set(transformPoint(matrix, [...source.positions.subarray(i, i + 3)]), i);
+  }
+  const plane = { axis: 'Z', offset: 15, region: { u: 15, v: 20, width: 6, height: 8, side: 'negative' } };
+  const [remaining, detached] = splitOpenSurface(kernel, source, plane);
+  assert.equal(meshHealth(parse(Buffer.from(writeBinaryStl(remaining)))).health.boundary, 4);
+  const piece = inspectStl(Buffer.from(writeBinaryStl(detached)), { axis: 2, offset: 15 });
+  assert.deepEqual(piece.min, [13, 17, 7]);
+  assert.deepEqual(piece.max, [17, 23, 15]);
+  assert.ok(Math.abs(piece.volume - 192) < 1e-8);
+
+  const prongs = makeOpenProngsFixture();
+  const cavity = makeFixture({ size: 1, center: [4, 4, 10], reverse: true });
+  const combined = Buffer.concat([prongs, cavity.subarray(84)]);
+  combined.writeUInt32LE(prongs.readUInt32LE(80) + cavity.readUInt32LE(80), 80);
+  assert.throws(() => splitOpenSurface(kernel, parse(combined), {
+    axis: 'Z', offset: 6, region: { u: 4, v: 4, width: 6, height: 8, side: 'positive' },
+  }), /shell may be enclosed/);
 });
 
 test('an angled surface cut preserves the inner hole of a hollow cap', () => {

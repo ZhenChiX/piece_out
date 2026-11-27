@@ -15,7 +15,7 @@ Choose **Open model** or drop a file on the canvas. The inspector shows the sour
 
 Select the parts to export. Open the export options with the download icon above the viewport or in the inspector. Binary STL offers a download per part. For 3MF, choose the format and download the selection as one file. A native untransformed millimeter binary STL can reuse its original file bytes. All formats use full geometry for edits and exports. The viewport defaults to Full. Auto can reduce detail during navigation or when many parts are visible. Fast always shows the lightweight preview.
 
-STL and 3MF uploads use a 150 MB file limit, roughly three million triangles for binary STL. 3MF retains its 512 MiB declared expansion limit and package and scene safeguards. Retained files and display buffers are limited to 512 MiB per scene and 768 MiB including undo history.
+STL and 3MF uploads use a 300 MB file limit, roughly six million triangles for binary STL. 3MF also has a 512 MiB package expansion limit. A combined 3MF export accepts up to five million selected triangles. Select fewer parts or export individual STLs above that count. Retained files and display buffers are limited to 512 MiB per scene and 1 GiB including undo history, which keeps the previous revision for a full-scene edit.
 
 ## Model and Cutter
 
@@ -25,7 +25,7 @@ STL and 3MF uploads use a 150 MB file limit, roughly three million triangles for
 | Select and inspect | Click a part or its row. Shift+click toggles individual parts. Selected parts have a blue rim and checked rows. **I** toggles Solo to inspect their surfaces. Click the background or use **Clear selection** to return to navigation. |
 | Move and rotate | **G** moves and **R** rotates the current target. Drag on a selected part or use its axis handles and rings. The inspector supports numeric offsets and rotations. |
 | Place on the build plate | Select one piece, choose **Place face**, and hover to highlight a translucent plane. Click to turn it downward and place the part at Z = 0. **Drop to plate** moves the selected part or group vertically while keeping its orientation. |
-| Cut | **C** opens or closes Cutter. Drag to move the plane or Shift+drag to tilt it. Choose **Global** to cut across the eligible selection. Press **S** or choose **Local** to resize a bounded footprint on one closed target. Use a corner to resize one or both directions, or use numeric fields for exact values. |
+| Cut | **C** opens or closes Cutter. Drag to move the plane or Shift+drag to tilt it. Choose **Global** to cut across the eligible selection. Press **S** or choose **Local** to resize the footprint on a single target. Use a corner to resize one or both directions, or use numeric fields for exact values. |
 | Recover | **Esc** cancels a gesture or current job, exits the cutter or face tool, or clears the selection. **Ctrl/Cmd+Z** and **Ctrl/Cmd+Shift+Z** undo and redo named edits. Undoing a cut restores its plane. |
 
 **Place face** groups broad flat surfaces into single targets. For curved, recessed, or sculpted areas, choose a plane on the translucent envelope. The plane can span a gap between high points. The part rotates to the previewed normal, then touches the plate at its lowest full-resolution vertex. The envelope is a viewing aid. Placement changes the pose and can be undone.
@@ -40,7 +40,7 @@ A collinear three-edge opening is a T-junction. Repair splits the adjacent face 
 
 **Seal openings** can patch larger, nearly planar loops of up to 128 edges. It uses existing boundary vertices and leaves surrounding surface detail in place. Inspect each preview before applying it. Openings with branching boundaries or strong curvature may remain.
 
-If closure fails, select one part and choose **Cutter** → **Global** → **Cut open mesh**. The worker tries conservative repair first. If the mesh stays open, it clips and caps the full-resolution surface when the plane crosses a complete, consistently wound seam. Move the plane away from defects if the cut is rejected. Pre-existing defects outside the seam can remain. Export the capped pieces as STL or 3MF and inspect flagged output in your slicer before printing. A mixed selection cuts its closed parts and skips invalid targets.
+If closure fails, select one part and choose **Cutter** → **Cut open mesh**. The worker tries conservative repair first. **Global** requires a complete, consistently wound cross-section across the full plane. **Local** requires intact seams on the selected side within the rectangle. A damaged neighboring branch can stay attached with its original facets and openings. If the selected seam crosses the damage, move the plane or choose a different component. Exports mark pieces with remaining defects for slicer inspection. A mixed selection cuts its closed parts and skips invalid targets.
 
 Local cuts require the entire projected seam of the detached component inside the rectangle. Expand the region or switch sides if it only clips part of the seam. After cutting, use Solo or move a part to reveal its cap. The two cap faces initially occupy the same plane. The detailed view gives caps their own shading normals.
 
@@ -54,13 +54,21 @@ npm run test:browser
 npm run fixture -- 2m
 npm run fixture -- 3m
 npm run test:browser -- --dense --repeats=3
+npm run fixture -- 300mb
+npm run test:browser -- --300mb
 ~~~
 
 The browser runner serves the production build at both the root and the repository path. It blocks off-origin requests. Small fixtures independently check cap closure, winding, volume, units, and placement. Browser runs exercise the reported three-edge seam, mixed-selection cutting, repair undo and redo, face placement, format export and reimport, and desktop layouts through 3840 × 2160 with scaled viewport checks.
 
-An OrcaSlicer 2.5.2 project with required Production references imported both of its package-local objects. The regression suite also checks internal paths, mixed winding, seam collisions, local sealing, and a Global surface cut with a defect outside the cut seam. The dense runner's current `3m` fixture fits just under 150 MB. Regenerate it if your local copy came from an earlier benchmark.
+An OrcaSlicer 2.5.2 project with required Production references imported both of its package-local objects. The regression suite checks internal paths, mixed winding, seam collisions, local sealing, and open-mesh cuts. The Local regression detaches one prong from a model with a nonplanar four-edge opening across the other prong's seam. It checks that the damaged prong's faces remain as authored.
 
-Chromium 156 accepted the 149,400,684-byte generated STL, cut it, and completed the 3MF round trip. The picker rejected 150,000,001 bytes. A separate synthetic surface cut through a 1.45 million-triangle model capped both sides while preserving the original opening on one piece. The miniature shown in the screenshots needs a separate check with its source file.
+## 300 MB gate
+
+Five generated STL fixtures range from 298,801,284 to 299,909,484 bytes. They average 5,993,755 triangles. The gate opens each fixture in a fresh Chromium context and checks the actual Full draw count, a Global cut, caps on both STL downloads, output bounds, volume conservation, and Undo and Redo. The standard browser suite rejects a 300,000,001-byte file at the picker.
+
+**Result · 5/5 passed.** The Linux cloud run used Chromium 156.0.8078.79 with SwiftShader at 1360 × 900, Node 24.22.3, a four-core quota on AMD EPYC 9V74, and a 32 GiB container limit. Across the five fixtures, the worker took 3.02–4.18 s to read, 9.91–13.86 s to prepare, 7.16–8.85 s to split, and 1.70–3.47 s to prepare both STL downloads. These are worker stage timings. The desktop reference-PC run measures end-to-end responsiveness separately.
+
+Additional browser checks imported a 299,598,121-byte Core 3MF with 3,383,532 triangles and downloaded two capped pieces. A 1,423,356-triangle open STL with a 610-edge opening outside the selected seam completed a Local cut after cancellation and retry. Both were generated fixtures. The miniature shown in the screenshots needs a separate check with its source file.
 
 ## Historical v0.2 measurements
 
@@ -79,4 +87,4 @@ For a slicer check, export the same pair of pieces as binary STL and one 3MF bui
 
 OrcaSlicer 2.5.2 opened the two generated STL halves, the combined OBJ, and the named 3MF as manifold geometry. The halves measured 15 × 40 × 40 mm and 25 × 40 × 40 mm with a total volume of 64,000 mm³. An independent lib3mf 2.5.0 strict read returned zero warnings and confirmed the two 3MF names, millimeter units, and distinct XY placement at Z = 0. PieceOut also opened the same build repackaged by the lib3mf writer. This checks mesh handoff. Reference PC responsiveness, the original miniature, and physical print behavior require the corresponding hardware and model.
 
-[File structure and change guide](CODE-MAP.md) · [Prototype fixture history](M0-PROTOTYPE.md)
+[File structure and change guide](CODE-MAP.md) · [Prototype fixture history](M0-PROTOTYPE.md) · [Guided cutting and support research](NEXT-FEATURES.md)

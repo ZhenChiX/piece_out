@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent } from 'react';
-import { LARGE_STL_BYTES, MAX_COORDINATE_MM } from '../mesh/stl.ts';
-import { MAX_MODEL_FILE_BYTES } from '../mesh/budget.ts';
+import { LARGE_STL_BYTES, MAX_COORDINATE_MM, MAX_OUTPUT_TRIANGLES, stlBytes } from '../mesh/stl.ts';
+import { MAX_MODEL_FILE_BYTES, MODEL_FILE_LIMIT } from '../mesh/budget.ts';
 import { placePlane, planeCenter, planeFrame, projectedRange } from '../mesh/plane.ts';
 import { RegionFields, VectorFields } from './InspectorFields.tsx';
 import type { Pose, Tool } from './viewportTools.ts';
@@ -24,6 +24,7 @@ type RepairProposal = { id: string; asset: MeshAsset; report: RepairReport; seal
 const countFormat = new Intl.NumberFormat('en-US');
 const measureFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
 const durationFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+const stlMillions = Math.round((MAX_MODEL_FILE_BYTES - stlBytes(0)) / (stlBytes(1) - stlBytes(0)) / 1_000_000);
 
 /** Deliver the exact worker output using the browser's native download system. */
 function download(file: File): void {
@@ -93,6 +94,7 @@ export function App() {
   const solids = useMemo(() => solidParts(selected), [selected]);
   const exportable = selected.filter(({ asset }) => asset.inspection.volume !== null || asset.source.openCut);
   const openTarget = active && !solids.length ? active : null;
+  const canLocal = solids.length === 1 || Boolean(openTarget);
   const invalidCount = selected.length - solids.length;
   const activeRepair = repair && repair.id === active?.id ? repair : null;
   const bounds = useMemo(() => sceneBounds(solids.length ? solids : selected), [selected, solids]);
@@ -100,11 +102,13 @@ export function App() {
   const tilted = Boolean(plane.rotation?.some((angle) => Math.abs(angle) > 1e-7));
   const cutter = cutting && selected.length > 0 && !activeRepair;
   const busy = Boolean(jobs.progress);
-  const cutReady = !busy && (plane.region ? solids.length === 1 : solids.length > 0 || Boolean(openTarget)) &&
+  const cutReady = !busy && (plane.region ? canLocal : solids.length > 0 || Boolean(openTarget)) &&
     plane.offset > low && plane.offset < high &&
     (!plane.region || [plane.region.u, plane.region.v, plane.region.width, plane.region.height].every(Number.isFinite) &&
       plane.region.width > 0 && plane.region.height > 0);
   const canExport = exportable.length > 0;
+  const threeMfTooLarge = exportFormat === '3mf' && exportable.reduce((sum, part) =>
+    sum + part.asset.inspection.triangles, 0) > MAX_OUTPUT_TRIANGLES;
 
   /** Make synchronous scene reads safe inside worker completion and pointer callbacks. */
   function publish(next: typeof initialHistory): void {
@@ -168,7 +172,7 @@ export function App() {
   /** Check the common file ceiling before dispatch. The worker applies format-specific limits. */
   function openFile(file: File, replaceId?: string): void {
     if (file.size > MAX_MODEL_FILE_BYTES) {
-      jobs.setNotice({ kind: 'error', text: 'This file exceeds the 150 MB import limit.' });
+      jobs.setNotice({ kind: 'error', text: `This file exceeds the ${MODEL_FILE_LIMIT} import limit.` });
       return;
     }
     add({ kind: 'open', file, millimetersPerUnit: unitScales[units], replaceId });
@@ -223,7 +227,7 @@ export function App() {
   /** Switching focus preserves the selected parts. Sizing has physical meaning in Local scope. */
   function toggleCutter(): void {
     if (busy || !selected.length) return;
-    if (!cutter && solids.length !== 1 && plane.region) setPlane({ ...plane, region: undefined });
+    if (!cutter && !canLocal && plane.region) setPlane({ ...plane, region: undefined });
     setRepair(null);
     setPickingFace(false);
     setCutting(!cutter);
@@ -240,7 +244,7 @@ export function App() {
 
   /** Retarget the mouse while keeping the current camera and selection in place. */
   function chooseTool(next: Tool): void {
-    if (busy || !selected.length || next === 'size' && (!cutter || solids.length !== 1)) return;
+    if (busy || !selected.length || next === 'size' && (!cutter || !canLocal)) return;
     setPickingFace(false);
     if (cutter) setShowPlane(true);
     if (next === 'size' && !plane.region) setPlane(localPlane());
@@ -342,7 +346,7 @@ export function App() {
 
   /** Export the selected eligible parts in a single 3MF with their scene poses. */
   function exportSelection(): void {
-    if (busy || !canExport || exportFormat === 'stl') return;
+    if (busy || !canExport || exportFormat === 'stl' || threeMfTooLarge) return;
     jobs.start({ kind: 'export', format: exportFormat, targets: exportable.map(targetOf) }, (reply) => {
       if (reply.kind === 'exported') reply.files.forEach(download);
     });
@@ -403,7 +407,9 @@ export function App() {
         ? 'Drag to scale · Pull a corner to resize' : tool === 'move'
           ? 'Drag to move plane · Shift+drag to rotate' : 'Drag to rotate plane · Use a ring for one axis';
   const cutHint = openTarget
-    ? 'The cutter tries a local repair first. A complete cut seam can be capped while defects elsewhere may remain.'
+    ? plane.region
+      ? 'Fit the rectangle around the entire seam of the piece you want to detach. Defects elsewhere may remain.'
+      : 'The cutter tries cleanup first. Use Local to enclose an intact seam when the full plane crosses damage.'
     : !solids.length ? 'Select one open part for a surface cut, or repair the selection in Model.'
     : invalidCount
       ? invalidCount + (invalidCount === 1 ? ' selected part needs repair and will be skipped.' : ' selected parts need repair and will be skipped.')
@@ -477,7 +483,7 @@ export function App() {
                 const label = item === 'move' ? 'Move' : item === 'rotate' ? 'Rotate' : 'Size';
                 const key = item === 'move' ? 'G' : item === 'rotate' ? 'R' : 'S';
                 return <button type="button" key={item} aria-label={label} aria-pressed={tool === item && !pickingFace}
-                  title={item === 'size' ? 'Size the local cutter (S). Global switches to Local.' : label + ' (' + key + ')'} disabled={busy || item === 'size' && solids.length !== 1}
+                  title={item === 'size' ? 'Size the local cutter (S). Global switches to Local.' : label + ' (' + key + ')'} disabled={busy || item === 'size' && !canLocal}
                   onClick={() => chooseTool(item)}><Icon name={item} size={16} />{label}<kbd>{key}</kbd></button>;
               })}
               {!cutter && active && <button type="button" aria-pressed={pickingFace}
@@ -505,7 +511,7 @@ export function App() {
               <div className="axis-key" aria-label="X red, Y green, Z blue"><span>X</span><span>Y</span><span>Z</span></div>
               {solo && <span className="solo-label">Solo · {shownParts.length} of {parts.length} parts</span>}
               <p>{note}</p>
-              <Shortcuts cutter={cutter} pickingFace={pickingFace} localAvailable={solids.length === 1} />
+              <Shortcuts cutter={cutter} pickingFace={pickingFace} localAvailable={canLocal} />
             </div>
           </section>
           <div role="separator" tabIndex={0} aria-label="Inspector width" aria-orientation="vertical"
@@ -544,7 +550,7 @@ export function App() {
                 </button>
                 <button type="button" className="button secondary" disabled={busy} onClick={() => add({ kind: 'sample' })}>Add sample</button>
               </div>
-              <p className="tool-note import-note">STL and 3MF · 150 MB upload limit per file. About 3 million triangles in a binary STL.</p>
+              <p className="tool-note import-note">STL and 3MF · {MODEL_FILE_LIMIT} per file. About {stlMillions} million triangles in a binary STL.</p>
               </details>
               {history.evicted && <p className="tool-note">Older actions were dropped from history.</p>}
               {parts.length > 0 && <ul className="parts-list" aria-label="Scene parts">{parts.map((part) =>
@@ -600,7 +606,7 @@ export function App() {
                     {' '}Stitched {quantity(activeRepair.report.stitchedSeams, 'seam')} and filled {quantity(activeRepair.report.filledHoles, activeRepair.seal ? 'opening' : 'small hole')}. Reoriented {quantity(activeRepair.report.flippedFaces, 'face')}.</p>
                   <Health asset={activeRepair.asset} />
                   {activeRepair.asset.inspection.problem && <p className="tool-note">
-                    Defects remain. Try a Global cut with the plane away from damaged areas.
+                    Defects remain. Try a Local cut around an intact seam or move the Global plane away from damage.
                   </p>}
                 </div>}
               </div>}
@@ -632,7 +638,7 @@ export function App() {
                   if (tool === 'size') setTool('move');
                   setPlane({ ...plane, center: plane.region ? [plane.region.u, plane.region.v] : plane.center, region: undefined });
                 }}>Global</button>
-                <button type="button" disabled={busy || solids.length !== 1} aria-pressed={Boolean(plane.region)} onClick={() => {
+                <button type="button" disabled={busy || !canLocal} aria-pressed={Boolean(plane.region)} onClick={() => {
                   if (!plane.region) setPlane(localPlane());
                 }}>Local</button>
               </div>
@@ -683,8 +689,11 @@ export function App() {
                     ? 'Mesh defects remain' : measureFormat.format(part.asset.inspection.volume!) + ' mm³'}</small></span>
                 <Icon name="download" size={17} />
               </button>)}
-              {exportFormat !== 'stl' && <button type="button" className="button secondary" disabled={busy || !canExport}
+              {exportFormat !== 'stl' && <button type="button" className="button secondary" disabled={busy || !canExport || threeMfTooLarge}
                 onClick={exportSelection}><Icon name="download" /> Download 3MF</button>}
+              {threeMfTooLarge && <p className="tool-note">
+                A 3MF export is limited to {countFormat.format(MAX_OUTPUT_TRIANGLES)} triangles. Select fewer parts or export separate STLs.
+              </p>}
               {!canExport && <p className="tool-note">Select closed parts to export their geometry in millimeters.</p>}
               {exportable.some(({ asset }) => asset.source.openCut) && <p className="geometry-warning">Check pieces with mesh defects in your slicer before printing.</p>}
               {canExport && exportable.length < selected.length && <p className="tool-note">Selected imports with mesh defects are skipped.</p>}

@@ -78,7 +78,7 @@ async function fromKernel(body: Manifold, name: string, caps: CapPlane[]): Promi
   };
 }
 
-/** Keep each output independently editable. Only a single explicit global cut can use a surface. */
+/** Keep each output independently editable. A surface cut requires one explicit target. */
 async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plane, allowOpen: boolean) {
   const original = await decode(target.source);
   const hasPose = target.rotation.some(Boolean) || target.translation.some(Boolean);
@@ -228,8 +228,8 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
     const kernel = await loadKernel(wasmUrl);
     if (data.kind === 'cut') {
       if (data.plane.region && data.targets.length !== 1) throw new Error('Select one part for a local cut.');
-      if (data.allowOpen && (data.plane.region || data.targets.length !== 1)) {
-        throw new Error('Choose one part and a Global plane to cut an open mesh.');
+      if (data.allowOpen && data.targets.length !== 1) {
+        throw new Error('Choose one part for an open-mesh cut.');
       }
       reply({ kind: 'progress', label: 'Preparing selected geometry…' });
       const results: SplitResult[] = [];
@@ -253,7 +253,7 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       const { mesh, report } = repairMesh(kernel, original, data.seal);
       if (!mesh.indices.length) throw new Error('The mesh has no usable faces after cleanup.');
       if (!Object.values(report).some(Boolean)) {
-        throw new Error(data.seal ? 'No sealable openings were found. Try a Global cut away from the damaged area.' :
+        throw new Error(data.seal ? 'No sealable openings were found. Try a cut whose seam avoids the damaged area.' :
           'No small repairs were found. Try Seal openings for larger planar gaps.');
       }
       const imported = data.target.source.imported;

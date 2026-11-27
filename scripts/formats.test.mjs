@@ -168,12 +168,12 @@ test('3MF Production opens package-local components, and rejects missing and ext
   assert.throws(() => readThreeMf(productionFixture(packed, 'https://example.com/object.model')), /absolute internal/);
 });
 
-test('upload uses the same 150 MB byte ceiling regardless of STL or 3MF format', async () => {
+test('upload uses the same 300 MB byte ceiling regardless of STL or 3MF format', async () => {
   for (const name of ['mesh.stl', 'project.3mf']) {
     const file = { name, size: MAX_MODEL_FILE_BYTES + 1 };
-    await assert.rejects(importModel(file, 1), /150 MB import limit/);
+    await assert.rejects(importModel(file, 1), /300 MB import limit/);
   }
-  assert.equal(MAX_MODEL_FILE_BYTES, 150_000_000);
+  assert.equal(MAX_MODEL_FILE_BYTES, 300_000_000);
 });
 
 test('small 3MF packages can place more than the former triangle cutoff', async () => {

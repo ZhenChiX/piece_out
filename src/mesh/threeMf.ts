@@ -2,7 +2,7 @@ import { unzipSync, Zip, ZipDeflate, ZipPassThrough } from 'fflate';
 import { SaxesParser } from 'saxes';
 import type { SaxesTagNS } from 'saxes';
 import type { Mat4 } from 'manifold-3d';
-import { MAX_MODEL_FILE_BYTES } from './budget.ts';
+import { MAX_MODEL_FILE_BYTES, MODEL_FILE_LIMIT } from './budget.ts';
 import { decimal } from './asciiStl.ts';
 import { indexMesh, MeshValues } from './meshData.ts';
 import { MAX_OUTPUT_TRIANGLES, millimeterCoordinate } from './stl.ts';
@@ -66,7 +66,7 @@ const attribute = (tag: SaxesTagNS, name: string) => tag.attributes[name]?.value
 
 /** Check declared sizes before extraction. Inflate headers first, then only model parts referenced by the build. */
 function packageModel(bytes: Uint8Array): { start: string; read: (path: string) => Uint8Array; omitted: boolean } {
-  if (bytes.byteLength > MAX_MODEL_FILE_BYTES) throw new Error('3MF exceeds the 150 MB import limit.');
+  if (bytes.byteLength > MAX_MODEL_FILE_BYTES) throw new Error(`3MF exceeds the ${MODEL_FILE_LIMIT} import limit.`);
   const entries = new Map<string, { name: string; size: number }>();
   let unpacked = 0, packed = 0;
   const headers = unzipSync(bytes, { filter: ({ name, size, originalSize }) => {

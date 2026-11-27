@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
 import { editorInteractions } from './editor-interactions.mjs';
-import { makeFixture } from './fixture.mjs';
+import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
 const dist = resolve('dist');
@@ -21,6 +21,7 @@ const sizes = {
 };
 const args = process.argv.slice(2);
 const dense = args.includes('--dense');
+const stress = args.includes('--300mb');
 const dev = args.includes('--dev');
 const repeatsArgument = args.find((arg) => arg.startsWith('--repeats='));
 const repeats = repeatsArgument ? Number(repeatsArgument.split('=')[1]) : 1;
@@ -214,11 +215,11 @@ async function smoke(browser, origin) {
     // The full-cap acceptance is covered by the dense fixture. One extra byte must fail at the picker.
     await file.evaluate((input) => {
       const transfer = new DataTransfer();
-      transfer.items.add(new File([new ArrayBuffer(150_000_001)], 'oversized.stl'));
+      transfer.items.add(new File([new ArrayBuffer(300_000_001)], 'oversized.stl'));
       input.files = transfer.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await page.getByRole('alert').getByText(/150 MB import limit/).waitFor();
+    await page.getByRole('alert').getByText(/300 MB import limit/).waitFor();
     assert.ok(await page.getByTestId('download-positive').isVisible());
     const parts = page.getByRole('list', { name: 'Scene parts' });
     assert.equal(await parts.getByRole('listitem').count(), 2);
@@ -244,7 +245,7 @@ async function smoke(browser, origin) {
     await file.setInputFiles({ name: 'open.stl', mimeType: 'model/stl', buffer: makeFixture({ omitLast: true }) });
     await page.getByText(/mesh must be closed/i).waitFor();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
-    assert.ok(await page.getByRole('button', { name: 'Local', exact: true }).isDisabled());
+    assert.ok(await page.getByRole('button', { name: 'Local', exact: true }).isEnabled());
     assert.ok(await page.getByRole('button', { name: 'Cut open mesh' }).isEnabled());
     assert.equal(await page.getByTestId('download-positive').count(), 0);
     await page.getByRole('button', { name: 'Model', exact: true }).click();
@@ -269,8 +270,9 @@ async function smoke(browser, origin) {
 }
 
 /** Exercise a dense file through the same inputs and downloads. */
-async function benchmark(browser, origin, name, run) {
-  const { file, triangles } = sizes[name];
+async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
+  const { file, triangles, preset = 'Z', position = 1.25, verifyHistory = false } = fixture;
+  const axis = { X: 0, Y: 1, Z: 2 }[preset];
   await inWorkspace(browser, origin, '/piece_out/', async (page) => {
     const expected = triangles.toLocaleString('en-US');
     console.log(`Running ${name} fixture, repetition ${run}…`);
@@ -290,16 +292,17 @@ async function benchmark(browser, origin, name, run) {
     }
     const importTiming = await page.getByTestId('import-timing').textContent();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    await page.getByRole('button', { name: preset, exact: true }).click();
 
     const offset = page.getByRole('spinbutton', { name: 'Position (mm)' });
     const split = page.getByRole('button', { name: 'Split model' });
-    await offset.fill('1.25');
+    await offset.fill(String(position));
     await split.click();
     await waitFor(page, page.getByTestId('download-positive'));
 
-    const [positive, negative] = await downloadPieces(page, name, { axis: 2, offset: 1.25, topology: false });
+    const [positive, negative] = await downloadPieces(page, name, { axis, offset: position, topology: false });
     const source = inspectStl(await readFile(file), { topology: false });
-    assert.ok(Math.abs(positive.min[2] - 1.25) < 1e-5 && Math.abs(negative.max[2] - 1.25) < 1e-5);
+    assert.ok(Math.abs(positive.min[axis] - position) < 1e-5 && Math.abs(negative.max[axis] - position) < 1e-5);
     // Even on a sphere, the extrema on other axes may all belong to one half.
     assert.deepEqual(positive.max.map((value, i) => Math.max(value, negative.max[i])), source.max);
     assert.deepEqual(negative.min.map((value, i) => Math.min(value, positive.min[i])), source.min);
@@ -308,7 +311,25 @@ async function benchmark(browser, origin, name, run) {
     assert.ok(positive.volume > 0 && negative.volume > 0);
     const drift = Math.abs(positive.volume + negative.volume - source.volume);
     assert.ok(drift <= source.volume * 1e-4);
-    console.log(`PASS ${name} run ${run} (${expected} triangles) · ${importTiming} · ${await page.getByTestId('cut-timing').textContent()} · ${positive.triangles} + ${negative.triangles} output triangles · ${drift.toExponential(2)} mm³ drift`);
+    const cutTiming = await page.getByTestId('cut-timing').textContent();
+    if (verifyHistory) {
+      const parts = page.getByRole('list', { name: 'Scene parts' });
+      await page.getByRole('button', { name: 'Undo', exact: true }).click();
+      assert.equal(await parts.getByRole('listitem').count(), 1);
+      assert.equal(Number(await offset.inputValue()), position);
+      await page.getByRole('button', { name: 'Redo', exact: true }).click();
+      assert.equal(await parts.getByRole('listitem').count(), 2);
+      assert.ok(await page.getByTestId('download-positive').isVisible());
+    }
+    if (name === '300-sphere') {
+      await page.getByLabel('Export format', { exact: true }).selectOption('3mf');
+      await page.getByText(/A 3MF export is limited to 5,000,000 triangles/).waitFor();
+      const exportButton = page.getByRole('button', { name: 'Download 3MF' });
+      assert.ok(await exportButton.isDisabled());
+      await page.getByRole('list', { name: 'Scene parts' }).getByRole('button', { name: /^300-sphere-positive\.stl/ }).click();
+      assert.ok(await exportButton.isEnabled());
+    }
+    console.log(`PASS ${name} run ${run} (${expected} triangles) · ${importTiming} · ${cutTiming} · ${positive.triangles} + ${negative.triangles} output triangles · ${drift.toExponential(2)} mm³ drift${verifyHistory ? ' · undo and redo verified' : ''}`);
 
     if (name === '2m' && run === 1) {
       await page.getByRole('list', { name: 'Scene parts' }).getByRole('button', { name: /^2m-positive\.stl/ }).click();
@@ -325,6 +346,29 @@ async function benchmark(browser, origin, name, run) {
       console.log('PASS canceled a dense cut, retained downloads, and cut again in a new worker');
     }
   });
+}
+
+/** Count every near-limit import, Full draw, cut, two geometry downloads, undo and redo in isolation. */
+async function stressUploadLimit(browser, origin) {
+  const failures = [];
+  const planes = [['Z', 1.25], ['X', -2.125], ['Y', 2.125], ['X', 1.125], ['Z', 2.25]];
+  const cases = Object.entries(largeCases);
+  for (const [index, [name, sources]] of cases.entries()) {
+    const file = `fixtures/${name}.stl`;
+    const triangles = sources.reduce((sum, { divisions }) => sum + 12 * divisions ** 2, 0);
+    const [preset, position] = planes[index];
+    try {
+      const { size } = await stat(file);
+      assert.equal(size, 84 + 50 * triangles);
+      assert.ok(size >= 298_000_000 && size <= 300_000_000);
+      await benchmark(browser, origin, name, 1, { file, triangles, preset, position, verifyHistory: true });
+    } catch (error) {
+      failures.push(name);
+      console.error(`FAIL ${name}: ${error.message}`);
+    }
+  }
+  console.log(`Near-300-MB gate: ${cases.length - failures.length}/${cases.length} passed`);
+  assert.deepEqual(failures, []);
 }
 
 /** Exercise imports against a cold Vite server, including the first worker startup. */
@@ -379,6 +423,8 @@ try {
   console.log(`Chromium ${browser.version()}`);
   if (dev) {
     await devImports(browser, origin);
+  } else if (stress) {
+    await stressUploadLimit(browser, origin);
   } else {
     await smoke(browser, origin);
     await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));

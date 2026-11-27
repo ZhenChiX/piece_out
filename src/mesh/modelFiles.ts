@@ -1,5 +1,5 @@
 import { readAsciiStl } from './asciiStl.ts';
-import { MAX_MODEL_FILE_BYTES } from './budget.ts';
+import { MAX_MODEL_FILE_BYTES, MODEL_FILE_LIMIT } from './budget.ts';
 import { readBinaryStl, stlBytes, writeBinaryStl } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import { readThreeMf } from './threeMf.ts';
@@ -19,7 +19,7 @@ export function stlFile(name: string, bytes: ArrayBuffer): File {
 /** Route by the user's filename and distinguish binary STL by its exact length, including
  * binary files whose header starts with "solid". Only format adapters read the original bytes. */
 export async function importModel(file: File, scale: number): Promise<{ parts: Iterable<ImportPart>; notice?: string }> {
-  if (file.size > MAX_MODEL_FILE_BYTES) throw new Error('The model exceeds the 150 MB import limit.');
+  if (file.size > MAX_MODEL_FILE_BYTES) throw new Error(`The model exceeds the ${MODEL_FILE_LIMIT} import limit.`);
   const stem = modelStem(file.name) || 'Model';
   if (/\.3mf$/i.test(file.name)) {
     const { parts, omitted, scale: declaredScale } = readThreeMf(new Uint8Array(await file.arrayBuffer()));

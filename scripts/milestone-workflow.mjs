@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { productionFixture } from './production-fixture.mjs';
 import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
-import { makeFixture, makeStitchFixture } from './fixture.mjs';
+import { makeFixture, makeOpenProngsFixture, makeStitchFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
 /** Open a downloaded file for byte-level assertions or to reimport its exact contents. */
@@ -205,7 +205,37 @@ export async function milestoneWorkflow(page, downloadPieces) {
   const sealedPieces = await downloadPieces(page, 'open-cube', { axis: 2, offset: 0 });
   assert.ok(sealedPieces.every((piece) => piece.capFacets > 0 && piece.degenerateFacets === 0));
   assert.ok(Math.abs(sealedPieces.reduce((sum, piece) => sum + piece.volume, 0) - 64_000) < 1e-5);
-  console.log('PASS seam repair, open-mesh cutting, local sealing, flat and curved placement, and STL and 3MF imports');
+
+  await button('Reset scene').click();
+  await open(page, 'open-prongs.stl', makeOpenProngsFixture());
+  await page.getByText('0 zero-area faces · 4 open edges · 0 non-manifold or misoriented edges').waitFor();
+  await button('Seal openings').click();
+  await page.getByRole('alert').getByText(/No sealable openings/).waitFor();
+  await button('Cutter').click();
+  await button('Z').click();
+  await page.getByRole('spinbutton', { name: 'Position (mm)' }).fill('6');
+  await button('Cut open mesh').click();
+  await page.getByRole('alert').getByText(/cut seam is open/).waitFor();
+  await page.keyboard.press('s');
+  assert.equal(await button('Local').getAttribute('aria-pressed'), 'true');
+  for (const [label, value] of [['Center X', '4'], ['Center Y', '4'], ['Width X', '6'], ['Height Y', '8']]) {
+    const input = page.getByRole('spinbutton', { name: label + ' (mm)', exact: true });
+    await input.fill(value);
+    await input.press('Enter');
+  }
+  await button('Cut open mesh').click();
+  const detached = await save(page, page.getByTestId('download-positive'));
+  const geometry = inspectStl(await readFile(await detached.path()), { axis: 2, offset: 6 });
+  assert.ok(Math.abs(geometry.volume - 192) < 1e-8);
+  assert.ok(geometry.capFacets > 0);
+  await detached.delete();
+  await row(/^open-prongs-negative\.stl/).click();
+  await page.getByText('0 zero-area faces · 4 open edges · 0 non-manifold or misoriented edges').waitFor();
+  await button('Undo').click();
+  assert.equal(await list.getByRole('listitem').count(), 1);
+  assert.equal(await button('Local').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getByRole('spinbutton', { name: 'Center X (mm)', exact: true }).inputValue(), '4');
+  console.log('PASS seam repair, Global and Local open-mesh cuts, flat and curved placement, and STL and 3MF imports');
 }
 
 /** Verify the reported defect signature near the user's triangle count. */

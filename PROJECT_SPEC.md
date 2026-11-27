@@ -18,7 +18,7 @@ Target the solo developer and one primary user first. Start with the user's Wind
 
 Show a compatibility message when a required 3MF extension is unsupported. Tell the user when an optional extension or slicer-specific metadata will be omitted. Preserve geometry, units, and placement through the supported round trip. A 3MF file exported by a slicer can carry profiles and custom data, so document exactly which parts of the package survive. [3MF Core Specification](https://3mf.io/spec/core-v1-3-0/)
 
-Cap external uploads at 150 MB per STL or 3MF file. Estimate about three million facets for a binary STL of that size. Track decoded geometry for performance and memory measurements. Apply package expansion and retained scene budgets independently of the file size limit.
+Cap external uploads at 300 MB per STL or 3MF file. A binary STL at that size contains about six million facets. Track decoded geometry for performance and memory measurements. Apply package expansion and retained scene budgets independently of the file size limit.
 
 ## Inspection, placement, and future mesh density controls
 
@@ -40,7 +40,7 @@ Cap external uploads at 150 MB per STL or 3MF file. Estimate about three million
 
 Use closed, exportable pieces as the expected result for supported closed input. On clean partition cuts, check the sum of output volumes against input volume within a documented, scale-aware tolerance. Test orientation, positive volume, edge incidence, cap closure, and preservation of unaffected geometry. Flag tangencies, ambiguous selections, and invalid meshes with an actionable result. Imported meshes with defects remain inspectable when safe to load. Show topology counts, preview any repair, and require the candidate to pass a closed-solid check before applying it. A mixed selection can cut its closed parts while open parts stay in the scene.
 
-For one open part, offer an explicit Global cut after conservative cleanup. Require a complete, consistently wound cross-section before capping both sides. Mark any retained topology defects on the resulting pieces and flag them at export. Closed mesh validation still applies to Local cuts.
+For one open part, offer an explicit Global or Local cut after conservative cleanup. Require complete, consistently wound seams before capping both sides. A Global cut checks the entire cross-section. A Local cut checks every seam of the components it detaches and preserves triangles outside that cut. Mark retained topology defects on the resulting pieces and flag them at export.
 
 ## Hybrid supports for FDM miniatures
 

@@ -9,9 +9,10 @@ import { fileURLToPath } from 'node:url';
  */
 export function makeFixture({
   divisions = 1, curved = false, size = 40, units = 1, omitLast = false, reverse = false,
+  power = 2, stretch = [1, 1, 1], center = [0, 0, 0],
 } = {}) {
-  if (!Number.isSafeInteger(divisions) || divisions < 1 || divisions > 516) {
-    throw new Error('Divisions must be an integer from 1 through 516.');
+  if (!Number.isSafeInteger(divisions) || divisions < 1 || divisions > 707) {
+    throw new Error('Divisions must be an integer from 1 through 707.');
   }
   const triangles = 12 * divisions ** 2 - Number(omitLast);
   const bytes = Buffer.alloc(84 + triangles * 50);
@@ -42,10 +43,13 @@ export function makeFixture({
         coordinates[v] = (j * 2 - divisions) * sign;
         for (let i = 0; i <= divisions; i++) {
           coordinates[u] = i * 2 - divisions;
-          const length = curved ? Math.hypot(...coordinates) : divisions;
+          const length = !curved ? divisions : power === 2 ? Math.hypot(...coordinates) :
+            (Math.abs(coordinates[0]) ** power + Math.abs(coordinates[1]) ** power + Math.abs(coordinates[2]) ** power) ** (1 / power);
           const scale = size / (2 * length * units);
           const offset = (j * row + i) * 3;
-          for (let index = 0; index < 3; index++) points[offset + index] = coordinates[index] * scale;
+          for (let index = 0; index < 3; index++) {
+            points[offset + index] = coordinates[index] * scale * stretch[index] + center[index] / units;
+          }
         }
       }
       for (let j = 0; j < divisions; j++) {
@@ -60,6 +64,27 @@ export function makeFixture({
   return bytes;
 }
 
+/** Five distinct full-resolution binary STLs near 300,000,000 bytes. */
+export const largeCases = {
+  '300-sphere': [{ divisions: 707, curved: true }],
+  '300-box': [{ divisions: 707 }],
+  '300-ellipsoid': [{ divisions: 707, curved: true, stretch: [1.4, 0.68, 1.1] }],
+  '300-rounded': [{ divisions: 707, curved: true, power: 4, stretch: [0.75, 1.3, 1] }],
+  '300-shells': [
+    { divisions: 499, curved: true, center: [-24, 0, 0] },
+    { divisions: 499, curved: true, center: [24, 0, 0], stretch: [0.75, 1.15, 1] },
+  ],
+};
+
+/** Combine independent shells under one binary header. */
+function makeLargeCase(options) {
+  const [first, ...others] = options.map(makeFixture);
+  if (others.length === 0) return first;
+  const file = Buffer.concat([first, ...others.map((piece) => piece.subarray(84))]);
+  file.writeUInt32LE((file.length - 84) / 50, 80);
+  return file;
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const variants = {
     cube: {},
@@ -68,12 +93,21 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     '3m': { divisions: 499, curved: true },
   };
   const kind = process.argv[2] ?? 'cube';
-  if (!Object.hasOwn(variants, kind)) throw new Error('Usage: npm run fixture -- cube|open|2m|3m [file.stl]');
-  const output = resolve(process.argv[3] ?? `fixtures/${kind}.stl`);
-  await mkdir(dirname(output), { recursive: true });
-  const bytes = makeFixture(variants[kind]);
-  await writeFile(output, bytes);
-  console.log(`Wrote ${bytes.readUInt32LE(80).toLocaleString('en-US')} triangles to ${output}`);
+  if (kind === '300mb') {
+    await mkdir('fixtures', { recursive: true });
+    for (const [name, options] of Object.entries(largeCases)) {
+      const bytes = makeLargeCase(options);
+      await writeFile(`fixtures/${name}.stl`, bytes);
+      console.log(`Wrote ${name}.stl · ${bytes.length.toLocaleString('en-US')} bytes`);
+    }
+  } else {
+    if (!Object.hasOwn(variants, kind)) throw new Error('Usage: npm run fixture -- cube|open|2m|3m [file.stl], or npm run fixture -- 300mb');
+    const output = resolve(process.argv[3] ?? `fixtures/${kind}.stl`);
+    await mkdir(dirname(output), { recursive: true });
+    const bytes = makeFixture(variants[kind]);
+    await writeFile(output, bytes);
+    console.log(`Wrote ${bytes.readUInt32LE(80).toLocaleString('en-US')} triangles to ${output}`);
+  }
 }
 
 /** Replace one cube facet with a split edge and a zero-area bridge.
@@ -95,4 +129,41 @@ export function makeStitchFixture(options) {
     }
   }
   return output;
+}
+
+/** A two-prong solid with two missing facets across the far prong's corner.
+ * The four-edge opening is non-planar and crosses Z = 6. The near prong's seam is intact. */
+export function makeOpenProngsFixture() {
+  const coordinates = [[0, 2, 6, 14, 18, 20], [0, 1, 7, 8], [0, 4, 14]];
+  const cells = [];
+  for (let x = 0; x < 5; x++) for (let y = 0; y < 3; y++) cells.push([x, y, 0]);
+  cells.push([1, 1, 1], [3, 1, 1]);
+  const occupied = new Set(cells.map((cell) => cell.join(',')));
+  const faces = [];
+  for (const cell of cells) for (let axis = 0; axis < 3; axis++) for (const sign of [-1, 1]) {
+    const neighbor = cell.slice();
+    neighbor[axis] += sign;
+    if (occupied.has(neighbor.join(','))) continue;
+    const u = (axis + 1) % 3, v = (axis + 2) % 3;
+    const corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([i, j]) => {
+      const vertex = [];
+      vertex[axis] = coordinates[axis][cell[axis] + Number(sign > 0)];
+      vertex[u] = coordinates[u][cell[u] + i];
+      vertex[v] = coordinates[v][cell[v] + j];
+      return vertex;
+    });
+    const defective = cell[0] === 3 && cell[2] === 1 && sign > 0;
+    if (!defective || axis !== 0) faces.push([0, 1, 2].map((i) => corners[i]));
+    if (!defective || axis !== 1) faces.push([0, 2, 3].map((i) => corners[i]));
+    if (sign < 0) {
+      faces.at(-1).reverse();
+      faces.at(-2).reverse();
+    }
+  }
+  const bytes = Buffer.alloc(84 + faces.length * 50);
+  bytes.writeUInt32LE(faces.length, 80);
+  for (const [i, face] of faces.entries()) for (const [j, value] of face.flat().entries()) {
+    bytes.writeFloatLE(value, 96 + i * 50 + j * 4);
+  }
+  return bytes;
 }
