@@ -18,10 +18,12 @@ Open the address Vite prints. Choose **Load sample**, press **C** to open Cutter
 ## Prepare a model
 
 1. Open an STL or 3MF file. **Import units** applies to STL. 3MF reads its own units.
-2. In **Model**, select, move, rotate, or inspect parts. **Place face** aligns an outside face with the Z = 0 build plate. **Drop to plate** moves the selection vertically.
-3. If a part reports open edges or zero-area faces, choose **Repair mesh**. Review the proposed changes and apply a closed result. If local repair leaves defects, choose **Rebuild solid** to preview an approximate replacement.
-4. In **Cutter**, move or tilt the plane. Use **Local** to enclose one complete seam on a single part. Use **Global** to cut all eligible targets the plane crosses.
-5. Export individual binary STLs or a named 3MF build. Auto, Full, and Fast affect display detail only.
+2. In **Model**, select a part and choose **Place face**. Hover a translucent flat face or envelope plane, then click to place it on the Z = 0 build plate. **Drop to plate** moves the selection vertically.
+3. If a part reports defects, preview **Repair mesh** or use **Seal openings** for larger, nearly planar gaps. Both patch the existing surface. Review the proposed changes and apply a closed result.
+4. In **Cutter**, move or tilt the plane. Use **Local** to enclose a complete seam on one closed part. Use **Global** for a full-plane cut. If one part still has defects, **Cut open mesh** tries cleanup and caps a complete seam through the intact area.
+5. Export individual binary STLs or a named 3MF build. Check any flagged pieces in your slicer before printing.
+
+**Full** is the default viewport detail. Choose **Auto** or **Fast** for smoother navigation on large meshes. Edits and exports always use full geometry. The **Shortcuts** panel opens with the controls for the active tool. Click its label to collapse it.
 
 Uploads use a 150 MB file limit, roughly three million triangles for binary STL. Compressed 3MF packages also have an expansion safeguard. Formats, repair limits, controls, and benchmark results are in the release guide. [Editor release guide](docs/EDITOR-RELEASE.md)
 

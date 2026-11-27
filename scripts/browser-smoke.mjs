@@ -129,6 +129,12 @@ async function resizeLocalPlane(page) {
 /** Walk the normal and invalid-input paths of the shipped user interface. */
 async function smoke(browser, origin) {
   await inWorkspace(browser, origin, '/', async (page) => {
+    assert.equal(await page.getByLabel('Viewport detail').inputValue(), 'Full');
+    const shortcuts = page.locator('.shortcut-menu');
+    await shortcuts.getByText('Toggle part selection').waitFor();
+    await shortcuts.locator('summary').click();
+    await shortcuts.getByText('Toggle part selection').waitFor({ state: 'hidden' });
+    await shortcuts.locator('summary').click();
     await page.getByRole('button', { name: 'Load sample' }).click();
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
     assert.equal(await page.getByTestId('source-triangles').textContent(), '2,432');
@@ -154,6 +160,8 @@ async function smoke(browser, origin) {
     assert.equal(await page.getByRole('list', { name: 'Scene parts' }).getByRole('button').getAttribute('aria-pressed'), 'false');
     await canvas.click({ position: { x: canvasBounds.width / 2, y: canvasBounds.height / 2 } });
     await page.getByRole('button', { name: 'Cutter', exact: true }).click();
+    await shortcuts.getByText('Free rotate plane').waitFor();
+    assert.equal(await shortcuts.getByText('Toggle part selection').count(), 0);
     await page.getByRole('button', { name: 'Split model' }).click();
     await waitFor(page, page.getByTestId('download-positive'));
     const parts = page.getByRole('list', { name: 'Scene parts' });
@@ -236,8 +244,8 @@ async function smoke(browser, origin) {
     await file.setInputFiles({ name: 'open.stl', mimeType: 'model/stl', buffer: makeFixture({ omitLast: true }) });
     await page.getByText(/mesh must be closed/i).waitFor();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
-    assert.ok(await page.getByRole('button', { name: 'Split model' }).isDisabled());
-    await page.getByText(/Repair a selected mesh in Model/).waitFor();
+    assert.ok(await page.getByRole('button', { name: 'Local', exact: true }).isDisabled());
+    assert.ok(await page.getByRole('button', { name: 'Cut open mesh' }).isEnabled());
     assert.equal(await page.getByTestId('download-positive').count(), 0);
     await page.getByRole('button', { name: 'Model', exact: true }).click();
 

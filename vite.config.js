@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-const workerDependencies = ['manifold-3d', 'meshoptimizer', 'fflate', 'saxes', 'three-mesh-bvh'];
+const workerDependencies = ['manifold-3d', 'meshoptimizer', 'fflate', 'saxes'];
 
 export default defineConfig(({ command, isPreview }) => {
   // A stale install can serve the editor but fail to start the shared import worker.

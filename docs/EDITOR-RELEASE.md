@@ -6,14 +6,14 @@ PieceOut keeps model files and geometry processing on your device. This release 
 
 | Format | Open | Save |
 | --- | --- | --- |
-| STL | Binary or ASCII. Set **Import units** to millimeters or inches before opening. | Binary STL in millimeters, one file per selected closed part. |
+| STL | Binary or ASCII. Set **Import units** to millimeters or inches before opening. | Binary STL in millimeters, one file per selected eligible part. |
 | 3MF | Uses declared units and supports Core and Production Extension references to models inside the same ZIP package. Each placed mesh becomes an editable part. | One 3MF with separate named mesh objects, explicit millimeter units, and committed world placement. |
 
 Choose **Open model** or drop a file on the canvas. The inspector shows the source format, source size, and triangle count. To correct the units of an STL, choose the new units and click **Reopen current file with these units**. **Add sample** loads a separate sample whenever you need it.
 
 3MF import preserves geometry, names and placement. It reports omitted optional properties, materials, thumbnails, and slicer settings. Packages that require an unsupported extension can be exported from the slicer as STL geometry. STEP import depends on a CAD tessellation adapter and has a separate roadmap entry. [3MF Core specification](https://3mf.io/spec/core-v1-3-0/) · [Product roadmap](../PROJECT_SPEC.md#roadmap-and-sign-off)
 
-Select the parts to export. Open the export options with the download icon above the viewport or in the inspector. Binary STL offers a download per part. For 3MF, choose the format and download the selection as one file. A native untransformed millimeter binary STL can reuse its original file bytes. All formats use full geometry for edits and exports. Auto, Full, and Fast change the viewport only.
+Select the parts to export. Open the export options with the download icon above the viewport or in the inspector. Binary STL offers a download per part. For 3MF, choose the format and download the selection as one file. A native untransformed millimeter binary STL can reuse its original file bytes. All formats use full geometry for edits and exports. The viewport defaults to Full. Auto can reduce detail during navigation or when many parts are visible. Fast always shows the lightweight preview.
 
 STL and 3MF uploads use a 150 MB file limit, roughly three million triangles for binary STL. 3MF retains its 512 MiB declared expansion limit and package and scene safeguards. Retained files and display buffers are limited to 512 MiB per scene and 768 MiB including undo history.
 
@@ -24,19 +24,23 @@ STL and 3MF uploads use a 150 MB file limit, roughly three million triangles for
 | Navigate | In Model, left-drag empty space to orbit. Middle-drag orbits in either tab. Right-drag pans, the wheel zooms, and **F** frames the selection or scene. |
 | Select and inspect | Click a part or its row. Shift+click toggles individual parts. Selected parts have a blue rim and checked rows. **I** toggles Solo to inspect their surfaces. Click the background or use **Clear selection** to return to navigation. |
 | Move and rotate | **G** moves and **R** rotates the current target. Drag on a selected part or use its axis handles and rings. The inspector supports numeric offsets and rotations. |
-| Place on the build plate | Select one closed piece, choose **Place face**, and click an outside face. Its outward normal is aligned downward and the full mesh is checked against Z = 0. **Drop to plate** moves the selected part or group vertically while keeping its orientation. |
+| Place on the build plate | Select one piece, choose **Place face**, and hover to highlight a translucent plane. Click to turn it downward and place the part at Z = 0. **Drop to plate** moves the selected part or group vertically while keeping its orientation. |
 | Cut | **C** opens or closes Cutter. Drag to move the plane or Shift+drag to tilt it. Choose **Global** to cut across the eligible selection. Press **S** or choose **Local** to resize a bounded footprint on one closed target. Use a corner to resize one or both directions, or use numeric fields for exact values. |
 | Recover | **Esc** cancels a gesture or current job, exits the cutter or face tool, or clears the selection. **Ctrl/Cmd+Z** and **Ctrl/Cmd+Shift+Z** undo and redo named edits. Undoing a cut restores its plane. |
 
-Place face requires an outside face that can touch the plate without putting the rest of the model beneath it. For a recessed face or a curved surface, use a different face or rotate manually and choose **Drop to plate**. Both operations are reversible. The build plate is Z = 0 in world millimeters.
+**Place face** groups broad flat surfaces into single targets. For curved, recessed, or sculpted areas, choose a plane on the translucent envelope. The plane can span a gap between high points. The part rotates to the previewed normal, then touches the plate at its lowest full-resolution vertex. The envelope is a viewing aid. Placement changes the pose and can be undone.
 
-The desktop canvas and main action fit one window height. Drag the inspector divider or focus it and use the arrow keys to resize the dock. On smaller desktop layouts, scroll inside the inspector. Narrow windows stack the tools below the viewport.
+The desktop canvas and main action fit one window height. Drag the inspector divider or focus it and use the arrow keys to resize the dock. On smaller desktop layouts, scroll inside the inspector. Narrow windows stack the tools below the viewport. **Shortcuts** starts open and shows mouse buttons and keycaps for the active tool, camera, and history. Click **Shortcuts** to hide or reopen it.
 
-## Repair and local cuts
+## Repair and cuts
 
 Select the problem part in Model and choose **Repair mesh**. The preview reports removed zero-area and duplicate faces, stitched seams, filled holes, and any remaining topology problems. **Apply repair** becomes available when the proposal passes the closed-solid check. Undo keeps the original available.
 
-A collinear three-edge opening is a T-junction. The repair inserts the middle vertex into the existing long edge by splitting its adjacent face. This keeps vertex positions and avoids creating another zero-area cap. The stitch allows up to 0.005 mm of geometric deviation for near-collinear stored coordinates. Simple planar loops up to 32 edges and 2 mm across can be capped. A triangular sliver can span up to 10 mm when the cap adds at most 1 mm². Repair also corrects winding across two-face edges and skips seam stitches whose new edge is already in use. If defects remain, use **Rebuild solid** to preview an approximate closed surface. Grid spacing appears in the preview. Thin walls, small details, and large openings can change. Apply is available once the candidate passes the same solid check as cutting. A mixed selection can still cut or export its closed parts.
+A collinear three-edge opening is a T-junction. Repair splits the adjacent face to attach its edge to the middle vertex. If the usual split edge is already occupied, repair splits through an interior point in that face. The stitch allows up to 0.005 mm of geometric deviation for near-collinear coordinates. **Repair mesh** can cap simple planar loops up to 32 edges and 2 mm across. A triangular sliver can span up to 10 mm when the patch adds at most 1 mm².
+
+**Seal openings** can patch larger, nearly planar loops of up to 128 edges. It uses existing boundary vertices and leaves surrounding surface detail in place. Inspect each preview before applying it. Openings with branching boundaries or strong curvature may remain.
+
+If closure fails, select one part and choose **Cutter** → **Global** → **Cut open mesh**. The worker tries conservative repair first. If the mesh stays open, it clips and caps the full-resolution surface when the plane crosses a complete, consistently wound seam. Move the plane away from defects if the cut is rejected. Pre-existing defects outside the seam can remain. Export the capped pieces as STL or 3MF and inspect flagged output in your slicer before printing. A mixed selection cuts its closed parts and skips invalid targets.
 
 Local cuts require the entire projected seam of the detached component inside the rectangle. Expand the region or switch sides if it only clips part of the seam. After cutting, use Solo or move a part to reveal its cap. The two cap faces initially occupy the same plane. The detailed view gives caps their own shading normals.
 
@@ -54,7 +58,9 @@ npm run test:browser -- --dense --repeats=3
 
 The browser runner serves the production build at both the root and the repository path. It blocks off-origin requests. Small fixtures independently check cap closure, winding, volume, units, and placement. Browser runs exercise the reported three-edge seam, mixed-selection cutting, repair undo and redo, face placement, format export and reimport, and desktop layouts through 3840 × 2160 with scaled viewport checks.
 
-An OrcaSlicer 2.5.2 project with required Production references imported both of its package-local objects. The regression suite also checks internal paths, mixed winding, seam collisions, and a broken STL rebuilt and split into closed exports. The dense runner's current `3m` fixture fits just under 150 MB. Regenerate it if your local copy came from an earlier benchmark.
+An OrcaSlicer 2.5.2 project with required Production references imported both of its package-local objects. The regression suite also checks internal paths, mixed winding, seam collisions, local sealing, and a Global surface cut with a defect outside the cut seam. The dense runner's current `3m` fixture fits just under 150 MB. Regenerate it if your local copy came from an earlier benchmark.
+
+Chromium 156 accepted the 149,400,684-byte generated STL, cut it, and completed the 3MF round trip. The picker rejected 150,000,001 bytes. A separate synthetic surface cut through a 1.45 million-triangle model capped both sides while preserving the original opening on one piece. The miniature shown in the screenshots needs a separate check with its source file.
 
 ## Historical v0.2 measurements
 

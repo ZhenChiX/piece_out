@@ -7,6 +7,7 @@ import { RegionFields, VectorFields } from './InspectorFields.tsx';
 import type { Pose, Tool } from './viewportTools.ts';
 import type { Axis, ExportFormat, FaceAnchor, Job, MeshAsset, Plane, RepairReport, ScenePart, Vec3 } from '../mesh/types.ts';
 import { Icon } from './Icon.tsx';
+import { Shortcuts } from './Shortcuts.tsx';
 import { Viewport } from './Viewport.tsx';
 import type { Quality } from './Viewport.tsx';
 import {
@@ -19,7 +20,7 @@ import { useMeshJobs } from './useMeshJobs.ts';
 const axes: Axis[] = ['X', 'Y', 'Z'];
 const unitScales = { millimeters: 1, inches: 25.4 } as const;
 type Unit = keyof typeof unitScales;
-type RepairProposal = { id: string; asset: MeshAsset; report: RepairReport; gridMm?: number };
+type RepairProposal = { id: string; asset: MeshAsset; report: RepairReport; seal: boolean };
 const countFormat = new Intl.NumberFormat('en-US');
 const measureFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
 const durationFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
@@ -42,8 +43,9 @@ function quantity(count: number, label: string): string {
 /** Show separate topology counts when the closed-solid check fails. */
 function Health({ asset }: { asset: MeshAsset }) {
   const { problem, health } = asset.inspection;
+  const status = asset.source.openCut ? 'Mesh defects remain · cut face capped' : problem ?? 'Closed mesh · ready to cut';
   return <>
-    <p className={problem ? 'geometry-warning' : 'geometry-ready'}>{problem ?? 'Closed mesh · ready to cut'}</p>
+    <p className={problem ? 'geometry-warning' : 'geometry-ready'}>{status}</p>
     {problem && health && <p className="tool-note">
       {quantity(health.zeroArea, 'zero-area face')} · {quantity(health.boundary, 'open edge')} · {quantity(health.nonManifold, 'non-manifold or misoriented edge')}
     </p>}
@@ -69,7 +71,7 @@ export function App() {
   const [history, setHistory] = useState(initialHistory);
   const [units, setUnits] = useState<Unit>('millimeters');
   const [plane, setPlane] = useState<Plane>({ axis: 'Z', offset: 0 });
-  const [quality, setQuality] = useState<Quality>('Auto');
+  const [quality, setQuality] = useState<Quality>('Full');
   const [cutting, setCutting] = useState(false);
   const [tool, setTool] = useState<Tool>('move');
   const [pickingFace, setPickingFace] = useState(false);
@@ -89,6 +91,8 @@ export function App() {
   const model = active?.asset.inspection;
   const imported = active?.asset.source.imported;
   const solids = useMemo(() => solidParts(selected), [selected]);
+  const exportable = selected.filter(({ asset }) => asset.inspection.volume !== null || asset.source.openCut);
+  const openTarget = active && !solids.length ? active : null;
   const invalidCount = selected.length - solids.length;
   const activeRepair = repair && repair.id === active?.id ? repair : null;
   const bounds = useMemo(() => sceneBounds(solids.length ? solids : selected), [selected, solids]);
@@ -96,11 +100,11 @@ export function App() {
   const tilted = Boolean(plane.rotation?.some((angle) => Math.abs(angle) > 1e-7));
   const cutter = cutting && selected.length > 0 && !activeRepair;
   const busy = Boolean(jobs.progress);
-  const cutReady = !busy && solids.length > 0 && (!plane.region || solids.length === 1) &&
+  const cutReady = !busy && (plane.region ? solids.length === 1 : solids.length > 0 || Boolean(openTarget)) &&
     plane.offset > low && plane.offset < high &&
     (!plane.region || [plane.region.u, plane.region.v, plane.region.width, plane.region.height].every(Number.isFinite) &&
       plane.region.width > 0 && plane.region.height > 0);
-  const canExport = solids.length > 0;
+  const canExport = exportable.length > 0;
 
   /** Make synchronous scene reads safe inside worker completion and pointer callbacks. */
   function publish(next: typeof initialHistory): void {
@@ -246,7 +250,8 @@ export function App() {
   /** Replace only the selected inputs, keeping unrelated parts and the cut as one revision. */
   function split(): void {
     if (!cutter || !cutReady) return;
-    jobs.start({ kind: 'cut', plane, targets: solids.map(targetOf) }, (reply) => {
+    const targets = openTarget ? [targetOf(openTarget)] : solids.map(targetOf);
+    jobs.start({ kind: 'cut', plane, targets, allowOpen: Boolean(openTarget) }, (reply) => {
       if (reply.kind !== 'cut') return;
       const scene = historyRef.current.present;
       const outputs = new Map(reply.results.map(({ id, pieces }) => {
@@ -260,14 +265,17 @@ export function App() {
       }, reply.plane.region ? 'local cut' : 'global cut')) {
         setCutting(false);
         setTool('move');
+        if (reply.results.some(({ pieces }) => pieces.some(({ source }) => source.openCut))) {
+          jobs.setNotice({ kind: 'info', text: 'Both cut faces are capped. Some pieces still have mesh defects. Check them in your slicer before printing.' });
+        }
       }
     });
   }
 
   /** Prepare a proposed repair. The source is replaced only after Apply repair. */
-  function previewRepair(part: ScenePart, rebuild = false): void {
+  function previewRepair(part: ScenePart, seal = false): void {
     setPickingFace(false);
-    jobs.start({ kind: 'repair', target: targetOf(part), rebuild }, (reply) => {
+    jobs.start({ kind: 'repair', target: targetOf(part), seal }, (reply) => {
       if (reply.kind === 'repaired') setRepair(reply);
     });
   }
@@ -322,7 +330,7 @@ export function App() {
 
   /** Reuse exact millimeter STLs and use the worker when a pose or unit conversion must be baked. */
   function exportPart(part: ScenePart): void {
-    if (busy || part.asset.inspection.volume === null) return;
+    if (busy || part.asset.inspection.volume === null && !part.asset.source.openCut) return;
     if (!part.rotation.some(Boolean) && !part.translation.some(Boolean) && part.asset.source.millimetersPerUnit === 1) {
       download(part.name === part.asset.source.file.name ? part.asset.source.file : new File([part.asset.source.file], part.name));
       return;
@@ -332,17 +340,17 @@ export function App() {
     });
   }
 
-  /** Export a single named STL per row, or the selected solids in a single geometry file. */
+  /** Export the selected eligible parts in a single 3MF with their scene poses. */
   function exportSelection(): void {
-    if (busy || !solids.length || exportFormat === 'stl') return;
-    jobs.start({ kind: 'export', format: exportFormat, targets: solids.map(targetOf) }, (reply) => {
+    if (busy || !canExport || exportFormat === 'stl') return;
+    jobs.start({ kind: 'export', format: exportFormat, targets: exportable.map(targetOf) }, (reply) => {
       if (reply.kind === 'exported') reply.files.forEach(download);
     });
   }
 
   /** Use the full mesh to measure plate contact and commit one reversible pose change. */
   function placeParts(face?: FaceAnchor): void {
-    if (busy || cutter || activeRepair || !selected.length || face && (solids.length !== 1 || active?.id !== face.id)) return;
+    if (busy || cutter || activeRepair || !selected.length || face && active?.id !== face.id) return;
     setPickingFace(false);
     jobs.start({ kind: 'place', targets: selected.map(targetOf), face }, (reply) => {
       if (reply.kind === 'placed') applyPoses(reply.poses, face ? 'place face on plate' : 'drop to plate');
@@ -389,13 +397,14 @@ export function App() {
   }, [solo, selection, parts, activeRepair]);
   const outputs = parts.filter((part) => cut?.outputs.includes(part.id));
   const canEnterCutter = Boolean(selected.length) && !busy;
-  const note = pickingFace ? 'Click an outside face to place it on the build plate' : !selected.length
+  const note = pickingFace ? 'Hover a plane · Click to place it on the build plate' : !selected.length
     ? 'Drag to orbit · Click a part to select' : !cutter
       ? 'Drag selected parts · Shift+click to toggle' : tool === 'size'
         ? 'Drag to scale · Pull a corner to resize' : tool === 'move'
           ? 'Drag to move plane · Shift+drag to rotate' : 'Drag to rotate plane · Use a ring for one axis';
-  const cutHint = !solids.length
-    ? 'Repair a selected mesh in Model to make a solid cut.'
+  const cutHint = openTarget
+    ? 'The cutter tries a local repair first. A complete cut seam can be capped while defects elsewhere may remain.'
+    : !solids.length ? 'Select one open part for a surface cut, or repair the selection in Model.'
     : invalidCount
       ? invalidCount + (invalidCount === 1 ? ' selected part needs repair and will be skipped.' : ' selected parts need repair and will be skipped.')
       : !cutReady ? 'Place the plane inside the selection and give the region positive dimensions.' : '';
@@ -471,8 +480,8 @@ export function App() {
                   title={item === 'size' ? 'Size the local cutter (S). Global switches to Local.' : label + ' (' + key + ')'} disabled={busy || item === 'size' && solids.length !== 1}
                   onClick={() => chooseTool(item)}><Icon name={item} size={16} />{label}<kbd>{key}</kbd></button>;
               })}
-              {!cutter && active && !active.asset.inspection.problem && <button type="button" aria-pressed={pickingFace}
-                title="Place an outside face on the build plate" disabled={busy} onClick={() => setPickingFace(!pickingFace)}>
+              {!cutter && active && <button type="button" aria-pressed={pickingFace}
+                title="Align a surface or envelope plane with the build plate" disabled={busy} onClick={() => setPickingFace(!pickingFace)}>
                 <Icon name="plate" size={16} /> Place face
               </button>}
             </div>}
@@ -496,21 +505,7 @@ export function App() {
               <div className="axis-key" aria-label="X red, Y green, Z blue"><span>X</span><span>Y</span><span>Z</span></div>
               {solo && <span className="solo-label">Solo · {shownParts.length} of {parts.length} parts</span>}
               <p>{note}</p>
-              <details className="shortcut-menu">
-                <summary>Shortcuts</summary>
-                <dl>
-                  <div><dt>Orbit / pan / zoom</dt><dd>Drag background or middle drag / right drag / wheel</dd></div>
-                  <div><dt>Add or remove from selection</dt><dd>Shift + click</dd></div>
-                  <div><dt>Move / rotate target</dt><dd>G / R</dd></div>
-                  <div><dt>Free rotate cutter</dt><dd>Shift + drag</dd></div>
-                  <div><dt>Toggle cutter / size local region</dt><dd>C / S</dd></div>
-                  <div><dt>Solo selection</dt><dd>I</dd></div>
-                  <div><dt>Frame selection</dt><dd>F</dd></div>
-                  <div><dt>Delete selected</dt><dd>Delete / Backspace</dd></div>
-                  <div><dt>Undo / redo</dt><dd>Ctrl or Cmd + Z / Shift+Z</dd></div>
-                  <div><dt>Exit tool / cancel job</dt><dd>Esc</dd></div>
-                </dl>
-              </details>
+              <Shortcuts cutter={cutter} pickingFace={pickingFace} localAvailable={solids.length === 1} />
             </div>
           </section>
           <div role="separator" tabIndex={0} aria-label="Inspector width" aria-orientation="vertical"
@@ -596,18 +591,16 @@ export function App() {
                     onClick={() => openFile(imported.unitsFile!, active.id)}>Reopen current file with these units</button>}
                 {model.problem && !activeRepair && <button type="button" className="button secondary repair-button" disabled={busy}
                   onClick={() => previewRepair(active)}>Repair mesh</button>}
-                {model.problem && (!activeRepair || activeRepair.asset.inspection.problem && !activeRepair.gridMm) &&
+                {model.problem && (!activeRepair || activeRepair.asset.inspection.problem && !activeRepair.seal) &&
                   <button type="button" className="button secondary repair-button" disabled={busy}
-                    title="Preview a new surface. Small features and thin walls may change."
-                    onClick={() => previewRepair(active, true)}>Rebuild solid</button>}
+                    title="Preview patches over larger, nearly planar openings"
+                    onClick={() => previewRepair(active, true)}>Seal openings</button>}
                 {activeRepair && <div className="repair-summary" aria-label="Repair preview">
-                  {activeRepair.gridMm ? <p>Approximate rebuild at {measureFormat.format(activeRepair.gridMm)} mm grid spacing.
-                    Small details and thin walls may change. Inspect the preview before applying.</p> :
-                    <p>Removed {quantity(activeRepair.report.removedZeroArea, 'zero-area face')} and {quantity(activeRepair.report.removedDuplicates, 'duplicate')}.
-                    {' '}Stitched {quantity(activeRepair.report.stitchedSeams, 'seam')} and filled {quantity(activeRepair.report.filledHoles, 'small hole')}. Reoriented {quantity(activeRepair.report.flippedFaces, 'face')}.</p>}
+                  <p>Removed {quantity(activeRepair.report.removedZeroArea, 'zero-area face')} and {quantity(activeRepair.report.removedDuplicates, 'duplicate')}.
+                    {' '}Stitched {quantity(activeRepair.report.stitchedSeams, 'seam')} and filled {quantity(activeRepair.report.filledHoles, activeRepair.seal ? 'opening' : 'small hole')}. Reoriented {quantity(activeRepair.report.flippedFaces, 'face')}.</p>
                   <Health asset={activeRepair.asset} />
                   {activeRepair.asset.inspection.problem && <p className="tool-note">
-                    This proposal still has topology defects. A cut needs a closed solid.
+                    Defects remain. Try a Global cut with the plane away from damaged areas.
                   </p>}
                 </div>}
               </div>}
@@ -633,7 +626,7 @@ export function App() {
               </div>
             </section>}
             {cutter && <section className="tool-panel" aria-labelledby="plane-heading">
-              <h2 id="plane-heading"><Icon name="cut" /> Cutting plane <small>{solids.length} {solids.length === 1 ? 'target' : 'targets'}</small></h2>
+              <h2 id="plane-heading"><Icon name="cut" /> Cutting plane <small>{openTarget ? 'Surface cut' : solids.length + (solids.length === 1 ? ' target' : ' targets')}</small></h2>
               <div className="segmented axis-buttons cut-modes" role="group" aria-label="Cut scope">
                 <button type="button" disabled={busy} aria-pressed={!plane.region} onClick={() => {
                   if (tool === 'size') setTool('move');
@@ -682,17 +675,19 @@ export function App() {
                   <option value="3mf">3MF · selected parts together</option>
                 </select>
               </div>
-              {exportFormat === 'stl' && solids.map((part) => <button type="button" key={part.id} className="piece-button"
+              {exportFormat === 'stl' && exportable.map((part) => <button type="button" key={part.id} className="piece-button"
                 disabled={busy} onClick={() => exportPart(part)} data-testid={part.side ? `download-${part.side}` : 'download-source'}>
                 <span className={`swatch ${part.side ?? ''}`} />
                 <span><strong>{part.name}</strong>
-                  <small>{countFormat.format(part.asset.inspection.triangles)} triangles · {measureFormat.format(part.asset.inspection.volume ?? 0)} mm³</small></span>
+                  <small>{countFormat.format(part.asset.inspection.triangles)} triangles · {part.asset.source.openCut
+                    ? 'Mesh defects remain' : measureFormat.format(part.asset.inspection.volume!) + ' mm³'}</small></span>
                 <Icon name="download" size={17} />
               </button>)}
               {exportFormat !== 'stl' && <button type="button" className="button secondary" disabled={busy || !canExport}
                 onClick={exportSelection}><Icon name="download" /> Download 3MF</button>}
               {!canExport && <p className="tool-note">Select closed parts to export their geometry in millimeters.</p>}
-              {canExport && invalidCount > 0 && <p className="tool-note">Exports include the selected closed parts.</p>}
+              {exportable.some(({ asset }) => asset.source.openCut) && <p className="geometry-warning">Check pieces with mesh defects in your slicer before printing.</p>}
+              {canExport && exportable.length < selected.length && <p className="tool-note">Selected imports with mesh defects are skipped.</p>}
             </section>
             </div>
             <div className="inspector-action">
@@ -703,7 +698,7 @@ export function App() {
               </div> : <>
                 {cutter && !busy && cutHint && <p className="tool-note">{cutHint}</p>}
                 <button type="button" className="button primary" disabled={cutter ? !cutReady : !canEnterCutter}
-                  onClick={cutter ? split : toggleCutter}><Icon name="cut" /> {cutter ? 'Split model' : 'Edit cutting plane'} <Icon name="arrow" size={16} /></button>
+                  onClick={cutter ? split : toggleCutter}><Icon name="cut" /> {cutter ? openTarget ? 'Cut open mesh' : 'Split model' : 'Edit cutting plane'} <Icon name="arrow" size={16} /></button>
               </>}
             </div>
           </aside>

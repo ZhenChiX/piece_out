@@ -36,6 +36,8 @@ export type Source = {
   imported?: ImportedModel;
   /** Only planes with surviving cap facets are carried through subsequent edits. */
   caps?: CapPlane[];
+  /** An explicit surface cut with validated caps and pre-existing topology defects. */
+  openCut?: boolean;
 };
 
 export type MeshHealth = { zeroArea: number; boundary: number; nonManifold: number };
@@ -66,7 +68,7 @@ export type MeshAsset = { source: Source; inspection: Inspection };
 export type ScenePart = { id: string; asset: MeshAsset; rotation: Vec3; translation: Vec3; name: string; originalName: string; side?: 'positive' | 'negative' };
 export type Target = { id: string; source: Source; rotation: Vec3; translation: Vec3; name: string };
 export type PartPose = Pick<Target, 'id' | 'rotation' | 'translation'>;
-/** Full-resolution pick from the source mesh before its scene transform. */
+/** An outward placement normal and a full-resolution contact point in unposed source mm. */
 export type FaceAnchor = { id: string; point: Vec3; normal: Vec3 };
 
 export type SplitResult = {
@@ -77,8 +79,8 @@ export type SplitResult = {
 export type Job =
   | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
   | { kind: 'sample' }
-  | { kind: 'cut'; plane: Plane; targets: Target[] }
-  | { kind: 'repair'; target: Target; rebuild?: boolean }
+  | { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen?: boolean }
+  | { kind: 'repair'; target: Target; seal?: boolean }
   | { kind: 'place'; targets: Target[]; face?: FaceAnchor }
   | { kind: 'export'; targets: Target[]; format?: ExportFormat };
 
@@ -86,7 +88,7 @@ export type WorkerReply =
   | { kind: 'progress'; label: string }
   | { kind: 'opened'; assets: MeshAsset[]; replaceId?: string; notice?: string }
   | { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number }
-  | { kind: 'repaired'; id: string; asset: MeshAsset; report: RepairReport; gridMm?: number }
+  | { kind: 'repaired'; id: string; asset: MeshAsset; report: RepairReport; seal: boolean }
   | { kind: 'placed'; poses: PartPose[] }
   | { kind: 'exported'; files: File[] }
   | { kind: 'error'; message: string };

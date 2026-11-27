@@ -56,6 +56,11 @@ p, h1, h2, dl, dd { margin: 0; }
 .viewport-canvas { position: relative; display: grid; min-height: 0; min-width: 0; }
 .viewport-canvas canvas { display: block; max-width: 100%; max-height: 100%; touch-action: none; }
 .viewport-canvas p { align-self: start; justify-self: center; padding-top: 16px; color: var(--muted); font-size: 12px; }
+.placement-label {
+  position: absolute; top: 12px; right: 13px; z-index: 1; pointer-events: none;
+  padding: 5px 8px; color: #ffdcaa; background: #28271fee; border: 1px solid #5d4d35;
+  border-radius: 5px; font-size: 11px;
+}
 .viewport-bottom p { color: var(--dim); font-size: 11px; text-align: right; }
 .viewport-bottom p span { margin: 0 5px; }
 .axis-key { display: flex; gap: 9px; font: 700 12px var(--mono); }
@@ -160,9 +165,23 @@ p, h1, h2, dl, dd { margin: 0; }
 .viewport-feedback button { pointer-events: auto; }
 .shortcut-menu { position: relative; color: var(--muted); font-size: 11px; }
 .shortcut-menu summary { cursor: pointer; padding: 6px; white-space: nowrap; color: #e6e2d5; }
-.shortcut-menu dl { position: absolute; z-index: 5; right: 0; bottom: 34px; width: max-content; max-width: 290px; display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 7px; background: #22251e; box-shadow: 0 3px 25px #0a0b09b0; }
-.shortcut-menu dl div { display: flex; justify-content: space-between; gap: 9px; }
-.shortcut-menu dd { color: var(--accent); text-align: right; }
+.shortcut-panel {
+  position: absolute; z-index: 5; right: 0; bottom: 34px; width: min(315px, 85vw);
+  max-height: min(335px, 44dvh); overflow-y: auto; overscroll-behavior: contain;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px;
+  background: #22251e; box-shadow: 0 3px 25px #0a0b09b0;
+}
+.shortcut-panel section + section { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.shortcut-panel h3 { margin: 0 0 2px; color: #f0ebdf; font-size: 11px; font-weight: 650; }
+.shortcut-panel dl { display: grid; gap: 2px; }
+.shortcut-panel dl > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 19px; }
+.shortcut-panel dd { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 4px; text-align: right; }
+.shortcut-panel dd > span:not(.shortcut-mouse) { color: var(--dim); }
+.shortcut-panel kbd {
+  color: #eee7d9; background: #30342a; border: 1px solid #4a5044; border-bottom-width: 2px;
+  border-radius: 4px; padding: 1px 4px; line-height: 1.1; font: 10px var(--mono);
+}
+.shortcut-mouse { display: inline-flex; color: var(--accent); }
 
 .scene-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .scene-actions .button { width: auto; flex: 1 1 auto; padding: 4px 8px; }
@@ -224,8 +243,6 @@ p, h1, h2, dl, dd { margin: 0; }
 .numeric-group .field { font-size: 11px; margin-bottom: 2px; }
 .scope-note { margin-bottom: 12px; }
 .source-name { overflow-wrap: anywhere; }
-.shortcut-menu dl { max-width: min(340px, 85vw); }
-.shortcut-menu dd { max-width: 160px; }
 .empty-stage, .drop-message { inset: 48px 0 36px; }
 .viewport-canvas canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 @media (min-width: 2200px) {

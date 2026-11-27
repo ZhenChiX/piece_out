@@ -6,6 +6,7 @@ import type { MeshHealth, RepairReport, Vec3 } from './types.ts';
 
 const EDGE_VERTEX_BASE = 2 ** 26; // Two vertex IDs and a winding bit fit exactly in a Float64 key.
 const MAX_HOLE_EDGES = 32;
+const MAX_SEAL_EDGES = 128;
 const MAX_HOLE_DIAMETER = 2;
 const MAX_SLIVER_DIAMETER = 10;
 const MAX_SLIVER_AREA = 1;
@@ -98,15 +99,18 @@ function cleanFaces(mesh: ParsedStl, report: RepairReport): Uint32Array {
   return output.subarray(0, length);
 }
 
-/** Extract unbranched, closed loops with a unique incoming and outgoing edge at every vertex. */
-function boundaryLoops(edges: BoundaryEdge[]): number[][] {
+/** Follow independent, unbranched loops. A defective junction only blocks its own boundary. */
+function boundaryLoops(edges: BoundaryEdge[], limit: number): number[][] {
   const next = new Map<number, number>();
   const incoming = new Set<number>();
+  const branched = new Set<number>();
   for (const [from, to] of edges) {
-    if (next.has(from) || incoming.has(to)) return [];
+    if (next.has(from)) branched.add(from);
+    if (incoming.has(to)) branched.add(to);
     next.set(from, to);
     incoming.add(to);
   }
+  for (const vertex of branched) next.delete(vertex);
   const loops: number[][] = [];
   while (next.size) {
     const first = next.keys().next().value!;
@@ -117,7 +121,7 @@ function boundaryLoops(edges: BoundaryEdge[]): number[][] {
       next.delete(vertex);
       vertex = following;
       if (vertex === first) {
-        if (loop.length >= 3 && loop.length <= MAX_HOLE_EDGES) loops.push(loop);
+        if (loop.length >= 3 && loop.length <= limit) loops.push(loop);
         break;
       }
       loop.push(vertex);
@@ -147,8 +151,8 @@ function isSimpleLoop(points: Point2[]): boolean {
   return true;
 }
 
-/** Triangulate only small planar holes with a consistent boundary and no vertex movement. */
-function capLoop(kernel: ManifoldToplevel, positions: Float32Array, loop: number[]): number[] {
+/** Patch a simple, nearly planar opening using its existing boundary vertices in mm. */
+function capLoop(kernel: ManifoldToplevel, positions: Float32Array, loop: number[], seal: boolean): number[] {
   const points = loop.map((index): Vec3 => [
     positions[index * 3], positions[index * 3 + 1], positions[index * 3 + 2],
   ]);
@@ -164,14 +168,19 @@ function capLoop(kernel: ManifoldToplevel, positions: Float32Array, loop: number
   const length = Math.hypot(...normal);
   if (length === 0) return [];
   // Small three-edge slivers may be long and narrow. Bound both the span and the added area.
-  const diameter = points.length === 3 && length / 2 <= MAX_SLIVER_AREA ? MAX_SLIVER_DIAMETER : MAX_HOLE_DIAMETER;
+  const limit = points.length === 3 && length / 2 <= MAX_SLIVER_AREA ? MAX_SLIVER_DIAMETER : MAX_HOLE_DIAMETER;
+  let diameter = 0;
+  for (let i = 0; i < points.length; i++) {
+    for (let j = i + 1; j < points.length; j++) {
+      diameter = Math.max(diameter, Math.hypot(...points[i].map((value, axis) => value - points[j][axis])));
+    }
+    if (!seal && diameter > limit) return [];
+  }
+  const tolerance = seal ? Math.max(PLANAR_TOLERANCE, Math.min(0.1, diameter * 0.02)) : PLANAR_TOLERANCE;
   for (let i = 0; i < points.length; i++) {
     const point = points[i];
     const distance = Math.abs(point.reduce((sum, value, axis) => sum + (value - first[axis]) * normal[axis], 0)) / length;
-    if (distance > PLANAR_TOLERANCE) return [];
-    for (let j = i + 1; j < points.length; j++) {
-      if (Math.hypot(...point.map((value, axis) => value - points[j][axis])) > diameter) return [];
-    }
+    if (distance > tolerance) return [];
   }
   const main = normal.reduce((axis, value, i) => Math.abs(value) > Math.abs(normal[axis]) ? i : axis, 0);
   const u = (main + 1) % 3, v = (main + 2) % 3;
@@ -269,9 +278,11 @@ function orientFaces(mesh: ParsedStl, report: RepairReport): Uint32Array {
 
 /** Split the existing face that owns each long edge. The new triangles retain its winding.
  * Process all planned stitches in one pass through the full mesh. */
-function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: RepairReport): Uint32Array {
-  if (!stitches.size) return mesh.indices;
-  const output = new Uint32Array(mesh.indices.length + stitches.size * 3);
+function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: RepairReport): ParsedStl {
+  if (!stitches.size) return mesh;
+  const output = new Uint32Array(mesh.indices.length + stitches.size * 9);
+  let positions = mesh.positions;
+  let usedPositions = positions.length;
   const middles = new Set(stitches.values());
   const diagonals = new Set<number>();
   // New seam diagonals must have no original incident faces and belong to only one stitch.
@@ -300,14 +311,31 @@ function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: Rep
       const face = replacement[index];
       const other = face.find((vertex) => vertex !== from && vertex !== to)!;
       const diagonal = edgeKey(Math.min(middle, other), Math.max(middle, other));
-      if (middle === other || diagonals.has(diagonal)) continue;
-      const positions = mesh.positions;
+      if (middle === other) continue;
       const normal = facetNormal(positions, from * 3, to * 3, other * 3);
       const first = facetNormal(positions, from * 3, middle * 3, other * 3);
       const second = facetNormal(positions, middle * 3, to * 3, other * 3);
       if (dot(normal, first) <= 0 || dot(normal, second) <= 0) continue;
-      replacement.splice(index, 1, [from, middle, other], [middle, to, other]);
-      diagonals.add(diagonal);
+      if (diagonals.has(diagonal)) {
+        // A fan inside the original face avoids reusing an edge owned by another patch.
+        if (positions === mesh.positions) {
+          positions = new Float32Array(usedPositions + stitches.size * 3);
+          positions.set(mesh.positions);
+        }
+        const center = usedPositions / 3;
+        for (let axis = 0; axis < 3; axis++) {
+          positions[usedPositions + axis] =
+            (positions[from * 3 + axis] + positions[to * 3 + axis] + positions[other * 3 + axis]) / 3;
+        }
+        const ring = [from, middle, to, other];
+        const fan = ring.map((vertex, i) => [vertex, ring[(i + 1) % ring.length], center]);
+        if (fan.some(([x, y, z]) => dot(normal, facetNormal(positions, x * 3, y * 3, z * 3)) <= 0)) continue;
+        replacement.splice(index, 1, ...fan);
+        usedPositions += 3;
+      } else {
+        replacement.splice(index, 1, [from, middle, other], [middle, to, other]);
+        diagonals.add(diagonal);
+      }
       report.stitchedSeams++;
     }
     if (replacement) {
@@ -320,12 +348,12 @@ function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: Rep
       length += 3;
     }
   }
-  return output.subarray(0, length);
+  return { ...mesh, positions: positions.subarray(0, usedPositions), indices: output.subarray(0, length) };
 }
 
 /** Build a candidate in source millimeters without moving vertices.
  * The worker validates the serialized candidate before enabling Apply. */
-export function repairMesh(kernel: ManifoldToplevel, original: ParsedStl): { mesh: ParsedStl; report: RepairReport } {
+export function repairMesh(kernel: ManifoldToplevel, original: ParsedStl, seal = false): { mesh: ParsedStl; report: RepairReport } {
   const report: RepairReport = { removedZeroArea: 0, removedDuplicates: 0, filledHoles: 0, stitchedSeams: 0, flippedFaces: 0 };
   const indices = cleanFaces(original, report);
   const mesh = { ...original, indices, degenerate: false, zeroArea: 0 };
@@ -338,24 +366,24 @@ export function repairMesh(kernel: ManifoldToplevel, original: ParsedStl): { mes
   if (health.boundary > 10_000) return { mesh, report };
   const caps: number[] = [];
   const stitches = new Map<number, number>();
-  for (const loop of boundaryLoops(edges)) {
+  for (const loop of boundaryLoops(edges, seal ? MAX_SEAL_EDGES : MAX_HOLE_EDGES)) {
     const stitch = stitchEdge(mesh.positions, loop);
     if (stitch) {
       stitches.set(stitch.key, stitch.middle);
       continue;
     }
-    const cap = capLoop(kernel, mesh.positions, loop);
+    const cap = capLoop(kernel, mesh.positions, loop, seal);
     if (!cap.length) continue;
     caps.push(...cap);
     report.filledHoles++;
   }
-  const stitched = stitchFaces(mesh, stitches, report);
-  const stitchedMesh = { ...mesh, indices: stitched };
+  const stitchedMesh = stitchFaces(mesh, stitches, report);
+  const stitched = stitchedMesh.indices;
   if (!caps.length) return { mesh: stitchedMesh, report };
   const combined = new Uint32Array(stitched.length + caps.length);
   combined.set(stitched);
   combined.set(caps, stitched.length);
-  const patched = { ...mesh, indices: combined };
+  const patched = { ...stitchedMesh, indices: combined };
   if (meshHealth(patched).health.nonManifold > meshHealth(stitchedMesh).health.nonManifold) {
     report.filledHoles = 0;
     return { mesh: stitchedMesh, report };

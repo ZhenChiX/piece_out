@@ -23,7 +23,7 @@ Cap external uploads at 150 MB per STL or 3MF file. Estimate about three million
 ## Inspection, placement, and future mesh density controls
 
 - Orbit, pan, zoom, frame and isolate a selection. Show dimensions in millimeters, triangle count, and connected shells when analysis completes. Offer a quick visual check of surface shape and a mesh health summary for defects the app can reliably detect.
-- Use a lightweight preview during interaction while keeping full geometry for edits and exports. Support manual placement of a picked outside face on the Z = 0 plate, vertical drop, numeric poses, and undo. Later orientation suggestions should account for support contact and preserve explicit approval.
+- Show full geometry by default and offer lightweight previews for navigation. Keep full geometry for edits and exports. Support manual placement using an outside flat face or a supporting envelope plane on the Z = 0 plate, vertical drop, numeric poses, and undo. Later orientation suggestions should account for support contact and preserve explicit approval.
 - **Reduce triangles** with a target count or percentage and a preview. Preserve boundaries and sharp details within the supported algorithm's limits. Report achieved triangle count and, where available, sampled surface deviation in millimeters. Before committing, show the consequence of exceeding the agreed detail tolerance.
 - **Increase triangles** with shape-preserving subdivision first. Offer an explicit count or level within the mesh budget. Increasing density gives editing tools more triangles to work with. It cannot recover surface detail missing from the source. Surface smoothing or remeshing can be evaluated as separate modes with an explicit preview.
 - Show the affected area and any new mesh validity issue before an operation is accepted. Editing operations support undo and preserve the current project if cancelled or rejected.
@@ -39,6 +39,8 @@ Cap external uploads at 150 MB per STL or 3MF file. Estimate about three million
 | Auto split | First extract disconnected shells and let the user discard tiny fragments. Then propose a small set of previewable candidate cuts for connected meshes using a stated goal such as build-volume fit or reducing overhangs. The user accepts each proposal. | Separate loose parts with one action and suggest a usable cut for a model too large for the chosen build volume. |
 
 Use closed, exportable pieces as the expected result for supported closed input. On clean partition cuts, check the sum of output volumes against input volume within a documented, scale-aware tolerance. Test orientation, positive volume, edge incidence, cap closure, and preservation of unaffected geometry. Flag tangencies, ambiguous selections, and invalid meshes with an actionable result. Imported meshes with defects remain inspectable when safe to load. Show topology counts, preview any repair, and require the candidate to pass a closed-solid check before applying it. A mixed selection can cut its closed parts while open parts stay in the scene.
+
+For one open part, offer an explicit Global cut after conservative cleanup. Require a complete, consistently wound cross-section before capping both sides. Mark any retained topology defects on the resulting pieces and flag them at export. Closed mesh validation still applies to Local cuts.
 
 ## Hybrid supports for FDM miniatures
 

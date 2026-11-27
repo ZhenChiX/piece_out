@@ -19,7 +19,7 @@ export type ToolProps = {
 type Bindings = {
   canvas: HTMLCanvasElement; camera: PerspectiveCamera; orbit: OrbitControls; gizmo: TransformControls; pivot: Group;
   props: () => ToolProps; corners: () => Vector3[]; pick: (ray: Raycaster, exact: boolean) => string | null;
-  pickFace: (ray: Raycaster) => FaceAnchor | null;
+  pickFace: (ray: Raycaster | null) => FaceAnchor | null;
   hover: (id: string | null) => void; preview: (poses: Pose[]) => void; render: () => void;
 };
 
@@ -136,6 +136,7 @@ export function bindTools(binding: Bindings) {
     if (!gesture || gesture.pointer !== event.pointerId) {
       if (click && Math.hypot(event.clientX - click.start.x, event.clientY - click.start.y) > 4) click.moved = true;
       if (!event.buttons) scheduleHover(event);
+      else if (binding.props().pickingFace) binding.pickFace(null);
       return;
     }
     event.stopImmediatePropagation();
@@ -231,11 +232,14 @@ export function bindTools(binding: Bindings) {
       if (drag || !hoverEvent || binding.props().locked) return;
       pointRay(hoverEvent);
       if (gizmo.object) gizmo.pointerHover(null);
-      const cutter = binding.props().cutter;
+      const { cutter, pickingFace } = binding.props();
+      if (pickingFace) {
+        canvas.style.cursor = binding.pickFace(ray) ? 'crosshair' : 'grab';
+        return;
+      }
       const id = cutter ? null : binding.pick(ray, false);
       binding.hover(id);
-      canvas.style.cursor = binding.props().pickingFace
-        ? 'crosshair' : cutter || gizmo.object && gizmo.axis ? 'grab' : id ? 'pointer' : '';
+      canvas.style.cursor = cutter || gizmo.object && gizmo.axis ? 'grab' : id ? 'pointer' : '';
     });
   }
 
@@ -245,7 +249,7 @@ export function bindTools(binding: Bindings) {
   function cancel(): void { click = null; finish(true); }
   canvas.addEventListener('pointercancel', cancel, options);
   canvas.addEventListener('lostpointercapture', (event) => { if (drag?.pointer === event.pointerId) cancel(); }, options);
-  canvas.addEventListener('pointerleave', () => { hoverEvent = null; binding.hover(null); }, options);
+  canvas.addEventListener('pointerleave', () => { hoverEvent = null; binding.hover(null); binding.pickFace(null); }, options);
   window.addEventListener('blur', cancel, { signal: listeners.signal });
   window.addEventListener('keydown', (event) => {
     if (!drag) return;

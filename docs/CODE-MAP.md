@@ -29,8 +29,10 @@ piece_out/
 │   │   ├── App.tsx           Editor controls, scene transactions, and downloads
 │   │   ├── InspectorFields.tsx  Commit numeric XYZ and region edits on Enter or blur
 │   │   ├── Icon.tsx          Shared interface icons
+│   │   ├── Shortcuts.tsx     Active tool shortcuts and mouse and keyboard glyphs
 │   │   ├── Viewport.tsx      Rendering, camera, selection shading, and cutter display
 │   │   ├── viewportTools.ts  Pointer routing, gizmos, live poses, and captured drags
+│   │   ├── placementPreview.ts  Translucent placement overlays and ray picking
 │   │   ├── scene.ts          Part IDs, memory-bounded history, and plane defaults
 │   │   └── useMeshJobs.ts    Worker transactions, cancellation, and errors
 │   └── mesh/
@@ -43,12 +45,13 @@ piece_out/
 │       ├── obj.ts          Standalone OBJ adapter tests for future format work
 │       ├── threeMf.ts      3MF ZIP/XML, Production components, placement, and build export
 │       ├── placement.ts    Picked-face orientation and exact lowest Z
+│       ├── placementPlanes.ts  Bounded envelope, planar patches, and exact support points
 │       ├── stl.ts           Binary STL I/O, exact welding, and size limits
 │       ├── kernel.ts        Manifold adapter and split validity checks
 │       ├── plane.ts         Shared preset basis, rotation, projections, and signed plane offsets
 │       ├── localCut.ts      Scoped caps and connected-half selection
-│       ├── repair.ts        Edge diagnostics, winding, seam stitching and bounded caps
-│       ├── rebuild.ts      Approximate solid preview using a BVH and a level set
+│       ├── openCut.ts       Global surface clipping and directed seam validation
+│       ├── repair.ts        Edge diagnostics, winding, seam stitching and local hole patches
 │       ├── preview.ts       Exact display geometry and lightweight view buffers
 │       ├── sample.ts        Built-in lathed STL fixture
 │       └── transform.ts     Pivot-relative rotation, world translation, and bounds
@@ -65,8 +68,8 @@ piece_out/
 | Change | Start here | Verify |
 | --- | --- | --- |
 | Add or change an import or output format | `modelFiles.ts` routes input and retains provenance. Format modules parse or serialize, `mesh.worker.ts` owns export dispatch, and `App.tsx` exposes the choices. | Round-trip named geometry, world placement, units, malformed inputs, and size limits. |
-| Change face placement or orientation | `Viewport.tsx` picks a facet in asset coordinates, `viewportTools.ts` routes face clicks, and `placement.ts` computes the pose and plate contact in mm. | Check the chosen face's exported normal and minimum Z, then undo and export again. |
-| Change caps, allowable mesh defects, or cut tolerance | `kernel.ts` for partition validation, `repair.ts` for edge diagnostics and cleanup, and `stl.ts` for exact indexing and binary limits. | Inspect exported topology, winding, bounds, and volume with independent fixtures. |
+| Change face placement or orientation | `placementPlanes.ts` estimates selectable planes from full-detail asset buffers. `placementPreview.ts` resolves hover and click to one plane. `placement.ts` computes the pose and plate contact in mm. | Check flat and curved placement, exported minimum Z, and undo. |
+| Change caps, allowable mesh defects, or cut tolerance | `kernel.ts` validates closed partitions. `openCut.ts` validates and caps a full cross-section. `repair.ts` handles defect diagnostics and local fixes. | Inspect exported topology, winding, bounds, and volume with independent fixtures. |
 | Change plane orientation or footprint | `mesh/plane.ts` defines the frame and placement. `kernel.ts` performs global splits. `localCut.ts` measures seam footprints in that frame. | Rotate and translate the prong fixture, then independently inspect exported caps and neighboring geometry. |
 | Change mouse focus, movement, or resizing | `ui/viewportTools.ts` resolves ownership and returns live poses. `Viewport.tsx` draws the handles. `App.tsx` commits scene edits. | Run the mouse-driven production tests, including Shift selection, Escape during a drag, and group export. |
 | Change preview quality or mesh memory cost | `preview.ts` owns display simplification. `stl.ts` owns parser allocations. The scene owns immutable full-resolution assets. The worker owns temporary kernel allocations. | Record timings, memory, output volume, and viewport responsiveness on both dense fixtures. |
@@ -77,8 +80,8 @@ piece_out/
 
 1. **Import.** The UI passes an immutable browser `File` and a conversion factor in millimeters per file unit. The worker validates limits and decodes float32 XYZ positions, uint32 triangle indices, and bounds. 3MF instances compose transforms before unit conversion. OBJ uses named face ranges. Exact coincident positions share indices within each part. The worker retains a binary STL source per part and keeps original STL or eligible text input for unit correction.
 2. **Inspect.** Manifold checks whether the input is a closed solid that can be cut. The worker calculates edge diagnostics for rejected inputs. The viewport receives exact indexed draw geometry and a compact preview. Their appearance is independent of the worker's full-resolution edit input.
-3. **Rotate and cut.** Each part has a stable ID, display name, original filename, immutable asset, XYZ rotation in degrees, and world translation in mm. The viewport and worker rotate about the same bounds-center pivot before translating. The cutter has an axis preset, optional XYZ rotation and in-plane center, and a signed offset along its unit normal. Global mode splits intersected parts. Local mode selects complete cap footprints inside a world-space rectangle. Both validate piece status and volumes before committing. Generated assets keep only the equations of surviving cap surfaces. The worker transforms those equations on a recut and the detailed renderer assigns exact outward normals to matching facets.
-4. **Repair or export.** Repair cleans faces, stitches collinear T-junctions and caps supported small openings. The worker validates the canonical candidate before Apply. Native millimeter STL can reuse original bytes. When a rigid pose or unit conversion is needed, the worker writes full posed coordinates. 3MF and OBJ stream named parts into one file.
+3. **Rotate and cut.** Each part has a stable ID, display name, original filename, immutable asset, XYZ rotation in degrees, and world translation in mm. The viewport and worker rotate about the same bounds-center pivot before translating. **Place face** passes an outward unit normal and a contact point from the full mesh in unposed asset coordinates. The worker measures exact Z contact. Global and Local solid cuts validate status and volume before committing. A single explicit Global surface cut first tries repair, then clips posed triangles, validates and caps its directed seam, and flags any remaining defects. The cutter and cap planes use signed offsets along their normal in mm.
+4. **Repair or export.** Repair cleans faces, stitches collinear T-junctions and patches supported boundary loops in source mm. The worker validates the canonical candidate before Apply. Native millimeter STL can reuse original bytes. When a rigid pose or unit conversion is needed, the worker writes full posed coordinates. The 3MF writer streams named parts into one build.
 5. **Commit and recover.** A worker handles one job and is terminated after completion or cancellation. The scene owns the retained files and buffer references. Undo and redo share unchanged assets and restore named scene revisions. Undoing a cut also restores its cutter draft.
 
 The STL encoder accepts interleaved kernel vertex properties using the supplied stride. Source and exact preview positions have a stride of three. Keep future precision conversions explicit at this boundary.

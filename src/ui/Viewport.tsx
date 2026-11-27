@@ -12,6 +12,7 @@ import { bindTools, xyzQuaternion } from './viewportTools.ts';
 import type { Pose, ToolProps } from './viewportTools.ts';
 import type { Bounds, Detail, MeshAsset, Plane, Preview, ScenePart } from '../mesh/types.ts';
 import { sceneBounds } from './scene.ts';
+import { createPlacementPreview } from './placementPreview.ts';
 
 export type Quality = 'Auto' | 'Full' | 'Fast';
 const FULL_PREVIEW_TRIANGLES = 3_000_000;
@@ -31,6 +32,7 @@ type ViewState = {
   models: Group;
   parts: Map<string, ViewPart>;
   plane: Group;
+  placement: ReturnType<typeof createPlacementPreview> | null;
   floor: GridHelper | null;
   corners: Vector3[];
   orbiting: boolean;
@@ -192,6 +194,7 @@ export function Viewport(props: Props) {
   const graph = useRef<ViewState | null>(null);
   const latest = useRef(props);
   const [unavailable, setUnavailable] = useState(false);
+  const [placementLabel, setPlacementLabel] = useState<string | null>(null);
   latest.current = props;
 
   useEffect(() => {
@@ -223,7 +226,7 @@ export function Viewport(props: Props) {
     fill.position.set(-5, 5, 1);
     scene.add(new AmbientLight(0xe0e8db, 1.15), key, fill, models, plane, pivot, gizmo.getHelper());
     const state: ViewState = {
-      renderer, camera, controls, gizmo, pivot, models, plane, parts: new Map(), floor: null,
+      renderer, camera, controls, gizmo, pivot, models, plane, placement: null, parts: new Map(), floor: null,
       hovered: null, corners: [], orbiting: false, dragging: () => false,
       render: () => renderer.render(scene, camera),
     };
@@ -238,15 +241,13 @@ export function Viewport(props: Props) {
         const surfaces = [...state.parts.values()].map(({ full, fast }) => exact && full.visible ? full : fast);
         return ray.intersectObjects(surfaces, false)[0]?.object.parent?.userData.id ?? null;
       },
-      // A placement anchor always comes from the true triangle and its geometric normal.
       pickFace: (ray) => {
-        const hit = ray.intersectObjects([...state.parts.values()].map(({ full }) => full), false)[0];
-        if (!hit?.face) return null;
-        return {
-          id: hit.object.parent?.userData.id,
-          normal: hit.face.normal.toArray(),
-          point: hit.object.worldToLocal(hit.point.clone()).toArray(),
-        };
+        const picked = state.placement?.pick(ray);
+        if (picked?.changed) {
+          setPlacementLabel(picked.candidate?.label ?? null);
+          state.render();
+        }
+        return picked?.candidate?.anchor ?? null;
       },
       hover: (id) => {
         if (id === state.hovered) return;
@@ -297,6 +298,8 @@ export function Viewport(props: Props) {
       controls.dispose();
       interaction.dispose();
       gizmo.dispose();
+      state.placement?.dispose();
+      state.placement = null;
       for (const part of state.parts.values()) {
         disposeDisplay(part.fast);
         disposeDisplay(part.full);
@@ -344,8 +347,27 @@ export function Viewport(props: Props) {
 
   useEffect(() => {
     const state = graph.current;
+    setPlacementLabel(null);
+    if (!state || !props.pickingFace || props.locked || props.selection.length !== 1) return;
+    const id = props.selection[0];
+    const view = state.parts.get(id);
+    if (!view) return;
+    const picker = createPlacementPreview(view.group, id, view.asset.inspection);
+    state.placement = picker;
+    if (!picker.available) setPlacementLabel('No placement plane found');
+    state.render();
+    return () => {
+      if (state.placement !== picker) return;
+      picker.dispose();
+      state.placement = null;
+      state.render();
+    };
+  }, [props.pickingFace, props.locked, props.parts, props.selection]);
+
+  useEffect(() => {
+    const state = graph.current;
     if (!state) return;
-    if (props.cutter || props.locked) state.hovered = null;
+    if (props.cutter || props.locked || props.pickingFace) state.hovered = null;
     highlight(state, props);
     if (state.floor?.material instanceof LineBasicMaterial) {
       // Keep the plate visible through navigation and subdued behind the cutter.
@@ -389,5 +411,8 @@ export function Viewport(props: Props) {
     state.render();
   }, [props.frame]);
 
-  return <div ref={host} className="viewport-canvas">{unavailable && <p>WebGL 2 is unavailable. Mesh tools still work.</p>}</div>;
+  return <div ref={host} className="viewport-canvas">
+    {unavailable && <p>WebGL 2 is unavailable. Mesh tools still work.</p>}
+    {props.pickingFace && placementLabel && <span className="placement-label" data-testid="placement-preview">{placementLabel}</span>}
+  </div>;
 }
