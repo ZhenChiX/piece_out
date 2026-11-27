@@ -18,6 +18,7 @@ const MODEL_TYPE = 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml';
 const MODEL_PATH = '3D/3dmodel.model';
 const ROOT_RELS = '_rels/.rels';
 const TYPES_PATH = '[Content_Types].xml';
+const SLICER_NAMES_PATH = 'Metadata/model_settings.config';
 const MAX_EXPANDED_BYTES = 512 * 1024 ** 2;
 const MAX_XML_CHUNK = 64 * 1024;
 const MAX_PARTS = 512;
@@ -30,7 +31,7 @@ const UNIT_MM = new Map([
 type Reference = { path?: string; id: number; matrix: Mat4 };
 type Resource = { name: string; geometry?: { positions: Float64Array; triangles: Uint32Array }; components?: Reference[] };
 type PlacedMesh = { scale: number; name: string; geometry: NonNullable<Resource['geometry']>; matrix: Mat4 };
-export type NamedMesh = { name: string; mesh: IndexedMesh };
+export type NamedMesh = { name: string; mesh: IndexedMesh; assembly?: { id: string; name: string } };
 
 /** Resolve only internal package parts. Canonical paths forbid traversal and case aliases. */
 function packagePath(name: string): string {
@@ -341,12 +342,14 @@ export async function writeThreeMf(parts: Iterable<NamedMesh> | AsyncIterable<Na
   }
   header(TYPES_PATH, '<?xml version="1.0" encoding="UTF-8"?>' +
     '<Types xmlns="' + CONTENT_TYPES + '"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
-    '<Default Extension="model" ContentType="' + MODEL_TYPE + '"/></Types>');
+    '<Default Extension="model" ContentType="' + MODEL_TYPE + '"/><Default Extension="config" ContentType="application/xml"/></Types>');
   header(ROOT_RELS, '<?xml version="1.0" encoding="UTF-8"?>' +
     '<Relationships xmlns="' + RELS + '"><Relationship Target="/' + MODEL_PATH + '" Id="rel0" Type="' + MODEL_REL + '"/></Relationships>');
   const model = new ZipDeflate(MODEL_PATH, { level: 3 });
   zip.add(model);
   let batch = '', expanded = 0, triangleCount = 0, count = 0;
+  const assemblies = new Map<string, { name: string; components: { id: number; name: string }[] }>();
+  const build: (number | string)[] = [];
   function append(line: string, end = false): void {
     batch += line;
     if (batch.length < MAX_XML_CHUNK && !end) return;
@@ -357,9 +360,18 @@ export async function writeThreeMf(parts: Iterable<NamedMesh> | AsyncIterable<Na
     batch = '';
   }
   append('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xmlns="' + CORE + '"><resources>\n');
-  for await (const { name, mesh: { positions, indices } } of parts) {
+  for await (const { name, mesh: { positions, indices }, assembly } of parts) {
     triangleCount += indices.length / 3;
     if (++count > MAX_PARTS || triangleCount > MAX_OUTPUT_TRIANGLES) throw new Error('3MF export is too large. Export fewer parts.');
+    if (assembly) {
+      let group = assemblies.get(assembly.id);
+      if (!group) {
+        group = { name: assembly.name, components: [] };
+        assemblies.set(assembly.id, group);
+        build.push(assembly.id);
+      }
+      group.components.push({ id: count, name });
+    } else build.push(count);
     append('<object id="' + count + '" type="model" name="' + xmlName(name) + '"><mesh><vertices>\n');
     for (let i = 0; i < positions.length; i += 3) {
       append('<vertex x="' + positions[i] + '" y="' + positions[i + 1] + '" z="' + positions[i + 2] + '"/>\n');
@@ -371,9 +383,32 @@ export async function writeThreeMf(parts: Iterable<NamedMesh> | AsyncIterable<Na
     append('</triangles></mesh></object>\n');
   }
   if (!count) throw new Error('Select parts to export.');
+  // Members already share world mm coordinates. Identity components preserve
+  // their relative placement when the slicer moves an assembly as one object.
+  const assemblyIds = new Map<string, number>();
+  for (const [key, group] of assemblies) {
+    assemblyIds.set(key, ++count);
+    append('<object id="' + count + '" type="model" name="' + xmlName(group.name) + '"><components>\n');
+    for (const { id } of group.components) append('<component objectid="' + id + '"/>\n');
+    append('</components></object>\n');
+  }
   append('</resources><build>\n');
-  for (let i = 1; i <= count; i++) append('<item objectid="' + i + '"/>\n');
+  for (const item of build) append('<item objectid="' + (typeof item === 'number' ? item : assemblyIds.get(item)) + '"/>\n');
   append('</build></model>\n', true);
+  if (assemblies.size) {
+    // OrcaSlicer uses these optional labels for volumes in a component object.
+    // Keep both as printable model parts so each can take slicer-side settings.
+    const names = ['<?xml version="1.0" encoding="UTF-8"?><config>'];
+    for (const [key, group] of assemblies) {
+      names.push('<object id="' + assemblyIds.get(key) + '"><metadata key="name" value="' + xmlName(group.name) + '"/>');
+      for (const { id, name } of group.components) {
+        names.push('<part id="' + id + '" subtype="normal_part"><metadata key="name" value="' + xmlName(name) + '"/></part>');
+      }
+      names.push('</object>');
+    }
+    names.push('</config>');
+    header(SLICER_NAMES_PATH, names.join(''));
+  }
   zip.end();
   return new Blob(chunks, { type: MODEL_TYPE });
 }

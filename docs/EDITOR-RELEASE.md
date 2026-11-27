@@ -4,18 +4,18 @@ PieceOut keeps model files and geometry processing on your device. This release 
 
 ## Hybrid support prototype milestone
 
-This milestone brings detail-preserving repair, open-mesh cuts, guided Local cuts, and the hybrid support preview to `main`. The current support workflow prepares a single selected model, previews the plate pose and overhang contacts, and exports the model and generated support as separate meshes in scene coordinates. Support quality remains experimental.
+This milestone brings detail-preserving repair, open-mesh cuts, guided Local cuts, and the hybrid support preview to `main`. On the milestone build, the support workflow prepares a single selected model, previews the plate pose and overhang contacts, and exports the model and generated support as separate meshes in scene coordinates. Support quality remains experimental.
 
 The Rook trial verified a Global cut and a Local cut with closed caps, then tested support routing on three cut pieces at two nozzle-targeted settings. The tilted torso reached 61 of 110 sampled contacts with both settings. The tilted head and ear had substantially lower coverage. Each generated support STL was closed, and a combined 3MF preserved both posed meshes. Physical print strength and reference-printer toolpaths remain unverified. [Eight trial screenshots and settings](samples/MINIATURE-TRIAL.md)
 
-The next batch-support and slicer handoff changes are being developed on `stress_test_branch`.
+This branch builds on the milestone with a **Guide** next to **Local processing**, multi-model support previews, and paired model and support export. The guide opens from the header and closes with Escape.
 
 ## Import and export
 
 | Format | Open | Save |
 | --- | --- | --- |
 | STL | Binary or ASCII. Expand **Import settings** to set millimeters or inches before opening. | Binary STL in millimeters, one file per selected eligible part. |
-| 3MF | Uses declared units and supports Core and Production Extension references to models inside the same ZIP package. Each placed mesh becomes an editable part. | One 3MF with separate named mesh objects, explicit millimeter units, and committed world placement. |
+| 3MF | Uses declared units and supports Core and Production Extension references to models inside the same ZIP package. Each placed mesh becomes an editable part. | One 3MF in millimeters with committed world placement. Models with linked supports are exported as assemblies of separate named mesh parts. |
 
 Choose **Open model** or drop a file on the canvas. The inspector shows the source format, source size, and triangle count. To correct the units of an STL, choose the new units and click **Reopen current file with these units**. **Add sample** loads a separate sample whenever you need it.
 
@@ -44,11 +44,20 @@ The desktop canvas and main action fit one window height. Expand **Part inspecto
 
 ## Hybrid support preview
 
-Select one part in **Support**. **Auto prepare** ranks outside flat faces and envelope planes, favors plate contact and lower overhang demand, then previews a pose resting on the plate. Orange marks downward-facing surfaces that meet the overhang threshold. The panel reports their area in mm² and share of the full surface. Green shows routed supports. Review the pose and reachable contact count before applying. **Apply supports** commits the pose and support mesh together. When the preview has only a pose, use **Apply placement**.
+Open **Support** and select the models to prepare. Use Shift+click to add or remove a model. **Auto prepare** ranks outside flat faces and envelope planes for each model, favors plate contact and lower overhang demand, then previews its plate pose. Orange marks downward-facing surfaces that meet the overhang threshold. The panel reports their area in mm² and share of the full surface. Green shows routed supports. Review the pose and reachable contact count before applying. **Contacts by model** shows each result in a batch. **Apply supports** commits the poses and generated trees together in one undo step. When the preview has only poses, use **Apply placement**.
 
 In **Manual**, use **Place face**, **Drop to plate**, or **Transform** first. The support job keeps that pose. Set the overhang angle from the plate and expand **Contact layout**, **Tree branches**, or **Needle tips** to adjust the corresponding controls. **Reset support settings** restores the default values. All geometry settings use millimeters and the branch and needle angles are measured from vertical.
 
-Select the model to include its applied supports in export. A 3MF contains separate named meshes with their scene positions. Binary STL offers a separate support file. A change to the supported model's shape or pose removes its linked supports in the same edit. Undo restores the earlier model and tree.
+The worker checks each selected model against the other posed models and existing trees. It routes sequentially so earlier trees also become obstacles for later models. An overlap or a gap below the configured clearance stops the preview and names the conflicting parts. Move them apart and retry. Applying a new preview replaces the previous generated supports for its selected models. Editing a supported model's shape or pose removes its linked support. Undo restores the earlier model and tree.
+
+### Send model and supports to the slicer
+
+Select each model to include its linked support automatically. In **Export parts**, choose an output format.
+
+- **3MF** writes one package with one assembly per supported model. A model and its tree remain separately selectable printable parts in the assembly. Their shared scene coordinates are already baked in millimeters. OrcaSlicer 2.5.2 read and re-exported three test assemblies with named model and support parts. The package includes optional part labels for OrcaSlicer and carries the same names in the Core meshes. Other 3MF importers may expose components differently. [3MF Core components](https://3mf.io/spec/core-v1-3-0/#chapter-4-object-resources)
+- **Binary STL** provides one file per mesh, with both files using the same world origin and millimeter coordinates. Load the model and support files together as parts of one object if your slicer offers that option. Independent import, auto-centering, or separate plate placement can shift the parts. Use 3MF if the STL import cannot retain alignment.
+
+Choose the material and any supported per-part print settings in the slicer. Slicers apply their own layer schedule and differ in which speed, infill, wall, and material settings they expose per part. PieceOut exports the tree as printable geometry and leaves the slicer's native support and process settings for you to configure.
 
 The prototype uses plate-grounded stems that taper from a flared foot into the main limb. Limbs curve within their lean, length, and clearance constraints. Roots in tight space get a smaller flare. The short needles preserve the configured top Z gap. The preview reports unreachable contacts. In your slicer's layer preview, inspect unsupported islands, bridges, tip extrusion, and contact gaps before printing. The default profile is a starting point for physical testing. [Hybrid routing, slicer references, and calibration](NEXT-FEATURES.md#hybrid-supports)
 
@@ -84,7 +93,7 @@ The browser runner serves the production build at both the root and the reposito
 
 An OrcaSlicer 2.5.2 project with required Production references imported both of its package-local objects. The regression suite checks internal paths, mixed winding, seam collisions, local sealing, and open-mesh cuts. The Local regression detaches one prong from a model with a nonplanar four-edge opening across the other prong's seam. It checks that the damaged prong's faces remain as authored.
 
-The Cutter and Support prototype checks cover the closest closed section, rejection of a broken neighboring seam, small folded patches, Local and Global precision retries, and both cut outputs. The browser workflow verifies a drawn Local cut, undoable partial cleanup, overhang measurement before and after placement, and clearing the cut overlay outside Cutter. It also generates supports on the built-in sample, exercises both preparation modes and the compact dock, checks undo and invalidation, and inspects the support STL and named 3MF export. A separate browser check guided and exported a Local cut on the 1,997,568-triangle synthetic sphere.
+The Cutter and Support prototype checks cover the closest closed section, rejection of a broken neighboring seam, small folded patches, Local and Global precision retries, and both cut outputs. The browser workflow verifies a drawn Local cut, undoable partial cleanup, overhang measurement before and after placement, and clearing the cut overlay outside Cutter. It also generates supports on the built-in sample, exercises both preparation modes and the compact dock, checks undo and invalidation, and inspects the support STL and named 3MF export. A separate browser check guided and exported a Local cut on the 1,997,568-triangle synthetic sphere. The batch regression verifies overlap and clearance rejection, three models with three separate trees, batch Undo and Redo, and a 3MF with six meshes that match the posed STL exports.
 
 The original straight-branch prototype preserved the source and history after canceling an active support job on the 1,997,568-triangle synthetic sphere. With default settings and Fast viewport detail, two runs took 3.99–4.12 s from the Auto prepare click to preview and reached 24 of 96 sampled contacts. The separate support STL had 2,886 triangles and passed closed-edge and volume checks. The runs used Chromium 156.0.8078.79 at 1360 × 900 with SwiftShader on AMD EPYC 9V74, a four-core quota, and a 32 GiB container limit. On the built-in pawn, Auto prepare reached 12 of 12 sampled contacts. OrcaSlicer 2.5.2 reported both meshes in the pawn and support 3MF as manifold. Physical support strength, gaps in sliced layers, and removal remain to be validated.
 

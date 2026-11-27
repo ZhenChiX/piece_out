@@ -10,6 +10,7 @@ import { RegionFields, VectorFields } from './InspectorFields.tsx';
 import type { CutStroke, Pose, Tool } from './viewportTools.ts';
 import type { Axis, ExportFormat, FaceAnchor, Job, MeshAsset, OverhangStats, PartPose, Plane, RepairReport, ScenePart, SupportStats, Vec3 } from '../mesh/types.ts';
 import { Icon } from './Icon.tsx';
+import { WorkflowGuide } from './WorkflowGuide.tsx';
 import { Shortcuts } from './Shortcuts.tsx';
 import { SupportTools } from './SupportTools.tsx';
 import type { SupportProfile } from './SupportTools.tsx';
@@ -17,7 +18,7 @@ import { Viewport } from './Viewport.tsx';
 import type { Quality } from './Viewport.tsx';
 import { previewColors } from './surfaceOverlay.ts';
 import {
-  cleanNumber, commitScene, emptyScene, fitPlane, fitRegion, initialHistory, newPart,
+  cleanNumber, commitScene, emptyScene, exportableParts, fitPlane, fitRegion, initialHistory, newPart,
   restoreScene, sceneBounds, targetOf,
 } from './scene.ts';
 import type { Scene } from './scene.ts';
@@ -27,7 +28,18 @@ const axes: Axis[] = ['X', 'Y', 'Z'];
 const unitScales = { millimeters: 1, inches: 25.4 } as const;
 type Unit = keyof typeof unitScales;
 type RepairProposal = { id: string; asset: MeshAsset; report: RepairReport; seal: boolean };
-type SupportProposal = { pose: PartPose; part?: ScenePart; stats: SupportStats; autoPlaced: boolean };
+type PreparedSupport = { pose: PartPose; part?: ScenePart; stats: SupportStats; name: string };
+type SupportProposal = { results: PreparedSupport[]; stats: SupportStats; autoPlaced: boolean; hasTrees: boolean };
+
+/** Preview and commit the same whole batch, replacing old support links by model ID. */
+function withPreparedSupports(parts: ScenePart[], results: PreparedSupport[]): ScenePart[] {
+  const poses = new Map(results.map(({ pose }) => [pose.id, pose]));
+  return [
+    ...parts.filter(({ supportFor }) => !supportFor || !poses.has(supportFor))
+      .map((part) => poses.has(part.id) ? { ...part, ...poses.get(part.id) } : part),
+    ...results.flatMap(({ part }) => part ? [part] : []),
+  ];
+}
 type Mode = 'model' | 'cutter' | 'support';
 const toolControls = {
   move: { label: 'Move', key: 'G' }, rotate: { label: 'Rotate', key: 'R' },
@@ -121,19 +133,19 @@ export function App() {
   const model = active?.asset.inspection;
   const imported = active?.asset.source.imported;
   const solids = useMemo(() => solidParts(selected), [selected]);
-  const exportable = parts.filter(({ id, asset, supportFor }) => (selection.includes(id) ||
-    supportFor && selection.includes(supportFor)) && (asset.inspection.volume !== null || asset.source.openCut));
+  const exportable = useMemo(() => exportableParts(parts, selection), [parts, selection]);
   const openTarget = active && !solids.length ? active : null;
   const canLocal = solids.length === 1 || Boolean(openTarget);
   const invalidCount = selected.length - solids.length;
   const activeRepair = repair && repair.id === active?.id ? repair : null;
   const canApplyRepair = repairImproves(active, activeRepair);
   const support = mode === 'support';
-  const supportTarget = support && active && !active.supportFor ? active : null;
+  const supportTargets = support ? selected.filter((part) => !part.supportFor) : [];
+  const supportTarget = supportTargets.length === 1 ? supportTargets[0] : null;
   const supportSettings = supportProfile === 'automatic' ? DEFAULT_SUPPORT_SETTINGS : manualSupportSettings;
   const overhangAngle = supportSettings.overhangAngle;
-  const activeSupport = supportProposal && supportProposal.pose.id === supportTarget?.id ? supportProposal : null;
-  const supportReview = activeSupport && (activeSupport.part || activeSupport.autoPlaced) ? activeSupport : null;
+  const activeSupport = support && supportTargets.length ? supportProposal : null;
+  const supportReview = activeSupport && (activeSupport.hasTrees || activeSupport.autoPlaced) ? activeSupport : null;
   const supportSettingsProblem = useMemo(() => {
     try {
       validateSupportSettings(supportSettings);
@@ -461,41 +473,55 @@ export function App() {
     });
   }
 
-  /** The worker owns orientation and routing. Preview keeps the saved scene available for discard. */
+  /** Send all selected models as one job. Worker errors and cancellation preserve the scene. */
   function prepareSupports(): void {
-    if (!supportTarget || editingLocked || activeRepair || supportSettingsProblem) return;
+    if (!supportTargets.length || editingLocked || activeRepair || supportSettingsProblem) return;
     const autoPlace = supportProfile === 'automatic';
     setPickingFace(false);
     setOverhangStats(null);
     setSupportProposal(null);
     if (autoPlace) setShowOverhangs(true);
-    const obstacles = parts.filter((part) => part.id !== supportTarget.id && part.supportFor !== supportTarget.id);
-    jobs.start({ kind: 'support', target: targetOf(supportTarget), obstacles: obstacles.map(targetOf), settings: supportSettings, autoPlace }, (reply) => {
+    const ids = new Set(supportTargets.map(({ id }) => id));
+    const obstacles = parts.filter(({ id, supportFor }) => !ids.has(id) && !(supportFor && ids.has(supportFor)));
+    const input = (part: ScenePart) => ({ ...targetOf(part), closed: part.asset.inspection.volume !== null });
+    jobs.start({
+      kind: 'support', targets: supportTargets.map(input), obstacles: obstacles.map(input), settings: supportSettings, autoPlace,
+    }, (reply) => {
       if (reply.kind !== 'supported') return;
-      setOverhangStats(reply.overhang);
-      setSupportProposal({
-        stats: reply.stats,
-        pose: reply.pose,
-        autoPlaced: reply.autoPlaced,
-        part: reply.asset && { ...newPart(reply.asset), supportFor: reply.pose.id },
+      const overhang: OverhangStats = { faces: 0, area: 0, surfaceArea: 0 };
+      const stats: SupportStats = { candidates: 0, supported: 0, blocked: 0, roots: 0 };
+      const results = reply.results.map((result, i) => {
+        overhang.faces += result.overhang.faces;
+        overhang.area += result.overhang.area;
+        overhang.surfaceArea += result.overhang.surfaceArea;
+        stats.candidates += result.stats.candidates;
+        stats.supported += result.stats.supported;
+        stats.blocked += result.stats.blocked;
+        stats.roots += result.stats.roots;
+        return {
+          name: supportTargets[i].name,
+          stats: result.stats,
+          pose: result.pose,
+          part: result.asset && { ...newPart(result.asset), supportFor: result.pose.id },
+        };
       });
+      setOverhangStats(overhang);
+      setSupportProposal({ stats, results, autoPlaced: reply.autoPlaced, hasTrees: results.some(({ part }) => Boolean(part)) });
       if (reply.autoPlaced) setFrame((value) => value + 1);
     });
   }
 
-  /** Accept orientation and its generated part as one edit, replacing any previous tree. */
+  /** Accept the poses and separate trees as one undo entry. */
   function applySupports(proposal: SupportProposal): void {
     if (busy) return;
     const scene = historyRef.current.present;
-    const updated = scene.parts.filter((part) => part.supportFor !== proposal.pose.id)
-      .map((part) => part.id === proposal.pose.id ? { ...part, ...proposal.pose } : part);
-    if (proposal.part) updated.push(proposal.part);
-    if (!commit({ ...scene, parts: updated }, proposal.part ? 'apply hybrid supports' : 'apply automatic placement')) return;
+    const updated = withPreparedSupports(scene.parts, proposal.results);
+    if (!commit({ ...scene, parts: updated }, proposal.hasTrees ? 'apply hybrid supports' : 'apply automatic placement')) return;
     setOverhangStats(overhangStats);
     const { supported, blocked } = proposal.stats;
     jobs.setNotice({
       kind: 'info',
-      text: proposal.part ? quantity(supported, 'support contact') + ' applied.' +
+      text: proposal.hasTrees ? quantity(supported, 'support contact') + ' applied.' +
         (blocked ? ' Review ' + quantity(blocked, 'unreachable contact') + ' in your slicer.' : '') :
         'Automatic placement applied. ' + (blocked ? 'Review unreachable contacts in your slicer.' : 'No supports were generated.'),
     });
@@ -517,7 +543,7 @@ export function App() {
   /** Keep edit shortcuts out of text and numeric fields. */
   useEffect(() => {
     function onKey(event: KeyboardEvent): void {
-      if (event.repeat || event.target instanceof HTMLElement &&
+      if (document.querySelector('#workflow-guide:popover-open') || event.repeat || event.target instanceof HTMLElement &&
           (event.target.closest('input, select, textarea, [contenteditable]'))) return;
       const key = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y')) {
@@ -575,12 +601,7 @@ export function App() {
   const shownParts = useMemo(() => {
     let visible = solo && selection.length ? parts.filter(({ id, supportFor }) =>
       selection.includes(id) || Boolean(supportFor && selection.includes(supportFor))) : parts;
-    if (supportReview) {
-      const { pose, part } = supportReview;
-      visible = visible.filter((item) => item.supportFor !== pose.id)
-        .map((item) => item.id === pose.id ? { ...item, ...pose } : item);
-      if (part) visible.push(part);
-    }
+    if (supportReview) visible = withPreparedSupports(visible, supportReview.results);
     return activeRepair ? visible.map((part) => part.id === activeRepair.id ? { ...part, asset: activeRepair.asset } : part) : visible;
   }, [solo, selection, parts, activeRepair, supportReview]);
   const outputs = parts.filter((part) => cut?.outputs.includes(part.id));
@@ -622,6 +643,7 @@ export function App() {
           })}
         </div>
         <span className="privacy"><Icon name="lock" size={14} /> Local processing</span>
+        <WorkflowGuide />
       </header>
       <main className="workspace">
         <div className="workbench" style={{ '--dock-width': dockWidth && dockWidth + 'px' } as CSSProperties}>
@@ -687,7 +709,7 @@ export function App() {
             </div>}
             {(activeRepair || supportReview || jobs.progress || jobs.notice) && <div className="viewport-feedback">
               {activeRepair && <p className="viewport-notice">Repair preview</p>}
-              {supportReview && <p className="viewport-notice">{supportReview.part ? 'Support preview' : 'Placement preview'}</p>}
+              {supportReview && <p className="viewport-notice">{supportReview.hasTrees ? 'Support preview' : 'Placement preview'}</p>}
               {jobs.progress && <div className="job-progress"><p role="status">{jobs.progress}</p>
                 <button type="button" className="text-button" onClick={jobs.cancel}>Cancel job</button></div>}
               {jobs.notice && <p className={`notice ${jobs.notice.kind}`} role={jobs.notice.kind === 'error' ? 'alert' : 'status'}>{jobs.notice.text}</p>}
@@ -755,9 +777,9 @@ export function App() {
               </div>}
             </section>
             {support && <SupportTools profile={supportProfile} settings={supportSettings} disabled={editingLocked}
-              hasTarget={Boolean(supportTarget)} hasDefects={Boolean(supportTarget?.asset.inspection.problem)}
+              targetCount={supportTargets.length} hasDefects={supportTargets.some((part) => Boolean(part.asset.inspection.problem))}
               settingsProblem={supportSettingsProblem} showOverhangs={showOverhangs}
-              measurement={overhangStats} draft={activeSupport?.stats ?? null}
+              measurement={overhangStats} draft={activeSupport?.stats ?? null} results={activeSupport?.results ?? []}
               onProfile={(profile) => { setSupportProfile(profile); discardSupports(); }}
               onChange={(settings) => { setManualSupportSettings(settings); discardSupports(); }}
               onHighlight={setShowOverhangs} onMeasure={inspectOverhangs} />}
@@ -881,10 +903,12 @@ export function App() {
                   <option value="3mf">3MF · selected parts together</option>
                 </select>
               </div>
-              {exportFormat === 'stl' && exportable.map((part) => <button type="button" key={part.id} className="piece-button"
+              {exportFormat === 'stl' && exportable.map((part) => <button type="button" key={part.id} className={'piece-button' + (part.supportFor ? ' paired-support' : '')}
                 disabled={editingLocked} onClick={() => exportPart(part)} data-testid={part.supportFor ? 'download-support' : part.side ? `download-${part.side}` : 'download-source'}>
                 <span className={`swatch ${part.supportFor ? 'support-swatch' : part.side ?? ''}`} />
                 <span><strong>{part.name}</strong>
+                  {part.supportFor && <small>Support for {(exportable.find(({ id }) => id === part.supportFor) ??
+                    parts.find(({ id }) => id === part.supportFor))?.name}</small>}
                   <small>{countFormat.format(part.asset.inspection.triangles)} triangles · {part.asset.source.openCut
                     ? 'Mesh defects remain' : measureFormat.format(part.asset.inspection.volume!) + ' mm³'}</small></span>
                 <Icon name="download" size={17} />
@@ -896,9 +920,13 @@ export function App() {
               </p>}
               {!canExport && <p className="tool-note">Select closed parts to export their geometry in millimeters.</p>}
               {exportable.some(({ asset }) => asset.source.openCut) && <p className="geometry-warning">Check pieces with mesh defects in your slicer before printing.</p>}
-              {canExport && selected.some((part) => !exportable.includes(part)) && <p className="tool-note">Selected imports with mesh defects are skipped.</p>}
-              {exportable.some(({ supportFor }) => supportFor && selection.includes(supportFor)) &&
-                <p className="tool-note">Includes hybrid supports as separate geometry.</p>}
+              {canExport && selected.some(({ id }) => !exportable.some((part) => part.id === id)) &&
+                <p className="tool-note">Selected imports with mesh defects are skipped.</p>}
+              {exportable.some(({ supportFor }) => supportFor && selection.includes(supportFor)) && <p className="tool-note">
+                {exportFormat === '3mf'
+                  ? 'Each model and its supports stay together as independently selectable parts in one assembly.'
+                  : 'Download each STL, then load the matching model and supports together as parts. Keep their positions or use 3MF to preserve the assembly.'}
+              </p>}
             </details>
             </div>
             <div className="inspector-action">
@@ -909,9 +937,9 @@ export function App() {
               </div> : support ? supportReview ? <div className="repair-actions">
                 <button type="button" className="button secondary" onClick={discardSupports}>Discard preview</button>
                 <button type="button" className="button primary" onClick={() => applySupports(supportReview)}>
-                  {supportReview.part ? 'Apply supports' : 'Apply placement'}
+                  {supportReview.hasTrees ? 'Apply supports' : 'Apply placement'}
                 </button>
-              </div> : <button type="button" className="button primary" disabled={busy || !supportTarget || Boolean(supportSettingsProblem)}
+              </div> : <button type="button" className="button primary" disabled={busy || !supportTargets.length || Boolean(supportSettingsProblem)}
                 onClick={prepareSupports}><Icon name="support" />
                 {supportProfile === 'automatic' ? 'Auto prepare' : 'Preview supports'}<Icon name="arrow" size={16} />
               </button> : <>

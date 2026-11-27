@@ -17,7 +17,7 @@ import { platePose } from './placement.ts';
 import { validateSupportSettings } from './supportSettings.ts';
 import { planeFrame, projectedRange, transformCap } from './plane.ts';
 import { rotationMatrix } from './transform.ts';
-import type { CapPlane, ExportFormat, Inspection, Job, MeshAsset, Plane, Source, SplitResult, Target, WorkerReply } from './types.ts';
+import type { CapPlane, ExportFormat, Inspection, Job, MeshAsset, Plane, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
 
 const worker = self as DedicatedWorkerGlobalScope;
 
@@ -180,42 +180,79 @@ async function posedMesh(target: Target): Promise<ParsedStl> {
   return applyPose(await decode(target.source), target);
 }
 
-/** Generate a separate support asset and validate the exact bytes delivered to slicers. */
+/** Plan in world millimeters. Prepare all model poses first, then route each
+ * tree around those poses, existing neighbors and previously routed trees. */
 async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise<void> {
   validateSupportSettings(data.settings);
-  reply({ kind: 'progress', label: data.autoPlace ? 'Choosing an outside face for plate contact…' : 'Reading full-resolution geometry…' });
-  const mesh = await decode(data.target.source);
-  const pose = data.autoPlace ? (await import('./supportPlacement.ts')).chooseSupportPose(mesh, data.target, data.settings.overhangAngle) : {
-    id: data.target.id, rotation: data.target.rotation, translation: data.target.translation,
-  };
-  applyPose(mesh, { ...data.target, ...pose });
-  if (mesh.positions.some((value) => Math.abs(value) > MAX_COORDINATE_MM)) {
-    throw new Error('Move the model closer to the origin before preparing supports.');
-  }
-  reply({ kind: 'progress', label: 'Measuring overhangs and routing supports around the scene…' });
-  const overhang = measureOverhangs(mesh, data.settings.overhangAngle);
-  const obstacles = [];
-  for (const target of data.obstacles) obstacles.push(await posedMesh(target));
+  reply({ kind: 'progress', label: data.autoPlace ? 'Choosing outside faces for plate contact…' : 'Reading full-resolution geometry…' });
+  const { indexSupportSurface, surfacesTooClose, supportCollisionFromSurfaces } = await import('./supportCollision.ts');
   const { buildSupportSolid, planSupports } = await import('./supports.ts');
-  const { spans, stats } = planSupports(mesh, obstacles, data.settings);
-  let asset: MeshAsset | undefined;
-  if (spans.length) {
-    reply({ kind: 'progress', label: 'Joining branches and checking the support mesh…' });
-    const kernel = await loadKernel(wasmUrl);
-    const body = buildSupportSolid(kernel, spans);
-    try {
-      asset = await fromKernel(body, (modelStem(data.target.name) || 'Part') + '-supports.stl', []);
-      try {
-        createSolid(kernel, await decode(asset.source)).body.delete();
-      } catch (error) {
-        if (!(error instanceof MeshTopologyError)) throw error;
-        throw new Error('Some supports collapsed at STL precision. Try wider spacing or thicker branches.');
-      }
-    } finally {
-      body.delete();
+  const choosePose = data.autoPlace ? (await import('./supportPlacement.ts')).chooseSupportPose : undefined;
+  const targets = [];
+  const neighbors: { name: string; surface: ReturnType<typeof indexSupportSurface> }[] = [];
+  const results: SupportResult[] = [];
+  let kernel: ManifoldToplevel | undefined;
+  let bytes = 0;
+
+  for (const target of data.targets) {
+    const mesh = await decode(target.source);
+    const pose = choosePose?.(mesh, target, data.settings.overhangAngle) ??
+      { id: target.id, rotation: target.rotation, translation: target.translation };
+    applyPose(mesh, { ...target, ...pose });
+    const surface = indexSupportSurface(mesh, target.closed);
+    if ([...surface.bounds.min, ...surface.bounds.max].some((value) => Math.abs(value) > MAX_COORDINATE_MM)) {
+      throw new Error('Move the model closer to the origin before preparing supports.');
+    }
+    if (surface.bounds.min.z < -0.001) throw new Error('Drop "' + target.name + '" to the plate before generating supports.');
+    targets.push({ name: target.name, mesh, pose, surface });
+  }
+  for (const target of data.obstacles) {
+    neighbors.push({ name: target.name, surface: indexSupportSurface(await posedMesh(target), target.closed) });
+  }
+
+  function checkSpacing(a: (typeof neighbors)[number], b: (typeof neighbors)[number]): void {
+    if (surfacesTooClose(a.surface, b.surface, data.settings.clearance)) {
+      throw new Error('“' + a.name + '” and “' + b.name + '” overlap or are too close. Move the models apart and preview supports again.');
     }
   }
-  reply({ kind: 'supported', pose, stats, overhang, asset, autoPlaced: data.autoPlace }, asset ? [asset] : []);
+  reply({ kind: 'progress', label: 'Checking space between models and existing supports…' });
+  for (const [i, target] of targets.entries()) {
+    for (const other of [...targets.slice(i + 1), ...neighbors]) checkSpacing(target, other);
+  }
+
+  for (const [i, target] of targets.entries()) {
+    const { mesh, name, pose, surface } = target;
+    reply({ kind: 'progress', label: 'Routing supports for part ' + (i + 1) + ' of ' + targets.length + '…' });
+    const overhang = measureOverhangs(mesh, data.settings.overhangAngle);
+    const obstacles = [...targets.filter((other) => other !== target), ...neighbors];
+    const collision = supportCollisionFromSurfaces([surface, ...obstacles.map((other) => other.surface)]);
+    const { spans, stats } = planSupports(mesh, [], data.settings, collision);
+    let asset: MeshAsset | undefined;
+    if (spans.length) {
+      kernel ??= await loadKernel(wasmUrl);
+      const body = buildSupportSolid(kernel, spans);
+      try {
+        asset = await fromKernel(body, (modelStem(name) || 'Part') + '-supports.stl', []);
+        const exact = await decode(asset.source);
+        try {
+          createSolid(kernel, exact).body.delete();
+        } catch (error) {
+          if (!(error instanceof MeshTopologyError)) throw error;
+          throw new Error('Some supports collapsed at STL precision. Try wider spacing or thicker branches.');
+        }
+        const tree = { name: asset.inspection.name, surface: indexSupportSurface(exact, true) };
+        for (const other of obstacles) checkSpacing(tree, other);
+        if ((bytes += assetBytes(asset)) > SCENE_BYTES) {
+          throw new Error('The combined support preview exceeds the scene memory budget. Preview fewer models.');
+        }
+        neighbors.push(tree);
+      } finally {
+        body.delete();
+      }
+    }
+    results.push({ pose, stats, overhang, asset });
+  }
+  reply({ kind: 'supported', results, autoPlaced: data.autoPlace }, results.flatMap(({ asset }) => asset ? [asset] : []));
 }
 
 /** Original mm STL bytes are reusable. Scene packages stream posed parts through one writer. */
@@ -232,8 +269,17 @@ async function exportTargets(targets: Target[], format: ExportFormat): Promise<F
     }
     return files;
   }
+  const members = new Map(targets.map((part) => [part.id, part]));
+  const grouped = new Set(targets.flatMap(({ supportFor }) => supportFor && members.has(supportFor) ? [supportFor] : []));
   async function* namedParts() {
-    for (const target of targets) yield { name: modelStem(target.name) || 'Part', mesh: await posedMesh(target) };
+    for (const target of targets) {
+      const name = modelStem(target.name) || 'Part';
+      const owner = members.get(target.supportFor ?? target.id);
+      const assembly = owner && grouped.has(owner.id)
+        ? { id: owner.id, name: modelStem(owner.name) || 'Part' }
+        : undefined;
+      yield { name, mesh: await posedMesh(target), assembly };
+    }
   }
   const content = await writeThreeMf(namedParts());
   const stem = targets.length === 1 ? modelStem(targets[0].name) || 'part' : 'piece-out-parts';

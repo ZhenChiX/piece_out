@@ -18,7 +18,8 @@ const FOOT_HEIGHT = 0.8;
 
 /** Fit plate-grounded tapered branches and short needle contacts in world millimeters.
  * Reuse nearby roots first. Every new span must clear the source and neighboring parts. */
-export function planSupports(mesh: IndexedMesh, obstacles: IndexedMesh[], settings: SupportSettings) {
+export function planSupports(mesh: IndexedMesh, obstacles: IndexedMesh[], settings: SupportSettings,
+  preparedCollision?: ReturnType<typeof supportCollision>) {
   validateSupportSettings(settings);
   for (let i = 2; i < mesh.positions.length; i += 3) {
     if (mesh.positions[i] < -0.001) throw new Error('Drop the part to the plate before generating supports.');
@@ -31,7 +32,7 @@ export function planSupports(mesh: IndexedMesh, obstacles: IndexedMesh[], settin
   const spans: SupportShape[] = [];
   const stats: SupportStats = { candidates: contacts.length, supported: 0, blocked: contacts.length, roots: 0 };
   if (!contacts.length) return { spans, stats };
-  const collision = supportCollision([mesh, ...obstacles]);
+  const collision = preparedCollision ?? supportCollision([mesh, ...obstacles]);
   const roots: Root[] = [];
   const trunkRadius = trunkDiameter / 2, branchRadius = branchDiameter / 2, needleRadius = needleBase / 2;
   const branchLean = Math.tan(branchAngle * Math.PI / 180);

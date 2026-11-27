@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
 import { editorInteractions } from './editor-interactions.mjs';
+import { batchSupportWorkflow } from './batch-support-workflow.mjs';
 import { denseSupport, prototypeWorkflow } from './prototype-workflow.mjs';
 import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
@@ -438,6 +439,7 @@ try {
     await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', prototypeWorkflow);
+    await inWorkspace(browser, origin, '/piece_out/', batchSupportWorkflow);
     await inWorkspace(browser, origin, '/', async (page) => {
       await page.getByRole('button', { name: 'Load sample' }).click();
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();

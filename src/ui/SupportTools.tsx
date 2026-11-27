@@ -10,13 +10,14 @@ export type SupportProfile = 'automatic' | 'manual';
 type Props = {
   profile: SupportProfile;
   settings: SupportSettings;
-  hasTarget: boolean;
+  targetCount: number;
   hasDefects: boolean;
   disabled: boolean;
   settingsProblem: string | null;
   showOverhangs: boolean;
   measurement: OverhangStats | null;
   draft: SupportStats | null;
+  results: { name: string; stats: SupportStats }[];
   onProfile: (profile: SupportProfile) => void;
   onChange: (settings: SupportSettings) => void;
   onHighlight: (visible: boolean) => void;
@@ -34,7 +35,7 @@ const groups = [
 
 /** Until applied, the worker result belongs to a preview and leaves scene history untouched. */
 export function SupportTools({
-  profile, settings, disabled, hasTarget, hasDefects, settingsProblem, showOverhangs, measurement, draft,
+  profile, settings, disabled, targetCount, hasDefects, settingsProblem, showOverhangs, measurement, draft, results,
   onProfile, onChange, onHighlight, onMeasure,
 }: Props) {
   const automatic = profile === 'automatic';
@@ -45,15 +46,15 @@ export function SupportTools({
         <button type="button" disabled={disabled} aria-pressed={automatic} onClick={() => onProfile('automatic')}>Automatic</button>
         <button type="button" disabled={disabled} aria-pressed={!automatic} onClick={() => onProfile('manual')}>Manual</button>
       </div>
-      <p className="tool-note">{!hasTarget ? 'Select one model part to prepare supports.' : automatic
-        ? 'Finds a plate face and routes supports.'
+      <p className="tool-note">{!targetCount ? 'Select models to prepare supports. Shift+click to select several.' : automatic
+        ? 'Finds a plate face and routes supports for each selected model.'
         : 'Use the current pose. Place face (F) or Drop to plate (P) to adjust it.'}</p>
       {hasDefects && <p className="tool-note geometry-warning">Check mesh winding and openings before printing. They can affect contact detection.</p>}
       <div className="support-overhang" aria-label="Overhang inspection">
         <div className="support-row">
           <label className="plane-visibility"><input type="checkbox" checked={showOverhangs}
             onChange={(event) => onHighlight(event.target.checked)} /> Show overhangs</label>
-          <button type="button" className="text-button" title="Measure overhangs (A)" disabled={disabled || !hasTarget}
+          <button type="button" className="text-button" title="Measure overhangs (A)" disabled={disabled || targetCount !== 1}
             onClick={onMeasure}>Measure overhangs</button>
         </div>
         <label className="field support-angle">Overhang angle from plate <output>{settings.overhangAngle}°</output>
@@ -74,9 +75,15 @@ export function SupportTools({
         <strong>{draft.candidates ? draft.supported + ' / ' + draft.candidates + ' contacts reached' : 'No contacts at this angle and gap'}</strong>
         {draft.roots > 0 && <span>{draft.roots} plate {draft.roots === 1 ? 'root' : 'roots'}</span>}
         {draft.blocked > 0 && <p className="tool-note geometry-warning">
-          {draft.blocked} unreachable. Review orientation, clearances and lengths, or add supports in your slicer.
+          {draft.blocked} unreachable. Review orientation, clearances and lengths. Move nearby models apart or add supports in your slicer.
         </p>}
       </div>}
+      {results.length > 1 && <details className="support-breakdown">
+        <summary>Contacts by model</summary>
+        <ul>{results.map(({ name, stats }, i) => <li key={i}>
+          <span title={name}>{name}</span><strong>{stats.supported} / {stats.candidates}</strong>
+        </li>)}</ul>
+      </details>}
     </section>
     {!automatic && <>
       {groups.map(({ title, fields, note }) => <details key={title} name="support-settings" className="tool-panel collapsible-panel">

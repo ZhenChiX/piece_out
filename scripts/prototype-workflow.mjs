@@ -75,7 +75,8 @@ export async function prototypeWorkflow(page) {
   const model = new TextDecoder().decode(unzipSync(await readFile(await package3mf.path()))['3D/3dmodel.model']);
   assert.match(model, /name="sample-pawn"/);
   assert.match(model, /name="sample-pawn-supports"/);
-  assert.equal([...model.matchAll(/<item objectid=/g)].length, 2);
+  assert.equal([...model.matchAll(/<item objectid=/g)].length, 1);
+  assert.equal([...model.matchAll(/<component objectid=/g)].length, 2);
   await package3mf.delete();
   await page.getByLabel('Export format').selectOption('stl');
   await button('Reset scene').click();

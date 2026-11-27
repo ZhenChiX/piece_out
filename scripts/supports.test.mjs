@@ -4,7 +4,7 @@ import { loadKernel, createSolid } from '../src/mesh/kernel.ts';
 import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
 import { sampleStl } from '../src/mesh/sample.ts';
 import { DEFAULT_SUPPORT_SETTINGS } from '../src/mesh/supportSettings.ts';
-import { supportCollision } from '../src/mesh/supportCollision.ts';
+import { indexSupportSurface, supportCollision, surfacesTooClose } from '../src/mesh/supportCollision.ts';
 import { stemProfile } from '../src/mesh/supportGeometry.ts';
 import { chooseSupportPose } from '../src/mesh/supportPlacement.ts';
 import { planSupports, buildSupportSolid } from '../src/mesh/supports.ts';
@@ -95,6 +95,16 @@ test('clearance checks include the extra width of a flared foot', () => {
   const flared = stemProfile(0, 0, 8, 1.6, 1.18, 1);
   assert.equal(collision.hitsProfile(plateau, 0.1), false);
   assert.equal(collision.hitsProfile(flared, 0.1), true);
+});
+
+test('batch spacing uses real surfaces, including crossing and containment', () => {
+  const surface = (size, origin) => indexSupportSurface(box(size, origin), true);
+  const base = surface([10, 10, 10], [0, 0, 0]);
+  assert.equal(surfacesTooClose(base, surface([2, 2, 2], [2, 2, 2]), 0.35), true);
+  assert.equal(surfacesTooClose(base, surface([2, 2, 2], [9, 9, 9]), 0), true);
+  assert.equal(surfacesTooClose(base, surface([2, 2, 2], [10.2, 0, 0]), 0.35), true);
+  assert.equal(surfacesTooClose(base, surface([2, 2, 2], [10.4, 0, 0]), 0.35), false);
+  assert.equal(surfacesTooClose(base, surface([2, 2, 2], [10.3, 10.3, 0]), 0.35), false);
 });
 
 test('the round sample remains manifold at STL precision after merging curved limbs', async () => {
