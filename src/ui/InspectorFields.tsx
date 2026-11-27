@@ -6,12 +6,13 @@ import { cleanNumber } from './scene.ts';
 const axes: Axis[] = ['X', 'Y', 'Z'];
 
 /** Show live gizmo values but let the user finish typing a signed decimal before committing one edit. */
-function NumberField({ label, value, disabled, onChange }: {
+export function NumberField({ label, value, disabled, onChange, min, max, step = 'any' }: {
   label: string; value: number; disabled: boolean; onChange: (value: number) => void;
+  min?: number; max?: number; step?: number | 'any';
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   return <label className="field">{label}
-    <input type="number" step="any" disabled={disabled} value={draft ?? String(cleanNumber(value))}
+    <input type="number" step={step} min={min} max={max} disabled={disabled} value={draft ?? String(cleanNumber(value))}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={(event) => {
         const entered = event.currentTarget.valueAsNumber;

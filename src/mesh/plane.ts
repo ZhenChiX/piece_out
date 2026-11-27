@@ -1,9 +1,34 @@
 import type { Mat4 } from 'manifold-3d';
 import { centerOf, rotationMatrix } from './transform.ts';
 import { axisIndex, planeAxes } from './types.ts';
-import type { Bounds, CapPlane, Plane, Vec3 } from './types.ts';
+import type { Bounds, CapPlane, CutRegion, Plane, Vec3 } from './types.ts';
 
 const origin: Bounds = { min: [0, 0, 0], max: [0, 0, 0] };
+
+/** Bounds of a seam projected into the cutter's U/V axes, in mm. */
+export type CutFootprint = [minU: number, minV: number, maxU: number, maxV: number];
+
+export function validateCutRegion(region: CutRegion): void {
+  if (![region.u, region.v, region.width, region.height].every(Number.isFinite) || region.width <= 0 || region.height <= 0) {
+    throw new Error('Set a valid center and positive width and height for the local region.');
+  }
+}
+
+/** A footprint crossing the rectangle needs sidewall cuts and cannot be detached by this tool. */
+export function cutFootprintScope([left, bottom, right, top]: CutFootprint, region: CutRegion): 'inside' | 'outside' | 'partial' {
+  const minU = region.u - region.width / 2, maxU = region.u + region.width / 2;
+  const minV = region.v - region.height / 2, maxV = region.v + region.height / 2;
+  if (left > maxU || right < minU || bottom > maxV || top < minV) return 'outside';
+  return left < minU || right > maxU || bottom < minV || top > maxV ? 'partial' : 'inside';
+}
+
+export function containsCutSeam(footprint: CutFootprint, region: CutRegion): boolean {
+  const scope = cutFootprintScope(footprint, region);
+  if (scope === 'partial') {
+    throw new Error('The local region crosses part of a cut seam. Enlarge or move the rectangle to enclose a complete seam.');
+  }
+  return scope === 'inside';
+}
 
 /** Signed coordinate along a unit basis vector in millimeters. */
 export function dot(a: Vec3, b: Vec3): number {

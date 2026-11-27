@@ -2,13 +2,14 @@ import { unzipSync, Zip, ZipDeflate, ZipPassThrough } from 'fflate';
 import { SaxesParser } from 'saxes';
 import type { SaxesTagNS } from 'saxes';
 import type { Mat4 } from 'manifold-3d';
-import { MAX_MODEL_FILE_BYTES } from './budget.ts';
+import { MAX_MODEL_FILE_BYTES, MODEL_FILE_LIMIT } from './budget.ts';
 import { decimal } from './asciiStl.ts';
 import { indexMesh, MeshValues } from './meshData.ts';
-import { MAX_INPUT_TRIANGLES, MAX_OUTPUT_TRIANGLES, millimeterCoordinate } from './stl.ts';
+import { MAX_OUTPUT_TRIANGLES, millimeterCoordinate } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import type { IndexedMesh } from './types.ts';
 
+const PRODUCTION = 'http://schemas.microsoft.com/3dmanufacturing/production/2015/06';
 const CORE = 'http://schemas.microsoft.com/3dmanufacturing/core/2015/02';
 const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const MODEL_REL = 'http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel';
@@ -26,9 +27,9 @@ const UNIT_MM = new Map([
   ['micron', 0.001], ['millimeter', 1], ['centimeter', 10], ['inch', 25.4], ['foot', 304.8], ['meter', 1000],
 ]);
 
-type Reference = { id: number; matrix: Mat4 };
+type Reference = { path?: string; id: number; matrix: Mat4 };
 type Resource = { name: string; geometry?: { positions: Float64Array; triangles: Uint32Array }; components?: Reference[] };
-type PlacedMesh = { name: string; geometry: NonNullable<Resource['geometry']>; matrix: Mat4 };
+type PlacedMesh = { scale: number; name: string; geometry: NonNullable<Resource['geometry']>; matrix: Mat4 };
 export type NamedMesh = { name: string; mesh: IndexedMesh };
 
 /** Resolve only internal package parts. Canonical paths forbid traversal and case aliases. */
@@ -63,9 +64,9 @@ function readXml(bytes: Uint8Array, open: (tag: SaxesTagNS, path: string[]) => s
 
 const attribute = (tag: SaxesTagNS, name: string) => tag.attributes[name]?.value;
 
-/** Check declared sizes before extraction. Inflate only the root relationships and model part. */
-function packageModel(bytes: Uint8Array): { xml: Uint8Array; omitted: boolean } {
-  if (bytes.byteLength > MAX_MODEL_FILE_BYTES) throw new Error('3MF exceeds the 256 MB file limit.');
+/** Check declared sizes before extraction. Inflate headers first, then only model parts referenced by the build. */
+function packageModel(bytes: Uint8Array): { start: string; read: (path: string) => Uint8Array; omitted: boolean } {
+  if (bytes.byteLength > MAX_MODEL_FILE_BYTES) throw new Error(`3MF exceeds the ${MODEL_FILE_LIMIT} import limit.`);
   const entries = new Map<string, { name: string; size: number }>();
   let unpacked = 0, packed = 0;
   const headers = unzipSync(bytes, { filter: ({ name, size, originalSize }) => {
@@ -112,10 +113,14 @@ function packageModel(bytes: Uint8Array): { xml: Uint8Array; omitted: boolean } 
     return tag.local;
   });
   if (!modelType) throw new Error('3MF start model has no 3D model content type.');
-  const name = entries.get(modelPath)!.name;
-  const xml = readPart(modelPath, unzipSync(bytes, { filter: (file) => file.name === name }));
-  const plain = new Set([TYPES_PATH.toLowerCase(), ROOT_RELS, modelPath]);
-  return { xml, omitted: [...entries].some(([path, entry]) => !plain.has(path) && !entry.name.endsWith('/')) };
+  function read(path: string): Uint8Array {
+    if (!path.endsWith('.model')) throw new Error('A 3MF mesh reference must point to a package model part.');
+    const name = entries.get(path)?.name;
+    return readPart(path, unzipSync(bytes, { filter: (file) => file.name === name }));
+  }
+  const omitted = [...entries].some(([path, entry]) => !path.endsWith('.model') && path !== ROOT_RELS &&
+    path !== TYPES_PATH.toLowerCase() && !entry.name.endsWith('/'));
+  return { start: modelPath, read, omitted };
 }
 
 function natural(value: string | undefined, minimum: number): number {
@@ -127,18 +132,18 @@ function natural(value: string | undefined, minimum: number): number {
 /** 3MF stores twelve row-vector coefficients. Their order matches our column-major affine matrix
  * with the implicit last column added. The last three values are translation in file units. */
 function reference(tag: SaxesTagNS): Reference {
-  if (Object.values(tag.attributes).some((attr) => attr.local === 'path')) {
-    throw new Error('This 3MF references another model part. Export a 3MF Core geometry file with all meshes in the start model.');
-  }
+  const external = Object.values(tag.attributes).find((attr) => attr.uri === PRODUCTION && attr.local === 'path');
+  if (external && !external.value.startsWith('/')) throw new Error('Expected an absolute internal 3MF model path.');
+  const path = external ? packagePath(external.value) : undefined;
   const id = natural(attribute(tag, 'objectid'), 1);
   const value = attribute(tag, 'transform');
-  if (!value) return { id, matrix: IDENTITY };
+  if (!value) return { path, id, matrix: IDENTITY };
   const numbers = value.trim().split(/\s+/).map(decimal);
   if (numbers.length !== 12) throw new Error('A 3MF transform must contain twelve values.');
   const [a, b, c, d, e, f, g, h, i, x, y, z] = numbers;
   const matrix: Mat4 = [a, b, c, 0, d, e, f, 0, g, h, i, 0, x, y, z, 1];
   if (!determinant(matrix)) throw new Error('A 3MF transform must be nonsingular and finite.');
-  return { id, matrix };
+  return { path, id, matrix };
 }
 
 function determinant(m: Mat4): number {
@@ -161,27 +166,24 @@ function compose(parent: Mat4, child: Mat4): Mat4 {
   return result;
 }
 
-/** Read core resources once and expand placed instances under the same decoded triangle budget.
- * The iterator converts one leaf at a time to avoid holding a second copy of the entire build. */
-export function readThreeMf(bytes: Uint8Array): {
-  parts: Iterable<{ name: string; mesh: ParsedStl }>; omitted: boolean; scale: number;
-} {
-  const packageParts = packageModel(bytes);
+/** Parse one model part. IDs are local to this part, including in Production projects. */
+function readModel(xml: Uint8Array) {
   const resources = new Map<number, Resource>();
   const build: Reference[] = [];
-  let scale = 1, omitted = packageParts.omitted, references = 0, triangleCount = 0, vertexCount = 0;
+  let scale = 1, omitted = false, references = 0;
   let resource: Resource | undefined;
   let positions: MeshValues<Float64Array> | undefined;
   let triangles: MeshValues<Uint32Array> | undefined;
 
   /** Associate each recognized tag with its expected parent so optional extension trees stay opaque. */
-  readXml(packageParts.xml, (tag, path) => {
+  readXml(xml, (tag, path) => {
     const parent = path.at(-1);
     const local = tag.local;
     if (!parent) {
       if (tag.uri !== CORE || local !== 'model') throw new Error('Expected a 3MF Core model.');
       const required = attribute(tag, 'requiredextensions')?.trim();
-      if (required) throw new Error('Unsupported required 3MF extension (' + required.slice(0, 120) + '). Export as 3MF Core or STL.');
+      const unsupported = required?.split(/\s+/).find((prefix) => tag.ns[prefix] !== PRODUCTION);
+      if (unsupported) throw new Error('Unsupported required 3MF extension (' + unsupported.slice(0, 120) + '). Export geometry from the slicer as STL.');
       const unit = attribute(tag, 'unit') ?? 'millimeter';
       const factor = UNIT_MM.get(unit);
       if (factor === undefined) throw new Error('Unsupported 3MF model unit.');
@@ -190,8 +192,8 @@ export function readThreeMf(bytes: Uint8Array): {
     }
     if (parent === 'ignored' || tag.uri !== CORE) { omitted = true; return 'ignored'; }
     if (!omitted) for (const key in tag.attributes) {
-      const { prefix } = tag.attributes[key];
-      if (prefix && prefix !== 'xmlns' && prefix !== 'xml') { omitted = true; break; }
+      const { prefix, uri } = tag.attributes[key];
+      if (prefix && prefix !== 'xmlns' && prefix !== 'xml' && uri !== PRODUCTION) { omitted = true; break; }
     }
     if ((local === 'resources' || local === 'build') && parent === 'model') return local;
 
@@ -204,8 +206,8 @@ export function readThreeMf(bytes: Uint8Array): {
       return local;
     }
     if (local === 'mesh' && parent === 'object' && resource && !resource.geometry && !resource.components) {
-      positions = new MeshValues((n) => new Float64Array(n), MAX_INPUT_TRIANGLES * 9, '3MF vertices');
-      triangles = new MeshValues((n) => new Uint32Array(n), MAX_INPUT_TRIANGLES * 3, '3MF triangles');
+      positions = new MeshValues((n) => new Float64Array(n), Infinity, '3MF vertices');
+      triangles = new MeshValues((n) => new Uint32Array(n), Infinity, '3MF triangles');
       return local;
     }
     if (local === 'components' && parent === 'object' && resource && !resource.geometry && !resource.components) {
@@ -214,12 +216,10 @@ export function readThreeMf(bytes: Uint8Array): {
     }
     if ((local === 'vertices' || local === 'triangles') && parent === 'mesh') return local;
     if (local === 'vertex' && parent === 'vertices' && positions) {
-      if (++vertexCount > MAX_INPUT_TRIANGLES * 3) throw new Error('3MF has too many decoded vertices.');
       positions.push(decimal(attribute(tag, 'x')), decimal(attribute(tag, 'y')), decimal(attribute(tag, 'z')));
       return local;
     }
     if (local === 'triangle' && parent === 'triangles' && triangles) {
-      if (++triangleCount > MAX_INPUT_TRIANGLES) throw new Error('3MF resources exceed the 3,000,000-triangle limit.');
       triangles.push(natural(attribute(tag, 'v1'), 0), natural(attribute(tag, 'v2'), 0), natural(attribute(tag, 'v3'), 0));
       if (attribute(tag, 'pid') || attribute(tag, 'p1') || attribute(tag, 'p2') || attribute(tag, 'p3')) omitted = true;
       return local;
@@ -246,38 +246,58 @@ export function readThreeMf(bytes: Uint8Array): {
     }
   });
 
+  return { resources, build, omitted, scale };
+}
+
+/** Expand only the start build. Cache referenced model parts and compose placements in mm. */
+export function readThreeMf(bytes: Uint8Array) {
+  const archive = packageModel(bytes);
+  const models = new Map<string, ReturnType<typeof readModel>>();
+  let omitted = archive.omitted;
+  function modelAt(path: string) {
+    let model = models.get(path);
+    if (!model) {
+      model = readModel(archive.read(path));
+      models.set(path, model);
+      omitted ||= model.omitted;
+    }
+    return model;
+  }
+  const root = modelAt(archive.start);
   const leaves: PlacedMesh[] = [];
-  const ancestors = new Set<number>();
-  let placedTriangles = 0, visits = 0;
-  function place(item: Reference, parent: Mat4, fallback: string): void {
-    if (++visits > MAX_REFERENCES || ancestors.size >= 32 || ancestors.has(item.id)) {
+  const ancestors = new Set<string>();
+  let visits = 0;
+  function place(item: Reference, owner: string, parent: Mat4, fallback: string): void {
+    const path = item.path ?? owner;
+    const key = path + '#' + item.id;
+    if (++visits > MAX_REFERENCES || ancestors.size >= 32 || ancestors.has(key)) {
       throw new Error('3MF component tree is cyclic, too deep, or has too many instances.');
     }
-    const object = resources.get(item.id);
-    if (!object) throw new Error('3MF references a missing object.');
-    const matrix = compose(parent, item.matrix);
+    const model = modelAt(path);
+    const object = model.resources.get(item.id);
+    if (!object) throw new Error('3MF references a missing object in ' + path + '.');
+    const transform = [...item.matrix] as Mat4;
+    for (let i = 12; i < 15; i++) transform[i] *= modelAt(owner).scale;
+    const matrix = compose(parent, transform);
     if (!determinant(matrix)) throw new Error('Invalid combined 3MF transform.');
     const name = object.name || fallback || 'Object ' + item.id;
     const geometry = object.geometry;
     if (geometry) {
       if (!geometry.positions.length || !geometry.triangles.length) throw new Error('3MF contains an empty mesh.');
-      placedTriangles += geometry.triangles.length / 3;
-      if (leaves.length >= MAX_PARTS || placedTriangles > MAX_INPUT_TRIANGLES) {
-        throw new Error('Placed 3MF meshes exceed the 512-part or 3,000,000-triangle limit.');
-      }
-      leaves.push({ name, matrix, geometry });
+      if (leaves.length >= MAX_PARTS) throw new Error('Placed 3MF meshes exceed the 512-part scene limit.');
+      leaves.push({ name, matrix, geometry, scale: model.scale });
       return;
     }
     if (!object.components?.length) throw new Error('3MF object has no mesh or components.');
-    ancestors.add(item.id);
-    for (const child of object.components) place(child, matrix, name);
-    ancestors.delete(item.id);
+    ancestors.add(key);
+    for (const child of object.components) place(child, path, matrix, name);
+    ancestors.delete(key);
   }
-  for (const item of build) place(item, IDENTITY, '');
+  for (const item of root.build) place(item, archive.start, IDENTITY, '');
   if (!leaves.length) throw new Error('3MF build has no placed meshes.');
 
   function* meshes() {
-    for (const { name, matrix: m, geometry } of leaves) {
+    for (const { name, matrix: m, geometry, scale } of leaves) {
       const positions = new Float32Array(geometry.positions.length);
       const transformed = new Uint8Array(positions.length / 3);
       for (const vertex of geometry.triangles) {
@@ -287,13 +307,13 @@ export function readThreeMf(bytes: Uint8Array): {
         const i = vertex * 3;
         const x = geometry.positions[i], y = geometry.positions[i + 1], z = geometry.positions[i + 2];
         for (let axis = 0; axis < 3; axis++) {
-          positions[i + axis] = millimeterCoordinate((m[axis] * x + m[axis + 4] * y + m[axis + 8] * z + m[axis + 12]) * scale);
+          positions[i + axis] = millimeterCoordinate((m[axis] * x + m[axis + 4] * y + m[axis + 8] * z) * scale + m[axis + 12]);
         }
       }
       yield { name, mesh: indexMesh(positions, geometry.triangles, determinant(m) < 0) };
     }
   }
-  return { parts: meshes(), omitted, scale };
+  return { parts: meshes(), omitted, scale: root.scale };
 }
 
 /** Escape attribute values and strip characters XML 1.0 cannot encode. */
@@ -311,7 +331,7 @@ export async function writeThreeMf(parts: Iterable<NamedMesh> | AsyncIterable<Na
   const zip = new Zip((error, data) => {
     if (error) throw error;
     zipBytes += data.byteLength;
-    if (zipBytes > MAX_MODEL_FILE_BYTES) throw new Error('3MF download exceeds the 256 MB file limit. Export fewer parts.');
+    if (zipBytes > 256_000_000) throw new Error('3MF download exceeds the 256 MB file limit. Export fewer parts.');
     chunks.push(data);
   });
   function header(name: string, xml: string): void {

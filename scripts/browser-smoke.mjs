@@ -8,7 +8,8 @@ import { chromium } from 'playwright-core';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
 import { editorInteractions } from './editor-interactions.mjs';
-import { makeFixture } from './fixture.mjs';
+import { denseSupport, prototypeWorkflow } from './prototype-workflow.mjs';
+import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
 const dist = resolve('dist');
@@ -17,10 +18,12 @@ const mime = {
 };
 const sizes = {
   '2m': { file: 'fixtures/2m.stl', triangles: 1_997_568 },
-  '3m': { file: 'fixtures/3m.stl', triangles: 3_000_000 },
+  '3m': { file: 'fixtures/3m.stl', triangles: 2_988_012 },
 };
 const args = process.argv.slice(2);
 const dense = args.includes('--dense');
+const stress = args.includes('--300mb');
+const dev = args.includes('--dev');
 const repeatsArgument = args.find((arg) => arg.startsWith('--repeats='));
 const repeats = repeatsArgument ? Number(repeatsArgument.split('=')[1]) : 1;
 assert.ok(Number.isSafeInteger(repeats) && repeats > 0, 'Expected a positive repeat count');
@@ -67,6 +70,9 @@ async function inWorkspace(browser, origin, mount, run, display = {}) {
   const page = await context.newPage();
   page.setDefaultTimeout(180_000);
   page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error' && /THREE.*shader|VALIDATE_STATUS/i.test(message.text())) pageErrors.push(message.text());
+  });
   try {
     await page.goto(origin + mount);
     await page.getByRole('heading', { name: 'Print prep' }).waitFor();
@@ -128,15 +134,23 @@ async function resizeLocalPlane(page) {
 /** Walk the normal and invalid-input paths of the shipped user interface. */
 async function smoke(browser, origin) {
   await inWorkspace(browser, origin, '/', async (page) => {
+    assert.equal(await page.getByLabel('Viewport detail').inputValue(), 'Full');
+    const shortcuts = page.locator('.shortcut-menu');
+    await shortcuts.getByText('Toggle part selection').waitFor();
+    await shortcuts.locator('summary').click();
+    await shortcuts.getByText('Toggle part selection').waitFor({ state: 'hidden' });
+    await shortcuts.locator('summary').click();
     await page.getByRole('button', { name: 'Load sample' }).click();
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
     assert.equal(await page.getByTestId('source-triangles').textContent(), '2,432');
     await page.keyboard.press('r');
     assert.equal(await page.getByRole('button', { name: 'Rotate', exact: true }).getAttribute('aria-pressed'), 'true');
     await page.keyboard.press('g');
+    await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
     const rotateX = page.getByRole('spinbutton', { name: 'X (°)', exact: true });
     await rotateX.fill('90');
     await rotateX.press('Enter');
+    await page.getByRole('button', { name: 'Show export options' }).click();
     const pending = page.waitForEvent('download');
     await page.getByTestId('download-source').click();
     const exported = await pending;
@@ -153,6 +167,8 @@ async function smoke(browser, origin) {
     assert.equal(await page.getByRole('list', { name: 'Scene parts' }).getByRole('button').getAttribute('aria-pressed'), 'false');
     await canvas.click({ position: { x: canvasBounds.width / 2, y: canvasBounds.height / 2 } });
     await page.getByRole('button', { name: 'Cutter', exact: true }).click();
+    await shortcuts.getByText('Free rotate plane').waitFor();
+    assert.equal(await shortcuts.getByText('Toggle part selection').count(), 0);
     await page.getByRole('button', { name: 'Split model' }).click();
     await waitFor(page, page.getByTestId('download-positive'));
     const parts = page.getByRole('list', { name: 'Scene parts' });
@@ -178,6 +194,7 @@ async function smoke(browser, origin) {
     const cube = makeFixture({ units: 25.4 });
     await file.setInputFiles({ name: 'cube.stl', mimeType: 'model/stl', buffer: cube });
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
+    await page.locator('.import-options summary').click();
     await page.getByLabel('Import units').selectOption('inches');
     await page.getByRole('button', { name: 'Reopen current file with these units' }).click();
     await page.getByText('40 × 40 × 40 mm', { exact: true }).waitFor();
@@ -205,11 +222,11 @@ async function smoke(browser, origin) {
     // The full-cap acceptance is covered by the dense fixture. One extra byte must fail at the picker.
     await file.evaluate((input) => {
       const transfer = new DataTransfer();
-      transfer.items.add(new File([new ArrayBuffer(150_000_085)], 'oversized.stl'));
+      transfer.items.add(new File([new ArrayBuffer(300_000_001)], 'oversized.stl'));
       input.files = transfer.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await page.getByRole('alert').getByText(/150 MB import limit/).waitFor();
+    await page.getByRole('alert').getByText(/300 MB import limit/).waitFor();
     assert.ok(await page.getByTestId('download-positive').isVisible());
     const parts = page.getByRole('list', { name: 'Scene parts' });
     assert.equal(await parts.getByRole('listitem').count(), 2);
@@ -235,8 +252,8 @@ async function smoke(browser, origin) {
     await file.setInputFiles({ name: 'open.stl', mimeType: 'model/stl', buffer: makeFixture({ omitLast: true }) });
     await page.getByText(/mesh must be closed/i).waitFor();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
-    assert.ok(await page.getByRole('button', { name: 'Split model' }).isDisabled());
-    await page.getByText(/Repair a selected mesh in Model/).waitFor();
+    assert.ok(await page.getByRole('button', { name: 'Local', exact: true }).isEnabled());
+    assert.ok(await page.getByRole('button', { name: 'Cut open mesh' }).isEnabled());
     assert.equal(await page.getByTestId('download-positive').count(), 0);
     await page.getByRole('button', { name: 'Model', exact: true }).click();
 
@@ -260,8 +277,9 @@ async function smoke(browser, origin) {
 }
 
 /** Exercise a dense file through the same inputs and downloads. */
-async function benchmark(browser, origin, name, run) {
-  const { file, triangles } = sizes[name];
+async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
+  const { file, triangles, preset = 'Z', position = 1.25, verifyHistory = false } = fixture;
+  const axis = { X: 0, Y: 1, Z: 2 }[preset];
   await inWorkspace(browser, origin, '/piece_out/', async (page) => {
     const expected = triangles.toLocaleString('en-US');
     console.log(`Running ${name} fixture, repetition ${run}…`);
@@ -281,16 +299,17 @@ async function benchmark(browser, origin, name, run) {
     }
     const importTiming = await page.getByTestId('import-timing').textContent();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    await page.getByRole('button', { name: preset, exact: true }).click();
 
     const offset = page.getByRole('spinbutton', { name: 'Position (mm)' });
     const split = page.getByRole('button', { name: 'Split model' });
-    await offset.fill('1.25');
+    await offset.fill(String(position));
     await split.click();
     await waitFor(page, page.getByTestId('download-positive'));
 
-    const [positive, negative] = await downloadPieces(page, name, { axis: 2, offset: 1.25, topology: false });
+    const [positive, negative] = await downloadPieces(page, name, { axis, offset: position, topology: false });
     const source = inspectStl(await readFile(file), { topology: false });
-    assert.ok(Math.abs(positive.min[2] - 1.25) < 1e-5 && Math.abs(negative.max[2] - 1.25) < 1e-5);
+    assert.ok(Math.abs(positive.min[axis] - position) < 1e-5 && Math.abs(negative.max[axis] - position) < 1e-5);
     // Even on a sphere, the extrema on other axes may all belong to one half.
     assert.deepEqual(positive.max.map((value, i) => Math.max(value, negative.max[i])), source.max);
     assert.deepEqual(negative.min.map((value, i) => Math.min(value, positive.min[i])), source.min);
@@ -299,7 +318,25 @@ async function benchmark(browser, origin, name, run) {
     assert.ok(positive.volume > 0 && negative.volume > 0);
     const drift = Math.abs(positive.volume + negative.volume - source.volume);
     assert.ok(drift <= source.volume * 1e-4);
-    console.log(`PASS ${name} run ${run} (${expected} triangles) · ${importTiming} · ${await page.getByTestId('cut-timing').textContent()} · ${positive.triangles} + ${negative.triangles} output triangles · ${drift.toExponential(2)} mm³ drift`);
+    const cutTiming = await page.getByTestId('cut-timing').textContent();
+    if (verifyHistory) {
+      const parts = page.getByRole('list', { name: 'Scene parts' });
+      await page.getByRole('button', { name: 'Undo', exact: true }).click();
+      assert.equal(await parts.getByRole('listitem').count(), 1);
+      assert.equal(Number(await offset.inputValue()), position);
+      await page.getByRole('button', { name: 'Redo', exact: true }).click();
+      assert.equal(await parts.getByRole('listitem').count(), 2);
+      assert.ok(await page.getByTestId('download-positive').isVisible());
+    }
+    if (name === '300-sphere') {
+      await page.getByLabel('Export format', { exact: true }).selectOption('3mf');
+      await page.getByText(/A 3MF export is limited to 5,000,000 triangles/).waitFor();
+      const exportButton = page.getByRole('button', { name: 'Download 3MF' });
+      assert.ok(await exportButton.isDisabled());
+      await page.getByRole('list', { name: 'Scene parts' }).getByRole('button', { name: /^300-sphere-positive\.stl/ }).click();
+      assert.ok(await exportButton.isEnabled());
+    }
+    console.log(`PASS ${name} run ${run} (${expected} triangles) · ${importTiming} · ${cutTiming} · ${positive.triangles} + ${negative.triangles} output triangles · ${drift.toExponential(2)} mm³ drift${verifyHistory ? ' · undo and redo verified' : ''}`);
 
     if (name === '2m' && run === 1) {
       await page.getByRole('list', { name: 'Scene parts' }).getByRole('button', { name: /^2m-positive\.stl/ }).click();
@@ -318,11 +355,72 @@ async function benchmark(browser, origin, name, run) {
   });
 }
 
-await stat(resolve(dist, 'index.html'));
-const server = createServer((request, response) => void serve(request, response));
-server.listen(0, '127.0.0.1');
-await once(server, 'listening');
-const origin = `http://127.0.0.1:${server.address().port}`;
+/** Count every near-limit import, Full draw, cut, two geometry downloads, undo and redo in isolation. */
+async function stressUploadLimit(browser, origin) {
+  const failures = [];
+  const planes = [['Z', 1.25], ['X', -2.125], ['Y', 2.125], ['X', 1.125], ['Z', 2.25]];
+  const cases = Object.entries(largeCases);
+  for (const [index, [name, sources]] of cases.entries()) {
+    const file = `fixtures/${name}.stl`;
+    const triangles = sources.reduce((sum, { divisions }) => sum + 12 * divisions ** 2, 0);
+    const [preset, position] = planes[index];
+    try {
+      const { size } = await stat(file);
+      assert.equal(size, 84 + 50 * triangles);
+      assert.ok(size >= 298_000_000 && size <= 300_000_000);
+      await benchmark(browser, origin, name, 1, { file, triangles, preset, position, verifyHistory: true });
+    } catch (error) {
+      failures.push(name);
+      console.error(`FAIL ${name}: ${error.message}`);
+    }
+  }
+  console.log(`Near-300-MB gate: ${cases.length - failures.length}/${cases.length} passed`);
+  assert.deepEqual(failures, []);
+}
+
+/** Exercise imports against a cold Vite server, including the first worker startup. */
+async function devImports(browser, origin) {
+  await inWorkspace(browser, origin, '/', async (page) => {
+    let navigations = 0;
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame()) navigations++;
+    });
+    await page.getByRole('button', { name: 'Load sample' }).click();
+    await waitFor(page, page.getByText('Closed mesh · ready to cut', { exact: true }));
+    assert.equal(await page.getByTestId('source-triangles').textContent(), '2,432');
+    await page.getByRole('button', { name: 'Reset scene', exact: true }).click();
+    // This flow opens binary and ASCII STL, reimports Core and Production 3MF, and checks model readiness.
+    await milestoneWorkflow(page, downloadPieces);
+    assert.equal(navigations, 0, 'imports must not reload the dev page');
+  });
+  console.log('PASS cold Vite server imports sample, binary and ASCII STL, and 3MF without reloading');
+}
+
+/** Start one loopback server for the requested browser checks. */
+async function startServer() {
+  if (dev) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      optimizeDeps: { force: true },
+      server: { host: '127.0.0.1', port: 0, watch: null },
+    });
+    try {
+      await vite.listen();
+      return { origin: new URL(vite.resolvedUrls.local[0]).origin, close: () => vite.close() };
+    } catch (error) {
+      await vite.close();
+      throw error;
+    }
+  }
+
+  await stat(resolve(dist, 'index.html'));
+  const server = createServer((request, response) => void serve(request, response));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { origin: 'http://127.0.0.1:' + server.address().port, close: () => server.close() };
+}
+
+const { origin, close } = await startServer();
 let browser;
 try {
   browser = await chromium.launch({
@@ -330,25 +428,34 @@ try {
     args: ['--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
   });
   console.log(`Chromium ${browser.version()}`);
-  await smoke(browser, origin);
-  await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
-  await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
-  await inWorkspace(browser, origin, '/', async (page) => {
-    await page.getByRole('button', { name: 'Load sample' }).click();
-    await page.getByRole('button', { name: 'Edit cutting plane' }).click();
-    await page.getByRole('button', { name: 'Local', exact: true }).click();
-    assert.ok(await page.evaluate(() => devicePixelRatio === 1.5 && document.documentElement.scrollHeight <= innerHeight &&
-      document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight));
-  }, { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
+  if (dev) {
+    await devImports(browser, origin);
+    await inWorkspace(browser, origin, '/', prototypeWorkflow);
+  } else if (stress) {
+    await stressUploadLimit(browser, origin);
+  } else {
+    await smoke(browser, origin);
+    await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
+    await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
+    await inWorkspace(browser, origin, '/piece_out/', prototypeWorkflow);
+    await inWorkspace(browser, origin, '/', async (page) => {
+      await page.getByRole('button', { name: 'Load sample' }).click();
+      await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+      await page.getByRole('button', { name: 'Local', exact: true }).click();
+      assert.ok(await page.evaluate(() => devicePixelRatio === 1.5 && document.documentElement.scrollHeight <= innerHeight &&
+        document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight));
+    }, { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
 
-  if (dense) {
-    await inWorkspace(browser, origin, '/piece_out/', denseRepair);
-    await inWorkspace(browser, origin, '/piece_out/', denseThreeMf);
-    for (const name of Object.keys(sizes)) {
-      for (let run = 1; run <= repeats; run++) await benchmark(browser, origin, name, run);
+    if (dense) {
+      await inWorkspace(browser, origin, '/piece_out/', denseSupport);
+      await inWorkspace(browser, origin, '/piece_out/', denseRepair);
+      await inWorkspace(browser, origin, '/piece_out/', denseThreeMf);
+      for (const name of Object.keys(sizes)) {
+        for (let run = 1; run <= repeats; run++) await benchmark(browser, origin, name, run);
+      }
     }
   }
 } finally {
   await browser?.close();
-  server.close();
+  await close();
 }

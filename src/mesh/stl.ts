@@ -2,7 +2,6 @@ import type { Bounds, IndexedMesh, Vec3 } from './types.ts';
 
 const HEADER_BYTES = 84;
 const FACET_BYTES = 50;
-export const MAX_INPUT_TRIANGLES = 3_000_000;
 export const MAX_OUTPUT_TRIANGLES = 5_000_000;
 export const LARGE_STL_BYTES = 100_000_000;
 
@@ -11,7 +10,6 @@ export function stlBytes(triangles: number): number {
   return HEADER_BYTES + triangles * FACET_BYTES;
 }
 
-export const MAX_STL_BYTES = stlBytes(MAX_INPUT_TRIANGLES);
 export const MAX_COORDINATE_MM = 1_000_000;
 
 /**
@@ -88,7 +86,7 @@ export type ParsedStl = IndexedMesh & { bounds: Bounds; degenerate: boolean; zer
  * Decode fixed-width binary STL records, discard advisory facet normals and attributes,
  * and keep the original winding. Bounds and degeneracy are measured after conversion.
  */
-export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number, triangleLimit = MAX_INPUT_TRIANGLES): ParsedStl {
+export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number): ParsedStl {
   checkScale(millimetersPerUnit);
   if (bytes.byteLength < HEADER_BYTES) throw new Error('The file is too short for a binary STL header.');
   const view = new DataView(bytes);
@@ -96,10 +94,6 @@ export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number, tr
   if (!triangles || stlBytes(triangles) !== bytes.byteLength) {
     throw new Error('Expected a nonempty binary STL with a complete triangle table.');
   }
-  if (triangles > triangleLimit) {
-    throw new Error(`This prototype accepts up to ${triangleLimit.toLocaleString()} triangles.`);
-  }
-
   const indices = new Uint32Array(triangles * 3);
   const vertices = new VertexIndex();
   const min: Vec3 = [Infinity, Infinity, Infinity];
@@ -154,8 +148,8 @@ export function facetNormal(positions: Float32Array, a: number, b: number, c: nu
 /** Serialize an indexed solid to binary STL. Offsets permit interleaved kernel properties. */
 export function writeBinaryStl(mesh: IndexedMesh, stride = 3): ArrayBuffer {
   const triangles = mesh.indices.length / 3;
-  if (!triangles || triangles > MAX_OUTPUT_TRIANGLES) {
-    throw new Error('The piece is empty or exceeds the STL output limit.');
+  if (!triangles || triangles > 0xffffffff) {
+    throw new Error('The piece is empty or exceeds the binary STL format limit.');
   }
   const bytes = new ArrayBuffer(stlBytes(triangles));
   const view = new DataView(bytes);

@@ -1,3 +1,5 @@
+import type { SupportSettings } from './supportSettings.ts';
+
 /** Mesh geometry and cuts use millimeters. Scene rotations use degrees. */
 export type Vec3 = [number, number, number];
 export type Axis = 'X' | 'Y' | 'Z';
@@ -17,8 +19,8 @@ export const axisIndex = { X: 0, Y: 1, Z: 2 } as const;
 /** The in-plane axes are also used by the renderer, in this order. */
 export const planeAxes = { X: [1, 2], Y: [0, 2], Z: [0, 1] } as const;
 
-export type ImportFormat = 'Binary STL' | 'ASCII STL' | '3MF Core' | 'OBJ';
-export type ExportFormat = 'stl' | '3mf' | 'obj';
+export type ImportFormat = 'Binary STL' | 'ASCII STL' | '3MF';
+export type ExportFormat = 'stl' | '3mf';
 
 /** Keep the original format, filename, and unit assumption next to each canonical part. */
 export type ImportedModel = {
@@ -33,19 +35,22 @@ export type Source = {
   /** Authoritative binary STL. Native STL can keep its original units and bytes. */
   file: File;
   millimetersPerUnit: number;
-  /** Kernel-generated geometry has a separate, bounded output limit. */
-  generated?: boolean;
   imported?: ImportedModel;
   /** Only planes with surviving cap facets are carried through subsequent edits. */
   caps?: CapPlane[];
+  /** An explicit surface cut with validated caps and pre-existing topology defects. */
+  openCut?: boolean;
 };
 
 export type MeshHealth = { zeroArea: number; boundary: number; nonManifold: number };
+export type OverhangStats = { faces: number; area: number; surfaceArea: number };
+export type SupportStats = { candidates: number; supported: number; blocked: number; roots: number };
 export type RepairReport = {
   removedZeroArea: number;
   removedDuplicates: number;
   filledHoles: number;
   stitchedSeams: number;
+  flippedFaces: number;
 };
 
 export type Inspection = {
@@ -64,10 +69,11 @@ export type Inspection = {
 
 export type MeshAsset = { source: Source; inspection: Inspection };
 /** Rotation is XYZ degrees about the source bounds center. Translation is a world-space mm offset. */
-export type ScenePart = { id: string; asset: MeshAsset; rotation: Vec3; translation: Vec3; name: string; originalName: string; side?: 'positive' | 'negative' };
+export type ScenePart = { id: string; asset: MeshAsset; rotation: Vec3; translation: Vec3; name: string; originalName: string;
+  side?: 'positive' | 'negative'; supportFor?: string };
 export type Target = { id: string; source: Source; rotation: Vec3; translation: Vec3; name: string };
 export type PartPose = Pick<Target, 'id' | 'rotation' | 'translation'>;
-/** Full-resolution pick from the source mesh before its scene transform. */
+/** An outward placement normal and a full-resolution contact point in unposed source mm. */
 export type FaceAnchor = { id: string; point: Vec3; normal: Vec3 };
 
 export type SplitResult = {
@@ -78,8 +84,11 @@ export type SplitResult = {
 export type Job =
   | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
   | { kind: 'sample' }
-  | { kind: 'cut'; plane: Plane; targets: Target[] }
-  | { kind: 'repair'; target: Target }
+  | { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen?: boolean }
+  | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[] }
+  | { kind: 'overhang'; target: Target; angle: number }
+  | { kind: 'support'; target: Target; obstacles: Target[]; settings: SupportSettings; autoPlace: boolean }
+  | { kind: 'repair'; target: Target; seal?: boolean }
   | { kind: 'place'; targets: Target[]; face?: FaceAnchor }
   | { kind: 'export'; targets: Target[]; format?: ExportFormat };
 
@@ -87,7 +96,10 @@ export type WorkerReply =
   | { kind: 'progress'; label: string }
   | { kind: 'opened'; assets: MeshAsset[]; replaceId?: string; notice?: string }
   | { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number }
-  | { kind: 'repaired'; id: string; asset: MeshAsset; report: RepairReport }
+  | { kind: 'guided'; plane: Plane }
+  | { kind: 'overhang'; stats: OverhangStats }
+  | { kind: 'supported'; pose: PartPose; stats: SupportStats; overhang: OverhangStats; asset?: MeshAsset; autoPlaced: boolean }
+  | { kind: 'repaired'; id: string; asset: MeshAsset; report: RepairReport; seal: boolean }
   | { kind: 'placed'; poses: PartPose[] }
   | { kind: 'exported'; files: File[] }
   | { kind: 'error'; message: string };

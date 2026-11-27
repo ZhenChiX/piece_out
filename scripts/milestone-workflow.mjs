@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { productionFixture } from './production-fixture.mjs';
 import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
-import { makeFixture, makeStitchFixture } from './fixture.mjs';
+import { makeFixture, makeOpenProngsFixture, makeStitchFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
 /** Open a downloaded file for byte-level assertions or to reimport its exact contents. */
@@ -63,8 +64,12 @@ export async function milestoneWorkflow(page, downloadPieces) {
   camera.lookAt(0, 0, 0);
   camera.updateMatrixWorld();
   const front = new Vector3(0, -20, 8).project(camera);
-  await page.locator('canvas').click({ position: { x: (front.x + 1) * canvas.width / 2, y: (1 - front.y) * canvas.height / 2 } });
+  const frontPosition = { x: (front.x + 1) * canvas.width / 2, y: (1 - front.y) * canvas.height / 2 };
+  await page.locator('canvas').hover({ position: frontPosition });
+  await page.getByTestId('placement-preview').filter({ hasText: 'Flat face' }).waitFor();
+  await page.locator('canvas').click({ position: frontPosition });
   await page.waitForFunction(() => document.querySelector('[aria-label="Undo"]').title === 'Undo place face on plate');
+  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
   const angle = page.getByRole('group', { name: 'Rotation', exact: true }).getByLabel('X (°)', { exact: true });
   assert.ok(Math.abs(Number(await angle.inputValue()) - 90) < 1e-6);
   const placed = await save(page, page.getByTestId('download-source'));
@@ -85,6 +90,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
 
   // Move just one named piece and keep both pieces selected for a single placed export.
   await row(/^seam-positive\.stl/).click();
+  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
   const x = page.getByRole('group', { name: 'Position offset', exact: true }).getByLabel('X (mm)', { exact: true });
   await x.fill('50');
   await x.press('Enter');
@@ -102,15 +108,8 @@ export async function milestoneWorkflow(page, downloadPieces) {
   assert.match(xml, /<vertex x="30"/);
   await zip.delete();
 
-  await picker.selectOption('obj');
-  const obj = await save(page, button('Download OBJ'));
-  assert.equal(obj.suggestedFilename(), 'piece-out-parts.obj');
-  const objBytes = await readFile(await obj.path());
-  assert.match(objBytes.toString(), /^o seam-positive$/m);
-  assert.match(objBytes.toString(), /^o seam-negative$/m);
-  await obj.delete();
-
   await button('Reset scene').click();
+  await page.locator('.import-options summary').click();
   await page.getByLabel('Import units').selectOption('inches');
   await open(page, 'reopened.3mf', packed);
   await row(/^seam-negative\.stl/).waitFor();
@@ -124,7 +123,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await row(/^seam-positive\.stl/).waitFor();
   await button('Reset scene').click();
   await page.getByLabel('Import units').selectOption('millimeters');
-  await open(page, 'reopened.obj', objBytes);
+  await open(page, 'slicer-project.3mf', Buffer.from(productionFixture(packed)));
   await row(/^seam-negative\.stl/).waitFor();
   assert.equal(await list.getByRole('listitem').count(), 2);
   await row(/^seam-positive\.stl/).click();
@@ -148,7 +147,98 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await page.getByLabel('Import units').selectOption('inches');
   await button('Reopen current file with these units').click();
   await page.getByText('50.8 × 50.8 × 50.8 mm', { exact: true }).waitFor();
-  console.log('PASS mixed-mesh cutting, seam repair, face placement, and STL/3MF/OBJ editor round trips');
+  await button('Reset scene').click();
+  await page.getByLabel('Import units').selectOption('millimeters');
+  await picker.selectOption('stl');
+  await open(page, 'curved.stl', makeFixture({ divisions: 24, curved: true }));
+  await page.getByText('Closed mesh · ready to cut').waitFor();
+  await button('Place face').click();
+  const center = await page.locator('canvas').boundingBox();
+  const centerPosition = { x: center.width / 2, y: center.height / 2 };
+  await page.locator('canvas').hover({ position: centerPosition });
+  await page.getByTestId('placement-preview').filter({ hasText: 'Envelope plane' }).waitFor();
+  await page.locator('canvas').click({ position: centerPosition });
+  await page.waitForFunction(() => document.querySelector('[aria-label="Undo"]').title === 'Undo place face on plate');
+  const dropped = await save(page, page.getByTestId('download-source'));
+  const measured = inspectStl(await readFile(await dropped.path()));
+  assert.ok(Math.abs(measured.min[2]) < 1e-5);
+  assert.equal(measured.triangles, 12 * 24 ** 2);
+  await dropped.delete();
+  await button('Reset scene').click();
+
+  await open(page, 'open-cube.stl', makeFixture({ omitLast: true }));
+  await page.getByText(/3 open edges/).waitFor();
+  await button('Cutter').click();
+  await button('X').click();
+  await button('Cut open mesh').click();
+  await page.getByRole('alert').getByText(/cut seam is open/).waitFor();
+  assert.equal(await row(/^open-cube\.stl/).count(), 1);
+  await button('Z').click();
+  await page.getByRole('spinbutton', { name: 'Position (mm)' }).fill('1.25');
+  await button('Cut open mesh').click();
+  const positive = await save(page, page.getByTestId('download-positive'));
+  const negative = await save(page, page.getByTestId('download-negative'));
+  const cutPlane = { axis: 2, offset: 1.25 };
+  const pos = inspectStl(await readFile(await positive.path()), { ...cutPlane, topology: false });
+  const neg = inspectStl(await readFile(await negative.path()), cutPlane);
+  assert.ok(pos.capFacets > 0 && pos.capFacets === neg.capFacets);
+  assert.equal(pos.min[2], 1.25);
+  await positive.delete();
+  await negative.delete();
+  await page.getByText('Mesh defects remain', { exact: false }).waitFor();
+  await picker.selectOption('3mf');
+  const openBuild = await save(page, button('Download 3MF'));
+  const build = new TextDecoder().decode(unzipSync(await readFile(await openBuild.path()))['3D/3dmodel.model']);
+  assert.match(build, /name="open-cube-positive"/);
+  assert.match(build, /name="open-cube-negative"/);
+  await openBuild.delete();
+  await picker.selectOption('stl');
+  await button('Undo').click();
+  await button('Model').click();
+
+  await button('Seal openings').click();
+  const sealed = page.getByLabel('Repair preview');
+  await sealed.getByText(/filled 1 opening/).waitFor();
+  await sealed.getByText('Closed mesh · ready to cut').waitFor();
+  await button('Apply repair').click();
+  await button('Edit cutting plane').click();
+  await button('Z').click();
+  await button('Split model').click();
+  await page.getByTestId('download-positive').waitFor();
+  const sealedPieces = await downloadPieces(page, 'open-cube', { axis: 2, offset: 0 });
+  assert.ok(sealedPieces.every((piece) => piece.capFacets > 0 && piece.degenerateFacets === 0));
+  assert.ok(Math.abs(sealedPieces.reduce((sum, piece) => sum + piece.volume, 0) - 64_000) < 1e-5);
+
+  await button('Reset scene').click();
+  await open(page, 'open-prongs.stl', makeOpenProngsFixture());
+  await page.getByText('0 zero-area faces · 4 open edges · 0 non-manifold or misoriented edges').waitFor();
+  await button('Seal openings').click();
+  await page.getByRole('alert').getByText(/No sealable openings/).waitFor();
+  await button('Cutter').click();
+  await button('Z').click();
+  await page.getByRole('spinbutton', { name: 'Position (mm)' }).fill('6');
+  await button('Cut open mesh').click();
+  await page.getByRole('alert').getByText(/cut seam is open/).waitFor();
+  await page.keyboard.press('s');
+  assert.equal(await button('Local').getAttribute('aria-pressed'), 'true');
+  for (const [label, value] of [['Center X', '4'], ['Center Y', '4'], ['Width X', '6'], ['Height Y', '8']]) {
+    const input = page.getByRole('spinbutton', { name: label + ' (mm)', exact: true });
+    await input.fill(value);
+    await input.press('Enter');
+  }
+  await button('Cut open mesh').click();
+  const detached = await save(page, page.getByTestId('download-positive'));
+  const geometry = inspectStl(await readFile(await detached.path()), { axis: 2, offset: 6 });
+  assert.ok(Math.abs(geometry.volume - 192) < 1e-8);
+  assert.ok(geometry.capFacets > 0);
+  await detached.delete();
+  await row(/^open-prongs-negative\.stl/).click();
+  await page.getByText('0 zero-area faces · 4 open edges · 0 non-manifold or misoriented edges').waitFor();
+  await button('Undo').click();
+  assert.equal(await list.getByRole('listitem').count(), 1);
+  assert.equal(await button('Local').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getByRole('spinbutton', { name: 'Center X (mm)', exact: true }).inputValue(), '4');
+  console.log('PASS seam repair, Global and Local open-mesh cuts, flat and curved placement, and STL and 3MF imports');
 }
 
 /** Verify the reported defect signature near the user's triangle count. */
@@ -179,11 +269,12 @@ export async function denseRepair(page) {
   }
 }
 
-/** Round trip the import ceiling through the actual browser and named 3MF package. */
+/** Round trip a near-limit STL through the actual browser and named 3MF package. */
 export async function denseThreeMf(page) {
   const picker = page.getByLabel('Model file', { exact: true });
   await picker.setInputFiles('fixtures/3m.stl');
   await page.getByText('Closed mesh · ready to cut').waitFor();
+  await page.getByRole('button', { name: 'Show export options' }).click();
   await page.getByLabel('Export format', { exact: true }).selectOption('3mf');
   const start = performance.now();
   const file = await save(page, page.getByRole('button', { name: 'Download 3MF' }));
@@ -196,14 +287,14 @@ export async function denseThreeMf(page) {
     const { size } = await stat(path);
     await page.getByRole('button', { name: 'Reset scene', exact: true }).click();
     const started = performance.now();
-    // Reset the draw tally. The reimport must render all 9 million indices independently.
+    // Reset the draw tally. The reimport must render all source indices independently.
     await page.evaluate(() => { window.maxDrawnIndices = 0; });
     await picker.setInputFiles(path);
-    await page.getByText('3MF Core', { exact: true }).waitFor();
+    await page.getByText('3MF', { exact: true }).waitFor();
     await page.getByText('Closed mesh · ready to cut').waitFor();
-    assert.equal(await page.getByTestId('source-triangles').textContent(), '3,000,000');
-    await page.waitForFunction(() => window.maxDrawnIndices === 9_000_000);
-    console.log('PASS 3,000,000-triangle 3MF round trip · ' + (size / 1e6).toFixed(2) +
+    assert.equal(await page.getByTestId('source-triangles').textContent(), '2,988,012');
+    await page.waitForFunction(() => window.maxDrawnIndices === 8_964_036);
+    console.log('PASS near-150-MB STL through 3MF round trip · ' + (size / 1e6).toFixed(2) +
       ' MB · export ' + writeSeconds.toFixed(2) + ' s · reimport ' + ((performance.now() - started) / 1000).toFixed(2) + ' s');
   } finally {
     await file.delete();

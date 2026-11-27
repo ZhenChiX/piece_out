@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
 import { createDetail, createPreview } from '../src/mesh/preview.ts';
-import { LARGE_STL_BYTES, MAX_INPUT_TRIANGLES, MAX_STL_BYTES, readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
-import { makeFixture, makeStitchFixture } from './fixture.mjs';
+import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
+import { makeFixture, makeOpenProngsFixture, makeStitchFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
 import { planeFrame, planeCenter, placePlane, projectedRange, transformCap } from '../src/mesh/plane.ts';
+import { splitOpenSurface, splitOpenWithPrecisionRetry } from '../src/mesh/openCut.ts';
+import { suggestCutRegion } from '../src/mesh/cutGuide.ts';
+import { measureOverhangs } from '../src/mesh/overhang.ts';
 import { platePose } from '../src/mesh/placement.ts';
+import { placementPlanes, supportPoint } from '../src/mesh/placementPlanes.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
 import { meshHealth, repairMesh } from '../src/mesh/repair.ts';
 import { rotationMatrix, transformPoint } from '../src/mesh/transform.ts';
@@ -106,15 +110,6 @@ test('dense preview is bounded and leaves the full mesh intact', async () => {
   assert.notEqual(preview.indices.buffer, mesh.indices.buffer);
 });
 
-test('binary STL hard limits allow 3M triangles and reject larger tables before decoding', () => {
-  assert.equal(MAX_INPUT_TRIANGLES, 3_000_000);
-  assert.equal(MAX_STL_BYTES, 150_000_084);
-  assert.equal(LARGE_STL_BYTES, 100_000_000);
-  const oversized = new ArrayBuffer(MAX_STL_BYTES + 50);
-  new DataView(oversized).setUint32(80, MAX_INPUT_TRIANGLES + 1, true);
-  assert.throws(() => readBinaryStl(oversized, 1), /3,000,000 triangles/);
-});
-
 test('detail retains full indices and the displayed world rotation matches the kernel export', () => {
   const mesh = parse(makeFixture({ divisions: 4, curved: true }));
   const detail = createDetail(mesh);
@@ -172,7 +167,7 @@ test('repair removes collapsed and duplicate faces, caps small holes, and flags 
   indices.set([a, a, c, b, c, a], mesh.indices.length);
   const damaged = { ...mesh, indices, degenerate: true, zeroArea: 1 };
   const { mesh: repaired, report } = repairMesh(kernel, damaged);
-  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 1, filledHoles: 1, stitchedSeams: 0 });
+  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 1, filledHoles: 1, stitchedSeams: 0, flippedFaces: 0 });
   assert.deepEqual(meshHealth(repaired).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });
   const body = createSolid(kernel, repaired);
   assert.equal(body.volume, 1);
@@ -221,12 +216,17 @@ test('scene and history byte budgets count each shared geometry asset once', () 
   }
   const first = part('a', 400);
   const second = part('b', 400);
+  const third = part('c', 400);
   let history = commitScene(initialHistory, { parts: [first], selection: ['a'] });
   history = commitScene(history, { parts: [{ ...first, rotation: [0, 0, 90] }], selection: ['a'] });
   assert.equal(history.past.length, 2);
   assert.throws(() => commitScene(history, { parts: [first, second], selection: [] }), /memory budget/);
   history = commitScene(history, { parts: [second], selection: ['b'] });
-  assert.equal(history.past.length, 0);
+  assert.equal(history.past.length, 3);
+  assert.equal(restoreScene(history, 'undo').present.parts[0].asset, first.asset);
+  history = commitScene(history, { parts: [third], selection: ['c'] });
+  assert.equal(history.past.length, 1);
+  assert.equal(restoreScene(history, 'undo').present.parts[0].asset, second.asset);
   assert.equal(history.evicted, true);
 });
 
@@ -352,7 +352,7 @@ test('repair stitches a collinear three-edge seam and produces two closed cuts',
   const source = parse(makeStitchFixture());
   assert.deepEqual(meshHealth(source).health, { zeroArea: 1, boundary: 3, nonManifold: 0 });
   const { mesh, report } = repairMesh(kernel, source);
-  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 0, filledHoles: 0, stitchedSeams: 1 });
+  assert.deepEqual(report, { removedZeroArea: 1, removedDuplicates: 0, filledHoles: 0, stitchedSeams: 1, flippedFaces: 0 });
   assert.deepEqual(mesh.positions, source.positions);
   const repaired = Buffer.from(writeBinaryStl(mesh));
   const measured = inspectStl(repaired, { topology: true });
@@ -380,4 +380,251 @@ test('face placement keeps exact contact near a 90-degree pitch and rejects a re
     assert.ok(Math.abs(transformPoint(matrix, point)[2]) < 1e-8);
   }
   assert.throws(() => platePose(mesh, pose, { ...anchor, point: [19, 4, 3] }), /below the plate/);
+});
+
+test('placement groups a flat side and uses envelope planes for a faceted curved surface', () => {
+  const cube = parse(makeFixture({ divisions: 20 }));
+  const planes = placementPlanes(cube, cube.bounds);
+  assert.equal(planes.length, 6);
+  const side = planes.find(({ normal }) => normal[1] < -0.99);
+  assert.ok(side.flat);
+  assert.equal(side.vertices.length, 4);
+  assert.ok(side.vertices.every((point) => Math.abs(point[1] + 20) < 1e-7));
+  assert.ok(Math.min(...side.vertices.map((point) => point[0])) < -20);
+
+  const sculpt = parse(makeFixture({ divisions: 50, curved: true, size: 44 }));
+  const snapshot = sculpt.positions.slice();
+  const envelope = placementPlanes(sculpt, sculpt.bounds);
+  const plane = envelope.find(({ flat, normal }) => !flat && normal[0] > 0.25 && normal[2] > 0.25);
+  assert.ok(plane);
+  const pose = { id: 'sculpt', rotation: [31, -18, 10], translation: [20, 30, 5] };
+  const contact = supportPoint(sculpt.positions, plane.normal);
+  const placed = platePose(sculpt, pose, { id: pose.id, normal: plane.normal, point: contact });
+  const matrix = rotationMatrix(sculpt.bounds, placed.pose.rotation, [20, 30, 5 - placed.minZ]);
+  assert.ok(Math.abs(transformPoint(matrix, contact)[2]) < 1e-8);
+  assert.deepEqual(sculpt.positions, snapshot);
+});
+
+test('local repair corrects inconsistent winding on a closed shell', () => {
+  const mesh = parse(makeFixture());
+  [mesh.indices[0], mesh.indices[1]] = [mesh.indices[1], mesh.indices[0]];
+  assert.equal(meshHealth(mesh).health.nonManifold, 3);
+  const result = repairMesh(kernel, mesh);
+  assert.equal(result.report.flippedFaces, 1);
+  assert.equal(meshHealth(result.mesh).health.nonManifold, 0);
+  createSolid(kernel, result.mesh).body.delete();
+});
+
+test('sealing a larger opening restores the missing surface without replacing the surrounding facets', () => {
+  const open = parse(makeFixture({ omitLast: true }));
+  assert.equal(repairMesh(kernel, open).report.filledHoles, 0);
+  const { mesh, report } = repairMesh(kernel, open, true);
+  assert.equal(report.filledHoles, 1);
+  assert.deepEqual(mesh.positions, open.positions);
+  const originalFaces = new Set();
+  for (let i = 0; i < open.indices.length; i += 3) {
+    const triangle = [...open.indices.subarray(i, i + 3)];
+    const first = triangle.indexOf(Math.min(...triangle));
+    originalFaces.add([triangle[first], triangle[(first + 1) % 3], triangle[(first + 2) % 3]].join(','));
+  }
+  for (let i = 0; i < open.indices.length; i += 3) {
+    assert.ok(originalFaces.delete([...mesh.indices.subarray(i, i + 3)].join(',')));
+  }
+  assert.equal(originalFaces.size, 0);
+  const solid = createSolid(kernel, parse(Buffer.from(writeBinaryStl(mesh))));
+  assert.equal(solid.volume, 64_000);
+  const halves = splitSolid(solid, { axis: 'Z', offset: 0 });
+  try {
+    halves.forEach((half) => verifyHalf(half, { axis: 2, offset: 0 }));
+  } finally {
+    halves.forEach((half) => half.delete());
+    solid.body.delete();
+  }
+});
+
+test('global surface cut caps a complete seam while retaining an opening away from the plane', () => {
+  const open = parse(makeFixture({ omitLast: true }));
+  const halves = splitOpenSurface(kernel, open, { axis: 'Z', offset: 1.25 });
+  const [positive, negative] = halves.map((mesh) => Buffer.from(writeBinaryStl(mesh)));
+  const plane = { axis: 2, offset: 1.25 };
+  const pos = inspectStl(positive, { ...plane, topology: false });
+  const neg = inspectStl(negative, plane);
+  assert.ok(pos.capFacets > 0 && neg.capFacets === pos.capFacets);
+  assert.equal(pos.degenerateFacets + neg.degenerateFacets, 0);
+  assert.equal(pos.minDistance, 0);
+  assert.equal(neg.maxDistance, 0);
+  assert.equal(meshHealth(parse(positive)).health.boundary, 3);
+  assert.equal(meshHealth(parse(positive)).health.nonManifold, 0);
+  assert.throws(() => splitOpenSurface(kernel, open, { axis: 'X', offset: 2 }), /seam/);
+  assert.throws(() => splitOpenSurface(kernel, open, { axis: 'Z', offset: 20 }), /face.*plane|plane.*face/);
+});
+
+test('local surface cut detaches an intact prong and preserves four open edges across the excluded seam', () => {
+  const source = parse(makeOpenProngsFixture());
+  assert.deepEqual(meshHealth(source).health, { zeroArea: 0, boundary: 4, nonManifold: 0 });
+  assert.equal(repairMesh(kernel, source, true).report.filledHoles, 0);
+  const plane = { axis: 'Z', offset: 6, region: { u: 4, v: 4, width: 6, height: 8, side: 'positive' } };
+  assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: undefined }), /seam is open/);
+  const [detached, retained] = splitOpenSurface(kernel, source, plane);
+  const detachedBytes = Buffer.from(writeBinaryStl(detached));
+  const included = inspectStl(detachedBytes, { axis: 2, offset: 6 });
+  assert.deepEqual(included.min, [2, 1, 6]);
+  assert.deepEqual(included.max, [6, 7, 14]);
+  assert.equal(included.volume, 192);
+  const rest = parse(Buffer.from(writeBinaryStl(retained)));
+  assert.deepEqual(meshHealth(rest).health, { zeroArea: 0, boundary: 4, nonManifold: 0 });
+  function neighboringFacets(mesh) {
+    const faces = [];
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const vertices = Array.from(mesh.indices.subarray(i, i + 3), (id) => mesh.positions.subarray(id * 3, id * 3 + 3));
+      if (vertices.every(([x, , z]) => x >= 14 && z >= 4)) faces.push(vertices.flatMap((p) => [...p]).join(','));
+    }
+    return faces.sort();
+  }
+  assert.deepEqual(neighboringFacets(rest), neighboringFacets(source));
+  assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, width: 2 } }), /part of a cut seam/);
+  assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, u: 16 } }), /seam is open/);
+  assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, side: 'negative' } }), /part of a cut seam/);
+});
+
+test('seal patches a small folded four-edge opening without moving the original vertices', () => {
+  const open = parse(makeOpenProngsFixture(), 0.16);
+  assert.equal(meshHealth(open).health.boundary, 4);
+  const { mesh, report } = repairMesh(kernel, open, true);
+  assert.equal(report.filledHoles, 1);
+  assert.deepEqual(mesh.positions, open.positions);
+  assert.deepEqual(meshHealth(mesh).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });
+  createSolid(kernel, mesh).body.delete();
+  const tiny = repairMesh(kernel, parse(makeOpenProngsFixture(), 0.1));
+  assert.equal(tiny.report.filledHoles, 1);
+  createSolid(kernel, tiny.mesh).body.delete();
+});
+
+test('repair stitches an in-order four-edge T-junction without filling a collapsed polygon', () => {
+  const cube = parse(makeFixture());
+  const [a, b, c] = cube.indices;
+  const positions = [...cube.positions];
+  const midpoint = positions.length / 3;
+  for (const fraction of [1 / 3, 2 / 3]) {
+    for (let axis = 0; axis < 3; axis++) {
+      const from = positions[a * 3 + axis], to = positions[b * 3 + axis];
+      positions.push(from + fraction * (to - from));
+    }
+  }
+  const open = { ...cube, positions: new Float32Array(positions),
+    indices: new Uint32Array([...cube.indices.subarray(3), a, midpoint, c, midpoint, midpoint + 1, c, midpoint + 1, b, c]) };
+  assert.equal(meshHealth(open).health.boundary, 4);
+  const { mesh, report } = repairMesh(kernel, open);
+  assert.equal(report.stitchedSeams, 1);
+  assert.equal(meshHealth(mesh).health.boundary, 0);
+  createSolid(kernel, mesh).body.delete();
+});
+
+test('surface cut can retry an STL-precision collision and reports the tiny actual offset', () => {
+  const source = parse(makeFixture({ omitLast: true }));
+  const plane = { axis: 'Z', offset: -20 + 2e-7 };
+  const local = { ...plane, region: { u: 0, v: 0, width: 41, height: 41, side: 'negative' } };
+  for (const draft of [plane, local]) {
+    assert.throws(() => splitOpenSurface(kernel, source, draft), /precision/);
+    const { plane: actual, positive, negative } = splitOpenWithPrecisionRetry(kernel, source, draft);
+    assert.ok(actual.offset > draft.offset && actual.offset - draft.offset <= 0.005);
+    assert.deepEqual(actual.region, draft.region);
+    assert.equal(meshHealth(parse(Buffer.from(writeBinaryStl(negative)))).health.boundary, 0);
+    assert.equal(meshHealth(parse(Buffer.from(writeBinaryStl(positive)))).health.boundary, 3);
+  }
+  assert.throws(() => splitOpenWithPrecisionRetry(kernel, source, { axis: 'X', offset: 2 }), /seam is open/);
+});
+
+test('drawn cut guide fits the closest intact contour and declines a nearer broken one', () => {
+  const mesh = parse(makeOpenProngsFixture());
+  const plane = { axis: 'Z', offset: 6 };
+  const region = suggestCutRegion(mesh, plane, [[3, 1, 6], [5, 1, 6]]);
+  assert.equal(region.u, 4);
+  assert.equal(region.v, 4);
+  assert.ok(region.width > 4 && region.width < 5 && region.height > 6 && region.height < 7);
+  assert.throws(() => suggestCutRegion(mesh, plane, [[14, 3, 6], [14, 5, 6]]), /open seam/);
+  assert.throws(() => suggestCutRegion(mesh, plane, [[40, 40, 6], [42, 40, 6]]), /near the stroke/);
+});
+
+test('overhang measurement excludes the plate and uses inclination from horizontal', () => {
+  const cube = parse(makeFixture({ center: [0, 0, 20] }));
+  assert.deepEqual(measureOverhangs(cube, 45), { faces: 0, area: 0, surfaceArea: 9600 });
+  const floating = parse(makeFixture({ center: [0, 0, 21] }));
+  assert.deepEqual(measureOverhangs(floating, 45), { faces: 2, area: 1600, surfaceArea: 9600 });
+  const sloped = { positions: new Float32Array([0, 0, 4, 0, 1, 4, 1, 0, 5]), indices: new Uint32Array([0, 1, 2]) };
+  assert.equal(measureOverhangs(sloped, 44).faces, 0);
+  assert.equal(measureOverhangs(sloped, 46).faces, 1);
+  for (let i = 2; i < sloped.positions.length; i += 3) sloped.positions[i] -= 4.5;
+  const partial = measureOverhangs(sloped, 46);
+  assert.ok(Math.abs(partial.area / partial.surfaceArea - 0.499 ** 2) < 1e-10);
+});
+
+test('local surface cut preserves detach side after a world pose and rejects enclosed shell ambiguity', () => {
+  const source = parse(makeOpenProngsFixture());
+  const matrix = rotationMatrix(source.bounds, [180, 0, 0], [11, 16, 7]);
+  for (let i = 0; i < source.positions.length; i += 3) {
+    source.positions.set(transformPoint(matrix, [...source.positions.subarray(i, i + 3)]), i);
+  }
+  const plane = { axis: 'Z', offset: 15, region: { u: 15, v: 20, width: 6, height: 8, side: 'negative' } };
+  const [remaining, detached] = splitOpenSurface(kernel, source, plane);
+  assert.equal(meshHealth(parse(Buffer.from(writeBinaryStl(remaining)))).health.boundary, 4);
+  const piece = inspectStl(Buffer.from(writeBinaryStl(detached)), { axis: 2, offset: 15 });
+  assert.deepEqual(piece.min, [13, 17, 7]);
+  assert.deepEqual(piece.max, [17, 23, 15]);
+  assert.ok(Math.abs(piece.volume - 192) < 1e-8);
+
+  const prongs = makeOpenProngsFixture();
+  const cavity = makeFixture({ size: 1, center: [4, 4, 10], reverse: true });
+  const combined = Buffer.concat([prongs, cavity.subarray(84)]);
+  combined.writeUInt32LE(prongs.readUInt32LE(80) + cavity.readUInt32LE(80), 80);
+  assert.throws(() => splitOpenSurface(kernel, parse(combined), {
+    axis: 'Z', offset: 6, region: { u: 4, v: 4, width: 6, height: 8, side: 'positive' },
+  }), /shell may be enclosed/);
+});
+
+test('an angled surface cut preserves the inner hole of a hollow cap', () => {
+  const outer = makeFixture({ omitLast: true });
+  const inner = makeFixture({ size: 10, reverse: true });
+  const hollow = Buffer.concat([outer, inner.subarray(84)]);
+  hollow.writeUInt32LE(23, 80);
+  const open = parse(hollow);
+  // Roll the Y preset toward Z so the plane misses the missing top triangle.
+  const plane = { axis: 'Y', offset: 1, rotation: [75, 0, 0] };
+  const { n } = planeFrame(plane);
+  const [positive, negative] = splitOpenSurface(kernel, open, plane);
+  const pos = inspectStl(Buffer.from(writeBinaryStl(positive)), { normal: n, offset: 1, topology: false });
+  const neg = inspectStl(Buffer.from(writeBinaryStl(negative)), { normal: n, offset: 1 });
+  assert.ok(neg.capFacets > 0 && neg.capFacets === pos.capFacets);
+  assert.ok(Math.abs(neg.maxDistance) < 1e-5);
+  let capArea = 0;
+  for (let i = 0; i < negative.indices.length; i += 3) {
+    const [a, b, c] = [...negative.indices.subarray(i, i + 3)].map((index) =>
+      [...negative.positions.subarray(index * 3, index * 3 + 3)]);
+    if ([a, b, c].some((p) => Math.abs(p.reduce((sum, value, j) => sum + value * n[j], -1)) >= 1e-5)) continue;
+    // The signed Z component of the oriented area is the area projected onto XY.
+    capArea += ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+  }
+  assert.ok(Math.abs(capArea - (40 ** 2 - 10 ** 2)) < 1e-5);
+});
+
+test('seam repair uses an interior split when its usual diagonal is already occupied', () => {
+  const source = parse(makeStitchFixture());
+  const { edges } = meshHealth(source, true);
+  const length = ([a, b]) => Math.hypot(...[0, 1, 2].map((i) => source.positions[a * 3 + i] - source.positions[b * 3 + i]));
+  const [a, b] = [...edges].sort((x, y) => length(y) - length(x))[0];
+  const middle = [...new Set(edges.flat())].find((vertex) => vertex !== a && vertex !== b);
+  const other = Array.from({ length: source.indices.length / 3 }, (_, i) => [...source.indices.slice(i * 3, i * 3 + 3)])
+    .find((face) => face.includes(a) && face.includes(b) && !face.includes(middle)).find((vertex) => vertex !== a && vertex !== b);
+  const c = source.positions.length / 3, d = c + 1;
+  const mesh = {
+    ...source,
+    positions: new Float32Array([...source.positions, 27, 28, 33, 31, 17, 28]),
+    indices: new Uint32Array([...source.indices, middle, other, c, middle, d, other, other, d, c, c, d, middle]),
+  };
+  assert.equal(meshHealth(mesh).health.nonManifold, 0);
+  const repaired = repairMesh(kernel, mesh);
+  assert.equal(repaired.report.stitchedSeams, 1);
+  assert.deepEqual(repaired.mesh.positions.subarray(0, mesh.positions.length), mesh.positions);
+  assert.equal(meshHealth(repaired.mesh).health.boundary, 0);
+  assert.equal(meshHealth(repaired.mesh).health.nonManifold, 0);
 });

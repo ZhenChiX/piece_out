@@ -1,17 +1,20 @@
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import { assetBytes, SCENE_BYTES } from './budget.ts';
-import { createSolid, loadKernel, splitIntersected } from './kernel.ts';
+import { createSolid, loadKernel, MeshTopologyError, splitIntersected } from './kernel.ts';
 import { splitLocal } from './localCut.ts';
 import { importModel, modelStem, stlFile } from './modelFiles.ts';
-import { writeObj } from './obj.ts';
 import { writeThreeMf } from './threeMf.ts';
 import { createDetail, createPreview } from './preview.ts';
+import { splitOpenWithPrecisionRetry } from './openCut.ts';
+import { suggestCutRegion } from './cutGuide.ts';
+import { measureOverhangs } from './overhang.ts';
 import { meshHealth, repairMesh } from './repair.ts';
 import { sampleStl } from './sample.ts';
-import { MAX_INPUT_TRIANGLES, MAX_OUTPUT_TRIANGLES, readBinaryStl, stlBytes, writeBinaryStl } from './stl.ts';
+import { MAX_COORDINATE_MM, readBinaryStl, writeBinaryStl } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import { platePose } from './placement.ts';
+import { validateSupportSettings } from './supportSettings.ts';
 import { planeFrame, projectedRange, transformCap } from './plane.ts';
 import { rotationMatrix } from './transform.ts';
 import type { CapPlane, ExportFormat, Inspection, Job, MeshAsset, Plane, Source, SplitResult, Target, WorkerReply } from './types.ts';
@@ -26,13 +29,9 @@ function reply(message: WorkerReply, assets: MeshAsset[] = []): void {
   worker.postMessage(message, [...new Set(buffers)] as Transferable[]);
 }
 
-/** Enforce the serialized byte guard before opening an ArrayBuffer. */
+/** Decode a retained canonical scene asset, which can exceed the external upload limit. */
 async function decode(source: Source): Promise<ParsedStl> {
-  const limit = source.generated ? MAX_OUTPUT_TRIANGLES : MAX_INPUT_TRIANGLES;
-  if (source.file.size > stlBytes(limit)) {
-    throw new Error(`Binary STL exceeds the ${limit.toLocaleString('en-US')}-triangle limit (${Math.floor(stlBytes(limit) / 1e6)} MB).`);
-  }
-  return readBinaryStl(await source.file.arrayBuffer(), source.millimetersPerUnit, limit);
+  return readBinaryStl(await source.file.arrayBuffer(), source.millimetersPerUnit);
 }
 
 /** Build the same display and diagnostic data for an import or a repair preview. */
@@ -45,7 +44,7 @@ async function inspect(kernel: ManifoldToplevel, source: Source, mesh: ParsedStl
     volume = solid.volume;
     solid.body.delete();
   } catch (error) {
-    if (error instanceof WebAssembly.RuntimeError || error instanceof RangeError) throw error;
+    if (!(error instanceof MeshTopologyError)) throw error;
     problem = messageOf(error);
   }
   const inspection: Inspection = {
@@ -69,7 +68,7 @@ async function fromKernel(body: Manifold, name: string, caps: CapPlane[]): Promi
   const used = new Set<number>();
   const detail = createDetail(indexed, mesh.numProp, caps, used);
   const source: Source = { file: stlFile(name, writeBinaryStl(indexed, mesh.numProp)), millimetersPerUnit: 1,
-    generated: true, caps: caps.filter((_, i) => used.has(i)) };
+    caps: caps.filter((_, i) => used.has(i)) };
   return {
     source,
     inspection: {
@@ -82,23 +81,62 @@ async function fromKernel(body: Manifold, name: string, caps: CapPlane[]): Promi
   };
 }
 
-/** Keep each new output independently editable and preserve names across recuts. */
-async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plane) {
-  const mesh = await decode(target.source);
-  const solid = createSolid(kernel, mesh);
+/** Keep each output independently editable. A surface cut requires one explicit target. */
+async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plane, allowOpen: boolean) {
+  const original = await decode(target.source);
+  const hasPose = target.rotation.some(Boolean) || target.translation.some(Boolean);
+  const matrix = hasPose ? rotationMatrix(original.bounds, target.rotation, target.translation) : null;
+  const normal = planeFrame(plane).n;
+  const name = modelStem(target.name) || 'Part';
+  const caps = [
+    ...(target.source.caps ?? []).map((cap) => matrix ? transformCap(cap, matrix) : cap),
+    { normal, offset: plane.offset },
+  ];
+  let mesh = original;
+  let solid;
+  try {
+    solid = createSolid(kernel, mesh);
+  } catch (error) {
+    if (!allowOpen || !(error instanceof MeshTopologyError)) throw error;
+    reply({ kind: 'progress', label: 'Checking winding, seams and small openings…' });
+    mesh = repairMesh(kernel, original).mesh;
+    if (!mesh.indices.length) throw new Error('The mesh has no usable faces after cleanup.');
+    try {
+      solid = createSolid(kernel, mesh);
+    } catch (afterRepair) {
+      if (!(afterRepair instanceof MeshTopologyError)) throw afterRepair;
+      if (matrix) transformPositions(mesh.positions, matrix);
+      reply({ kind: 'progress', label: 'Checking and capping the cut seam…' });
+      const started = performance.now();
+      const split = splitOpenWithPrecisionRetry(kernel, mesh, plane);
+      if (!split) return null;
+      const cutMs = performance.now() - started;
+      reply({ kind: 'progress', label: 'Preparing both cut pieces…' });
+      const exportStarted = performance.now();
+      const pieces = [];
+      for (const [i, surface] of [split.positive, split.negative].entries()) {
+        const buffer = writeBinaryStl(surface);
+        const parsed = readBinaryStl(buffer, 1);
+        if (parsed.degenerate) throw new Error('The cut produced a collapsed facet. Move the plane slightly and try again.');
+        const source: Source = {
+          file: stlFile(`${name}-${i === 0 ? 'positive' : 'negative'}.stl`, buffer), millimetersPerUnit: 1,
+          caps: [...caps.slice(0, -1), { normal, offset: split.plane.offset }],
+        };
+        const asset = await inspect(kernel, source, parsed, 0);
+        if (asset.inspection.problem) source.openCut = true;
+        pieces.push(asset);
+      }
+      const result: SplitResult = { id: target.id, pieces: [pieces[0], pieces[1]] };
+      return { result, plane: split.plane, cutMs, exportMs: performance.now() - exportStarted };
+    }
+  }
   let transformed: Manifold | undefined;
   let halves: [Manifold, Manifold] | null = null;
   try {
-    let caps = target.source.caps ?? [];
-    if (target.rotation.some(Boolean) || target.translation.some(Boolean)) {
-      const matrix = rotationMatrix(mesh.bounds, target.rotation, target.translation);
-      transformed = solid.body.transform(matrix);
-      caps = caps.map((cap) => transformCap(cap, matrix));
-    }
-    caps = [...caps, { normal: planeFrame(plane).n, offset: plane.offset }];
+    if (matrix) transformed = solid.body.transform(matrix);
     const body = transformed ?? solid.body;
     const source = { body, bounds: body.boundingBox(), volume: solid.volume };
-    const [low, high] = projectedRange(source.bounds, planeFrame(plane).n);
+    const [low, high] = projectedRange(source.bounds, normal);
     if (!plane.region && (plane.offset <= low || plane.offset >= high)) return null;
     reply({ kind: 'progress', label: 'Splitting and capping full mesh…' });
     const started = performance.now();
@@ -109,11 +147,10 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     const cutMs = performance.now() - started;
     reply({ kind: 'progress', label: 'Preparing both STL downloads…' });
     const exportStarted = performance.now();
-    const name = modelStem(target.name) || 'Part';
     const positive = await fromKernel(halves[0], `${name}-positive.stl`, caps);
     const negative = await fromKernel(halves[1], `${name}-negative.stl`, caps);
     const result: SplitResult = { id: target.id, pieces: [positive, negative] };
-    return { result, cutMs, exportMs: performance.now() - exportStarted };
+    return { result, plane, cutMs, exportMs: performance.now() - exportStarted };
   } finally {
     halves?.forEach((half) => half.delete());
     transformed?.delete();
@@ -121,18 +158,64 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
   }
 }
 
-/** Decode one authoritative part and bake its committed XYZ pose in world millimeters. */
-async function posedMesh(target: Target): Promise<ParsedStl> {
-  const mesh = await decode(target.source);
-  if (!target.rotation.some(Boolean) && !target.translation.some(Boolean)) return mesh;
-  const matrix = rotationMatrix(mesh.bounds, target.rotation, target.translation);
-  for (let i = 0; i < mesh.positions.length; i += 3) {
-    const x = mesh.positions[i], y = mesh.positions[i + 1], z = mesh.positions[i + 2];
-    mesh.positions[i] = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
-    mesh.positions[i + 1] = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
-    mesh.positions[i + 2] = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
+/** Bake the world pose into exact asset coordinates for surface cuts and export. */
+function transformPositions(positions: Float32Array, matrix: ReturnType<typeof rotationMatrix>): void {
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+    positions[i] = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
+    positions[i + 1] = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
+    positions[i + 2] = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
+  }
+}
+
+/** Bake an XYZ pose into a worker-owned copy in world millimeters. Keep source bounds as pivot. */
+function applyPose(mesh: ParsedStl, target: Target): ParsedStl {
+  if (target.rotation.some(Boolean) || target.translation.some(Boolean)) {
+    transformPositions(mesh.positions, rotationMatrix(mesh.bounds, target.rotation, target.translation));
   }
   return mesh;
+}
+
+async function posedMesh(target: Target): Promise<ParsedStl> {
+  return applyPose(await decode(target.source), target);
+}
+
+/** Generate a separate support asset and validate the exact bytes delivered to slicers. */
+async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise<void> {
+  validateSupportSettings(data.settings);
+  reply({ kind: 'progress', label: data.autoPlace ? 'Choosing an outside face for plate contact…' : 'Reading full-resolution geometry…' });
+  const mesh = await decode(data.target.source);
+  const pose = data.autoPlace ? (await import('./supportPlacement.ts')).chooseSupportPose(mesh, data.target, data.settings.overhangAngle) : {
+    id: data.target.id, rotation: data.target.rotation, translation: data.target.translation,
+  };
+  applyPose(mesh, { ...data.target, ...pose });
+  if (mesh.positions.some((value) => Math.abs(value) > MAX_COORDINATE_MM)) {
+    throw new Error('Move the model closer to the origin before preparing supports.');
+  }
+  reply({ kind: 'progress', label: 'Measuring overhangs and routing supports around the scene…' });
+  const overhang = measureOverhangs(mesh, data.settings.overhangAngle);
+  const obstacles = [];
+  for (const target of data.obstacles) obstacles.push(await posedMesh(target));
+  const { buildSupportSolid, planSupports } = await import('./supports.ts');
+  const { spans, stats } = planSupports(mesh, obstacles, data.settings);
+  let asset: MeshAsset | undefined;
+  if (spans.length) {
+    reply({ kind: 'progress', label: 'Joining branches and checking the support mesh…' });
+    const kernel = await loadKernel(wasmUrl);
+    const body = buildSupportSolid(kernel, spans);
+    try {
+      asset = await fromKernel(body, (modelStem(data.target.name) || 'Part') + '-supports.stl', []);
+      try {
+        createSolid(kernel, await decode(asset.source)).body.delete();
+      } catch (error) {
+        if (!(error instanceof MeshTopologyError)) throw error;
+        throw new Error('Some supports collapsed at STL precision. Try wider spacing or thicker branches.');
+      }
+    } finally {
+      body.delete();
+    }
+  }
+  reply({ kind: 'supported', pose, stats, overhang, asset, autoPlaced: data.autoPlace }, asset ? [asset] : []);
 }
 
 /** Original mm STL bytes are reusable. Scene packages stream posed parts through one writer. */
@@ -152,7 +235,7 @@ async function exportTargets(targets: Target[], format: ExportFormat): Promise<F
   async function* namedParts() {
     for (const target of targets) yield { name: modelStem(target.name) || 'Part', mesh: await posedMesh(target) };
   }
-  const content = await (format === '3mf' ? writeThreeMf : writeObj)(namedParts());
+  const content = await writeThreeMf(namedParts());
   const stem = targets.length === 1 ? modelStem(targets[0].name) || 'part' : 'piece-out-parts';
   return [new File([content], stem + '.' + format, { type: content.type })];
 }
@@ -165,6 +248,21 @@ function messageOf(error: unknown): string {
 /** A worker handles one transaction. Termination discards all temporary geometry. */
 worker.onmessage = async ({ data }: MessageEvent<Job>) => {
   try {
+    if (data.kind === 'guide') {
+      reply({ kind: 'progress', label: 'Finding the section closest to the stroke…' });
+      const region = suggestCutRegion(await posedMesh(data.target), data.plane, data.hits);
+      reply({ kind: 'guided', plane: { ...data.plane, region } });
+      return;
+    }
+    if (data.kind === 'overhang') {
+      reply({ kind: 'progress', label: 'Measuring overhangs on the full mesh…' });
+      reply({ kind: 'overhang', stats: measureOverhangs(await posedMesh(data.target), data.angle) });
+      return;
+    }
+    if (data.kind === 'support') {
+      await previewSupports(data);
+      return;
+    }
     if (data.kind === 'export') {
       const format = data.format ?? 'stl';
       reply({ kind: 'progress', label: 'Preparing ' + format.toUpperCase() + ' download…' });
@@ -190,36 +288,47 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
     const kernel = await loadKernel(wasmUrl);
     if (data.kind === 'cut') {
       if (data.plane.region && data.targets.length !== 1) throw new Error('Select one part for a local cut.');
+      if (data.allowOpen && data.targets.length !== 1) {
+        throw new Error('Choose one part for an open-mesh cut.');
+      }
       reply({ kind: 'progress', label: 'Preparing selected geometry…' });
       const results: SplitResult[] = [];
+      let plane = data.plane;
       let cutMs = 0, exportMs = 0, resultBytes = 0;
       for (const target of data.targets) {
-        const split = await splitTarget(kernel, target, data.plane);
+        const split = await splitTarget(kernel, target, data.plane, Boolean(data.allowOpen));
         if (!split) continue;
         resultBytes += split.result.pieces.reduce((size, asset) => size + assetBytes(asset), 0);
         if (resultBytes > SCENE_BYTES) throw new Error('The combined cut outputs exceed the scene memory budget.');
         results.push(split.result);
+        plane = split.plane;
         cutMs += split.cutMs;
         exportMs += split.exportMs;
       }
       if (!results.length) throw new Error('Move the plane so it crosses at least one selected part.');
-      reply({ kind: 'cut', results, plane: data.plane, cutMs, exportMs }, results.flatMap(({ pieces }) => pieces));
+      reply({ kind: 'cut', results, plane, cutMs, exportMs }, results.flatMap(({ pieces }) => pieces));
       return;
     }
     if (data.kind === 'repair') {
-      reply({ kind: 'progress', label: 'Checking faces and small boundary loops…' });
+      reply({ kind: 'progress', label: data.seal ? 'Checking and sealing local openings…' : 'Checking winding, seams and small boundary loops…' });
       const original = await decode(data.target.source);
-      const { mesh, report } = repairMesh(kernel, original);
-      if (!Object.values(report).some(Boolean)) throw new Error('No supported repair was found. Larger holes and complex edge defects need an external mesh editor.');
+      const { mesh, report } = repairMesh(kernel, original, data.seal);
+      if (!mesh.indices.length) throw new Error('The mesh has no usable faces after cleanup.');
+      if (!Object.values(report).some(Boolean)) {
+        throw new Error(data.seal ? 'No sealable openings were found. Try a cut away from the damage, or repair the source in your slicer and reopen it.' :
+          'No small repairs were found. Try Seal openings for a wider repair preview.');
+      }
       const imported = data.target.source.imported;
       const source: Source = {
-        file: stlFile(data.target.name, writeBinaryStl(mesh)), millimetersPerUnit: 1, generated: true,
+        file: stlFile(data.target.name, writeBinaryStl(mesh)), millimetersPerUnit: 1,
         imported: imported && { ...imported, unitsFile: undefined },
         caps: data.target.source.caps,
+        openCut: data.target.source.openCut,
       };
       // Decode the proposed STL so the bounds, pivot, and vertex buffers match future jobs.
       const asset = await inspect(kernel, source, await decode(source), 0);
-      reply({ kind: 'repaired', id: data.target.id, asset, report }, [asset]);
+      if (!asset.inspection.problem) delete source.openCut;
+      reply({ kind: 'repaired', id: data.target.id, asset, report, seal: Boolean(data.seal) }, [asset]);
       return;
     }
     reply({ kind: 'progress', label: 'Reading model geometry…' });
@@ -237,7 +346,7 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       readMs = 0;
     }
     const replaceId = data.kind === 'open' ? data.replaceId : undefined;
-    if (replaceId && assets.length !== 1) throw new Error('Unit correction applies to one STL or OBJ part.');
+    if (replaceId && assets.length !== 1) throw new Error('Unit correction applies to one STL part.');
     reply({ kind: 'opened', assets, replaceId, notice }, assets);
   } catch (error) {
     reply({ kind: 'error', message: messageOf(error) });

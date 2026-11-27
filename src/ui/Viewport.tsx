@@ -12,14 +12,17 @@ import { bindTools, xyzQuaternion } from './viewportTools.ts';
 import type { Pose, ToolProps } from './viewportTools.ts';
 import type { Bounds, Detail, MeshAsset, Plane, Preview, ScenePart } from '../mesh/types.ts';
 import { sceneBounds } from './scene.ts';
+import { createPlacementPreview } from './placementPreview.ts';
+import { createSurfaceOverlay, installSurfaceOverlay, updateSurfaceOverlay } from './surfaceOverlay.ts';
 
 export type Quality = 'Auto' | 'Full' | 'Fast';
 const FULL_PREVIEW_TRIANGLES = 3_000_000;
 const FAST_ORBIT_TRIANGLES = 1_000_000;
 const NEUTRAL = 0xa5aaa5, POSITIVE = 0xc6ad91, NEGATIVE = 0x83a59b, SELECTED = 0x76bad1, HOVER = 0xffc485;
-type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null };
+const SUPPORT = 0x82c994;
+type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; overhang: number | null };
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
-type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset };
+type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
 type ViewState = {
   renderer: WebGLRenderer;
   camera: PerspectiveCamera;
@@ -31,6 +34,7 @@ type ViewState = {
   models: Group;
   parts: Map<string, ViewPart>;
   plane: Group;
+  placement: ReturnType<typeof createPlacementPreview> | null;
   floor: GridHelper | null;
   corners: Vector3[];
   orbiting: boolean;
@@ -55,25 +59,20 @@ function clearPlane(group: Group): void {
 }
 
 /** Create draw buffers from transferred data and reuse the worker's model bounds. */
-function display(mesh: Preview | Detail, bounds: Bounds, size: number): Display {
+function display(mesh: Preview | Detail, bounds: Bounds, size: number, overlay: ViewPart['overlay']): Display {
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(mesh.positions, 3));
   geometry.boundingBox = new Box3(new Vector3(...bounds.min), new Vector3(...bounds.max));
   geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new Sphere());
   if ('mode' in mesh && mesh.mode === 'points') {
-    return new Points(geometry, new PointsMaterial({ size: size / 170 }));
+    const material = new PointsMaterial({ size: size / 170 });
+    installSurfaceOverlay(material, overlay, false);
+    return new Points(geometry, material);
   }
   geometry.setIndex(new BufferAttribute(mesh.indices, 1));
   if ('normals' in mesh) geometry.setAttribute('normal', new BufferAttribute(mesh.normals, 3));
   const material = new MeshStandardMaterial({ flatShading: !('normals' in mesh), side: DoubleSide, roughness: 0.82 });
-  // A view-dependent rim makes the selected silhouette legible without another dense geometry pass.
-  const rim = { value: 0 };
-  material.userData.rim = rim;
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.selectionRim = rim;
-    shader.fragmentShader = 'uniform float selectionRim;\n' + shader.fragmentShader.replace('#include <opaque_fragment>',
-      'outgoingLight += selectionRim * vec3(0.3, 0.8, 1.0) * pow(1.0 - abs(dot(normalize(normal), normalize(vViewPosition))), 2.5);\n#include <opaque_fragment>');
-  };
+  installSurfaceOverlay(material, overlay, true);
   return new Mesh(geometry, material);
 }
 
@@ -82,19 +81,20 @@ function createView(part: ScenePart): ViewPart {
   const { inspection } = part.asset;
   const { bounds } = inspection;
   const size = Math.max(...bounds.max.map((value, axis) => value - bounds.min[axis]), 0.001);
-  const fast = display(inspection.preview, bounds, size);
-  const full = display(inspection.detail, bounds, size);
+  const overlay = createSurfaceOverlay();
+  const fast = display(inspection.preview, bounds, size, overlay);
+  const full = display(inspection.detail, bounds, size, overlay);
   const group = new Group();
   const center = new Vector3(...centerOf(bounds));
   group.position.copy(center);
   fast.position.copy(center).negate();
   full.position.copy(center).negate();
   group.add(fast, full);
-  return { group, fast, full, asset: part.asset };
+  return { group, fast, full, asset: part.asset, overlay };
 }
 
 /** Auto mode favors selected parts when the full scene exceeds the draw budget. */
-function applyQuality(state: ViewState, { parts, selection, quality }: Props): void {
+function applyQuality(state: ViewState, { parts, selection, quality, overhang }: Props): void {
   const orbitIsDense = state.orbiting &&
     parts.reduce((sum, part) => sum + part.asset.inspection.triangles, 0) > FAST_ORBIT_TRIANGLES;
   let trianglesLeft = FULL_PREVIEW_TRIANGLES;
@@ -103,7 +103,8 @@ function applyQuality(state: ViewState, { parts, selection, quality }: Props): v
     const view = state.parts.get(part.id);
     if (!view) continue;
     const triangles = part.asset.inspection.triangles;
-    const full = quality === 'Full' || (quality === 'Auto' && !orbitIsDense && triangles <= trianglesLeft);
+    const full = quality === 'Full' || (quality === 'Auto' && !orbitIsDense && triangles <= trianglesLeft) ||
+      (overhang !== null && selection.includes(part.id) && view.fast instanceof Points);
     view.full.visible = full;
     view.fast.visible = !full;
     if (full) trianglesLeft -= triangles;
@@ -152,7 +153,7 @@ function highlight(state: ViewState, props: Props): void {
     const view = state.parts.get(part.id);
     if (!view) continue;
     const selected = props.selection.includes(part.id);
-    const base = part.side === 'positive' ? POSITIVE : part.side === 'negative' ? NEGATIVE : NEUTRAL;
+    const base = part.supportFor ? SUPPORT : part.side === 'positive' ? POSITIVE : part.side === 'negative' ? NEGATIVE : NEUTRAL;
     const color = selected ? SELECTED : state.hovered === part.id ? HOVER : base;
     for (const draw of [view.fast, view.full]) {
       draw.material.color.setHex(color);
@@ -189,9 +190,11 @@ function frameBounds(state: ViewState, bounds: Bounds | null): void {
 /** Render one scene with independent camera controls, picking, and object rotation. */
 export function Viewport(props: Props) {
   const host = useRef<HTMLDivElement>(null);
+  const trace = useRef<SVGPolylineElement>(null);
   const graph = useRef<ViewState | null>(null);
   const latest = useRef(props);
   const [unavailable, setUnavailable] = useState(false);
+  const [placementLabel, setPlacementLabel] = useState<string | null>(null);
   latest.current = props;
 
   useEffect(() => {
@@ -223,7 +226,7 @@ export function Viewport(props: Props) {
     fill.position.set(-5, 5, 1);
     scene.add(new AmbientLight(0xe0e8db, 1.15), key, fill, models, plane, pivot, gizmo.getHelper());
     const state: ViewState = {
-      renderer, camera, controls, gizmo, pivot, models, plane, parts: new Map(), floor: null,
+      renderer, camera, controls, gizmo, pivot, models, plane, placement: null, parts: new Map(), floor: null,
       hovered: null, corners: [], orbiting: false, dragging: () => false,
       render: () => renderer.render(scene, camera),
     };
@@ -238,15 +241,19 @@ export function Viewport(props: Props) {
         const surfaces = [...state.parts.values()].map(({ full, fast }) => exact && full.visible ? full : fast);
         return ray.intersectObjects(surfaces, false)[0]?.object.parent?.userData.id ?? null;
       },
-      // A placement anchor always comes from the true triangle and its geometric normal.
+      pickStroke: (ray) => {
+        ray.params.Points = { threshold: controls.target.distanceTo(camera.position) / 450 };
+        const hit = ray.intersectObjects([...state.parts.values()].map(({ fast }) => fast), false)[0];
+        return hit && hit.object.parent?.userData.id === latest.current.selection[0] ? hit.point : null;
+      },
+      trace: (points) => trace.current?.setAttribute('points', points.map((point) => point.toArray().join(',')).join(' ')),
       pickFace: (ray) => {
-        const hit = ray.intersectObjects([...state.parts.values()].map(({ full }) => full), false)[0];
-        if (!hit?.face) return null;
-        return {
-          id: hit.object.parent?.userData.id,
-          normal: hit.face.normal.toArray(),
-          point: hit.object.worldToLocal(hit.point.clone()).toArray(),
-        };
+        const picked = state.placement?.pick(ray);
+        if (picked?.changed) {
+          setPlacementLabel(picked.candidate?.label ?? null);
+          state.render();
+        }
+        return picked?.candidate?.anchor ?? null;
       },
       hover: (id) => {
         if (id === state.hovered) return;
@@ -297,6 +304,8 @@ export function Viewport(props: Props) {
       controls.dispose();
       interaction.dispose();
       gizmo.dispose();
+      state.placement?.dispose();
+      state.placement = null;
       for (const part of state.parts.values()) {
         disposeDisplay(part.fast);
         disposeDisplay(part.full);
@@ -344,9 +353,36 @@ export function Viewport(props: Props) {
 
   useEffect(() => {
     const state = graph.current;
+    setPlacementLabel(null);
+    if (!state || !props.pickingFace || props.locked || props.selection.length !== 1) return;
+    const id = props.selection[0];
+    const view = state.parts.get(id);
+    if (!view) return;
+    const picker = createPlacementPreview(view.group, id, view.asset.inspection);
+    state.placement = picker;
+    if (!picker.available) setPlacementLabel('No placement plane found');
+    state.render();
+    return () => {
+      if (state.placement !== picker) return;
+      picker.dispose();
+      state.placement = null;
+      state.render();
+    };
+  }, [props.pickingFace, props.locked, props.parts, props.selection]);
+
+  useEffect(() => {
+    const state = graph.current;
     if (!state) return;
-    if (props.cutter || props.locked) state.hovered = null;
+    if (props.cutter || props.locked || props.pickingFace) state.hovered = null;
     highlight(state, props);
+    const solidTarget = props.parts.some((part) => props.selection.includes(part.id) && part.asset.inspection.volume !== null);
+    for (const part of props.parts) {
+      const view = state.parts.get(part.id);
+      if (!view) continue;
+      const selected = props.selection.includes(part.id);
+      const cutTarget = selected && (solidTarget ? part.asset.inspection.volume !== null : props.selection.length === 1);
+      updateSurfaceOverlay(view.overlay, cutTarget && props.cutter ? props.plane : null, selected ? props.overhang : null);
+    }
     if (state.floor?.material instanceof LineBasicMaterial) {
       // Keep the plate visible through navigation and subdued behind the cutter.
       state.floor.material.transparent = true;
@@ -364,7 +400,7 @@ export function Viewport(props: Props) {
     }
     if (!state.dragging()) {
       state.gizmo.detach();
-      if (bounds && !props.locked && !props.pickingFace && (!props.cutter || state.plane.visible)) {
+      if (bounds && !props.locked && !props.pickingFace && props.tool !== 'draw' && (!props.cutter || state.plane.visible)) {
         if (!plane) {
           state.pivot.quaternion.identity();
           state.pivot.position.fromArray(centerOf(bounds));
@@ -379,7 +415,7 @@ export function Viewport(props: Props) {
       }
     }
     state.render();
-  }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap, props.cutterBounds, props.pickingFace]);
+  }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap, props.cutterBounds, props.pickingFace, props.overhang]);
 
   useEffect(() => {
     const state = graph.current;
@@ -389,5 +425,9 @@ export function Viewport(props: Props) {
     state.render();
   }, [props.frame]);
 
-  return <div ref={host} className="viewport-canvas">{unavailable && <p>WebGL 2 is unavailable. Mesh tools still work.</p>}</div>;
+  return <div ref={host} className="viewport-canvas">
+    {unavailable && <p>WebGL 2 is unavailable. Mesh tools still work.</p>}
+    <svg className="cut-stroke" aria-hidden="true"><polyline ref={trace} /></svg>
+    {props.pickingFace && placementLabel && <span className="placement-label" data-testid="placement-preview">{placementLabel}</span>}
+  </div>;
 }

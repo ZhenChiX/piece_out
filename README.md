@@ -2,7 +2,7 @@
 
 PieceOut opens detailed print meshes in your browser and turns them into independently editable parts. Inspect and repair a mesh, place a face on the build plate, cut it, then export the pieces to your slicer. Files and geometry jobs stay on your device.
 
-**Editor foundation v0.2** includes free-angle global cuts, bounded local cuts, topology repair previews, face placement, and round trips through binary STL, 3MF Core, and geometry-only OBJ. Import also accepts ASCII STL.
+**Editor foundation v0.2** includes free-angle global cuts, bounded local cuts, topology repair previews, face placement, and round trips through binary STL and 3MF, including slicer projects that use the Production Extension. Import also accepts ASCII STL.
 
 ## Run locally
 
@@ -17,13 +17,15 @@ Open the address Vite prints. Choose **Load sample**, press **C** to open Cutter
 
 ## Prepare a model
 
-1. Open an STL, 3MF Core, or OBJ file. **Import units** applies to STL and OBJ. 3MF reads its own units.
-2. In **Model**, select, move, rotate, or inspect parts. **Place face** aligns an outside face with the Z = 0 build plate. **Drop to plate** moves the selection vertically.
-3. If a part reports open edges or zero-area faces, choose **Repair mesh**. Review the proposed changes and apply a closed result.
-4. In **Cutter**, move or tilt the plane. Use **Local** to enclose one complete seam on a single part. Use **Global** to cut all eligible targets the plane crosses.
-5. Export individual binary STLs, a named 3MF build, or an OBJ containing the selected objects. Auto, Full, and Fast affect display detail only.
+1. Open an STL or 3MF file. **Import settings** contains the STL units. 3MF reads its own units.
+2. In **Model**, select a part and choose **Place face**. Hover a translucent flat face or envelope plane, then click to place it on the Z = 0 build plate. **Drop to plate** moves the selection vertically.
+3. If a part reports defects, preview **Repair mesh** or **Seal openings**. Review the new topology counts and apply a closed repair or a cleanup that reduces the reported defects.
+4. In **Cutter**, place the plane manually or press **K** and draw across the part. **Draw cut** fits the Local rectangle to the nearest intact section. Review the colored sides and highlighted seam, then apply the cut. **Global** uses the full plane. **Cut open mesh** can cap intact seams in either mode.
+5. Select a part in **Support**. **Auto prepare** proposes an orientation and creates a preview with the default overhang, tree, and needle settings. Choose **Manual** to keep the current pose and tune those settings. Review the preview and apply it. Export the part and its supports together in 3MF or as separate binary STLs. [Support controls and print checks](docs/EDITOR-RELEASE.md#hybrid-support-preview)
 
-There is a 3 million decoded triangle limit per import. Binary STL reaches this limit at 150,000,084 bytes. Formats, repair limits, controls, and benchmark results are in the release guide. [Editor release guide](docs/EDITOR-RELEASE.md)
+**Full** is the default viewport detail. Choose **Auto** or **Fast** for smoother navigation on large meshes. Edits and exports always use full geometry. **Home** frames the selection and **I** toggles Solo. The **Shortcuts** panel opens with the controls for the active tool. Click its label to collapse it.
+
+Uploads use a 300 MB file limit, roughly six million triangles for binary STL. 3MF packages also have an expansion limit. Formats, repair limits, controls, and benchmark results are in the release guide. [Editor release guide](docs/EDITOR-RELEASE.md)
 
 ## Development and roadmap
 
@@ -37,6 +39,6 @@ npm run build
 npm run test:browser
 ~~~
 
-The next milestone is a manual hybrid-support pilot with editable contacts and slicer and print verification. Automatic orientation, support suggestions, and advanced mesh operations follow measured results. [Roadmap and acceptance criteria](PROJECT_SPEC.md#roadmap-and-sign-off)
+The Support prototype is on `stress_test_branch`. Layer-aware analysis, editable contacts, and physical print validation are the next Support milestones. [Roadmap and acceptance criteria](PROJECT_SPEC.md#roadmap-and-sign-off)
 
 [Code map](docs/CODE-MAP.md) · [Repository workflow](AGENTS.md) · [Task playbook](CODEX_PLAYBOOK.md) · [Prototype benchmark history](docs/M0-PROTOTYPE.md)

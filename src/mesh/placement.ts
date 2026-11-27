@@ -7,7 +7,7 @@ const TO_RADIANS = Math.PI / 180;
 const DOWN = new Vector3(0, 0, -1);
 
 /** Find the selected face's new XYZ orientation and the full mesh's lowest Z in world mm.
- * The anchor is an outward facet normal and a point in unposed asset coordinates. */
+ * The anchor describes a flat face or envelope plane touching the unposed asset. */
 export function platePose(mesh: ParsedStl, pose: PartPose, anchor?: FaceAnchor): { pose: PartPose; minZ: number } {
   let rotation = pose.rotation;
   if (anchor) {

@@ -6,6 +6,9 @@ import type { ParsedStl } from './stl.ts';
 
 export type Solid = { body: Manifold; bounds: Bounds; volume: number };
 
+/** A decoded mesh cannot be used for solid operations. Runtime failures propagate separately. */
+export class MeshTopologyError extends Error {}
+
 /** Initialize the same kernel for the browser adapter and Node geometry tests. */
 export async function loadKernel(wasmUrl?: string): Promise<ManifoldToplevel> {
   const kernel = await Module(wasmUrl ? { locateFile: () => wasmUrl } : undefined);
@@ -15,7 +18,7 @@ export async function loadKernel(wasmUrl?: string): Promise<ManifoldToplevel> {
 
 /** Upload the full indexed mesh. The returned WASM object belongs to the caller. */
 export function createSolid(kernel: ManifoldToplevel, mesh: ParsedStl): Solid {
-  if (mesh.degenerate) throw new Error('Zero-area triangles must be repaired before cutting.');
+  if (mesh.degenerate) throw new MeshTopologyError('Zero-area triangles must be repaired before cutting.');
   let body: Manifold;
   try {
     body = kernel.Manifold.ofMesh(new kernel.Mesh({
@@ -25,14 +28,14 @@ export function createSolid(kernel: ManifoldToplevel, mesh: ParsedStl): Solid {
     }));
   } catch (error) {
     if (error instanceof Error && error.name === 'ManifoldError') {
-      throw new Error(`Mesh must be closed with consistent winding. Kernel reported ${error.message}.`);
+      throw new MeshTopologyError(`Mesh must be closed with consistent winding. Kernel reported ${error.message}.`);
     }
     throw error;
   }
   const volume = body.volume();
   if (!Number.isFinite(volume) || volume <= 0) {
     body.delete();
-    throw new Error('Mesh must enclose a positive volume. Check its winding and scale.');
+    throw new MeshTopologyError('Mesh must enclose a positive volume. Check its winding and scale.');
   }
   return { body, bounds: mesh.bounds, volume };
 }
