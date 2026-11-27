@@ -6,7 +6,9 @@ import { splitLocal } from './localCut.ts';
 import { importModel, modelStem, stlFile } from './modelFiles.ts';
 import { writeThreeMf } from './threeMf.ts';
 import { createDetail, createPreview } from './preview.ts';
-import { splitOpenSurface } from './openCut.ts';
+import { splitOpenWithPrecisionRetry } from './openCut.ts';
+import { suggestCutRegion } from './cutGuide.ts';
+import { measureOverhangs } from './overhang.ts';
 import { meshHealth, repairMesh } from './repair.ts';
 import { sampleStl } from './sample.ts';
 import { readBinaryStl, writeBinaryStl } from './stl.ts';
@@ -105,25 +107,26 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
       if (matrix) transformPositions(mesh.positions, matrix);
       reply({ kind: 'progress', label: 'Checking and capping the cut seam…' });
       const started = performance.now();
-      const surfaces = splitOpenSurface(kernel, mesh, plane);
-      if (!surfaces) return null;
+      const split = splitOpenWithPrecisionRetry(kernel, mesh, plane);
+      if (!split) return null;
       const cutMs = performance.now() - started;
       reply({ kind: 'progress', label: 'Preparing both cut pieces…' });
       const exportStarted = performance.now();
       const pieces = [];
-      for (const [i, surface] of surfaces.entries()) {
+      for (const [i, surface] of [split.positive, split.negative].entries()) {
         const buffer = writeBinaryStl(surface);
         const parsed = readBinaryStl(buffer, 1);
         if (parsed.degenerate) throw new Error('The cut produced a collapsed facet. Move the plane slightly and try again.');
         const source: Source = {
-          file: stlFile(`${name}-${i === 0 ? 'positive' : 'negative'}.stl`, buffer), millimetersPerUnit: 1, caps,
+          file: stlFile(`${name}-${i === 0 ? 'positive' : 'negative'}.stl`, buffer), millimetersPerUnit: 1,
+          caps: [...caps.slice(0, -1), { normal, offset: split.plane.offset }],
         };
         const asset = await inspect(kernel, source, parsed, 0);
         if (asset.inspection.problem) source.openCut = true;
         pieces.push(asset);
       }
       const result: SplitResult = { id: target.id, pieces: [pieces[0], pieces[1]] };
-      return { result, cutMs, exportMs: performance.now() - exportStarted };
+      return { result, plane: split.plane, cutMs, exportMs: performance.now() - exportStarted };
     }
   }
   let transformed: Manifold | undefined;
@@ -146,7 +149,7 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     const positive = await fromKernel(halves[0], `${name}-positive.stl`, caps);
     const negative = await fromKernel(halves[1], `${name}-negative.stl`, caps);
     const result: SplitResult = { id: target.id, pieces: [positive, negative] };
-    return { result, cutMs, exportMs: performance.now() - exportStarted };
+    return { result, plane, cutMs, exportMs: performance.now() - exportStarted };
   } finally {
     halves?.forEach((half) => half.delete());
     transformed?.delete();
@@ -203,6 +206,17 @@ function messageOf(error: unknown): string {
 /** A worker handles one transaction. Termination discards all temporary geometry. */
 worker.onmessage = async ({ data }: MessageEvent<Job>) => {
   try {
+    if (data.kind === 'guide') {
+      reply({ kind: 'progress', label: 'Finding the section closest to the stroke…' });
+      const region = suggestCutRegion(await posedMesh(data.target), data.plane, data.hits);
+      reply({ kind: 'guided', plane: { ...data.plane, region } });
+      return;
+    }
+    if (data.kind === 'overhang') {
+      reply({ kind: 'progress', label: 'Measuring overhangs on the full mesh…' });
+      reply({ kind: 'overhang', stats: measureOverhangs(await posedMesh(data.target), data.angle) });
+      return;
+    }
     if (data.kind === 'export') {
       const format = data.format ?? 'stl';
       reply({ kind: 'progress', label: 'Preparing ' + format.toUpperCase() + ' download…' });
@@ -233,6 +247,7 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       }
       reply({ kind: 'progress', label: 'Preparing selected geometry…' });
       const results: SplitResult[] = [];
+      let plane = data.plane;
       let cutMs = 0, exportMs = 0, resultBytes = 0;
       for (const target of data.targets) {
         const split = await splitTarget(kernel, target, data.plane, Boolean(data.allowOpen));
@@ -240,11 +255,12 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
         resultBytes += split.result.pieces.reduce((size, asset) => size + assetBytes(asset), 0);
         if (resultBytes > SCENE_BYTES) throw new Error('The combined cut outputs exceed the scene memory budget.');
         results.push(split.result);
+        plane = split.plane;
         cutMs += split.cutMs;
         exportMs += split.exportMs;
       }
       if (!results.length) throw new Error('Move the plane so it crosses at least one selected part.');
-      reply({ kind: 'cut', results, plane: data.plane, cutMs, exportMs }, results.flatMap(({ pieces }) => pieces));
+      reply({ kind: 'cut', results, plane, cutMs, exportMs }, results.flatMap(({ pieces }) => pieces));
       return;
     }
     if (data.kind === 'repair') {
@@ -253,17 +269,19 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       const { mesh, report } = repairMesh(kernel, original, data.seal);
       if (!mesh.indices.length) throw new Error('The mesh has no usable faces after cleanup.');
       if (!Object.values(report).some(Boolean)) {
-        throw new Error(data.seal ? 'No sealable openings were found. Try a cut whose seam avoids the damaged area.' :
-          'No small repairs were found. Try Seal openings for larger planar gaps.');
+        throw new Error(data.seal ? 'No sealable openings were found. Try a cut away from the damage, or repair the source in your slicer and reopen it.' :
+          'No small repairs were found. Try Seal openings for a wider repair preview.');
       }
       const imported = data.target.source.imported;
       const source: Source = {
         file: stlFile(data.target.name, writeBinaryStl(mesh)), millimetersPerUnit: 1,
         imported: imported && { ...imported, unitsFile: undefined },
         caps: data.target.source.caps,
+        openCut: data.target.source.openCut,
       };
       // Decode the proposed STL so the bounds, pivot, and vertex buffers match future jobs.
       const asset = await inspect(kernel, source, await decode(source), 0);
+      if (!asset.inspection.problem) delete source.openCut;
       reply({ kind: 'repaired', id: data.target.id, asset, report, seal: Boolean(data.seal) }, [asset]);
       return;
     }

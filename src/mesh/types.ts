@@ -41,6 +41,7 @@ export type Source = {
 };
 
 export type MeshHealth = { zeroArea: number; boundary: number; nonManifold: number };
+export type OverhangStats = { faces: number; area: number; surfaceArea: number };
 export type RepairReport = {
   removedZeroArea: number;
   removedDuplicates: number;
@@ -80,6 +81,8 @@ export type Job =
   | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
   | { kind: 'sample' }
   | { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen?: boolean }
+  | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[] }
+  | { kind: 'overhang'; target: Target; angle: number }
   | { kind: 'repair'; target: Target; seal?: boolean }
   | { kind: 'place'; targets: Target[]; face?: FaceAnchor }
   | { kind: 'export'; targets: Target[]; format?: ExportFormat };
@@ -88,6 +91,8 @@ export type WorkerReply =
   | { kind: 'progress'; label: string }
   | { kind: 'opened'; assets: MeshAsset[]; replaceId?: string; notice?: string }
   | { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number }
+  | { kind: 'guided'; plane: Plane }
+  | { kind: 'overhang'; stats: OverhangStats }
   | { kind: 'repaired'; id: string; asset: MeshAsset; report: RepairReport; seal: boolean }
   | { kind: 'placed'; poses: PartPose[] }
   | { kind: 'exported'; files: File[] }

@@ -7,7 +7,9 @@ import { makeFixture, makeOpenProngsFixture, makeStitchFixture } from './fixture
 import { inspectStl } from './stl-evidence.mjs';
 
 import { planeFrame, planeCenter, placePlane, projectedRange, transformCap } from '../src/mesh/plane.ts';
-import { splitOpenSurface } from '../src/mesh/openCut.ts';
+import { splitOpenSurface, splitOpenWithPrecisionRetry } from '../src/mesh/openCut.ts';
+import { suggestCutRegion } from '../src/mesh/cutGuide.ts';
+import { measureOverhangs } from '../src/mesh/overhang.ts';
 import { platePose } from '../src/mesh/placement.ts';
 import { placementPlanes, supportPoint } from '../src/mesh/placementPlanes.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
@@ -483,6 +485,78 @@ test('local surface cut detaches an intact prong and preserves four open edges a
   assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, width: 2 } }), /part of a cut seam/);
   assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, u: 16 } }), /seam is open/);
   assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, side: 'negative' } }), /part of a cut seam/);
+});
+
+test('seal patches a small folded four-edge opening without moving the original vertices', () => {
+  const open = parse(makeOpenProngsFixture(), 0.16);
+  assert.equal(meshHealth(open).health.boundary, 4);
+  const { mesh, report } = repairMesh(kernel, open, true);
+  assert.equal(report.filledHoles, 1);
+  assert.deepEqual(mesh.positions, open.positions);
+  assert.deepEqual(meshHealth(mesh).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });
+  createSolid(kernel, mesh).body.delete();
+  const tiny = repairMesh(kernel, parse(makeOpenProngsFixture(), 0.1));
+  assert.equal(tiny.report.filledHoles, 1);
+  createSolid(kernel, tiny.mesh).body.delete();
+});
+
+test('repair stitches an in-order four-edge T-junction without filling a collapsed polygon', () => {
+  const cube = parse(makeFixture());
+  const [a, b, c] = cube.indices;
+  const positions = [...cube.positions];
+  const midpoint = positions.length / 3;
+  for (const fraction of [1 / 3, 2 / 3]) {
+    for (let axis = 0; axis < 3; axis++) {
+      const from = positions[a * 3 + axis], to = positions[b * 3 + axis];
+      positions.push(from + fraction * (to - from));
+    }
+  }
+  const open = { ...cube, positions: new Float32Array(positions),
+    indices: new Uint32Array([...cube.indices.subarray(3), a, midpoint, c, midpoint, midpoint + 1, c, midpoint + 1, b, c]) };
+  assert.equal(meshHealth(open).health.boundary, 4);
+  const { mesh, report } = repairMesh(kernel, open);
+  assert.equal(report.stitchedSeams, 1);
+  assert.equal(meshHealth(mesh).health.boundary, 0);
+  createSolid(kernel, mesh).body.delete();
+});
+
+test('surface cut can retry an STL-precision collision and reports the tiny actual offset', () => {
+  const source = parse(makeFixture({ omitLast: true }));
+  const plane = { axis: 'Z', offset: -20 + 2e-7 };
+  const local = { ...plane, region: { u: 0, v: 0, width: 41, height: 41, side: 'negative' } };
+  for (const draft of [plane, local]) {
+    assert.throws(() => splitOpenSurface(kernel, source, draft), /precision/);
+    const { plane: actual, positive, negative } = splitOpenWithPrecisionRetry(kernel, source, draft);
+    assert.ok(actual.offset > draft.offset && actual.offset - draft.offset <= 0.005);
+    assert.deepEqual(actual.region, draft.region);
+    assert.equal(meshHealth(parse(Buffer.from(writeBinaryStl(negative)))).health.boundary, 0);
+    assert.equal(meshHealth(parse(Buffer.from(writeBinaryStl(positive)))).health.boundary, 3);
+  }
+  assert.throws(() => splitOpenWithPrecisionRetry(kernel, source, { axis: 'X', offset: 2 }), /seam is open/);
+});
+
+test('drawn cut guide fits the closest intact contour and declines a nearer broken one', () => {
+  const mesh = parse(makeOpenProngsFixture());
+  const plane = { axis: 'Z', offset: 6 };
+  const region = suggestCutRegion(mesh, plane, [[3, 1, 6], [5, 1, 6]]);
+  assert.equal(region.u, 4);
+  assert.equal(region.v, 4);
+  assert.ok(region.width > 4 && region.width < 5 && region.height > 6 && region.height < 7);
+  assert.throws(() => suggestCutRegion(mesh, plane, [[14, 3, 6], [14, 5, 6]]), /open seam/);
+  assert.throws(() => suggestCutRegion(mesh, plane, [[40, 40, 6], [42, 40, 6]]), /near the stroke/);
+});
+
+test('overhang measurement excludes the plate and uses inclination from horizontal', () => {
+  const cube = parse(makeFixture({ center: [0, 0, 20] }));
+  assert.deepEqual(measureOverhangs(cube, 45), { faces: 0, area: 0, surfaceArea: 9600 });
+  const floating = parse(makeFixture({ center: [0, 0, 21] }));
+  assert.deepEqual(measureOverhangs(floating, 45), { faces: 2, area: 1600, surfaceArea: 9600 });
+  const sloped = { positions: new Float32Array([0, 0, 4, 0, 1, 4, 1, 0, 5]), indices: new Uint32Array([0, 1, 2]) };
+  assert.equal(measureOverhangs(sloped, 44).faces, 0);
+  assert.equal(measureOverhangs(sloped, 46).faces, 1);
+  for (let i = 2; i < sloped.positions.length; i += 3) sloped.positions[i] -= 4.5;
+  const partial = measureOverhangs(sloped, 46);
+  assert.ok(Math.abs(partial.area / partial.surfaceArea - 0.499 ** 2) < 1e-10);
 });
 
 test('local surface cut preserves detach side after a world pose and rejects enclosed shell ambiguity', () => {

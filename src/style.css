@@ -169,6 +169,8 @@ p, h1, h2, dl, dd { margin: 0; }
   position: absolute; z-index: 5; right: 0; bottom: 34px; width: min(315px, 85vw);
   max-height: min(335px, 44dvh); overflow-y: auto; overscroll-behavior: contain;
   padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px;
+  /* A translucent scrolling panel avoids occluding the WebGL surface above its bounds in Chromium. */
+  opacity: .98;
   background: #22251e; box-shadow: 0 3px 25px #0a0b09b0;
 }
 .shortcut-panel section + section { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
@@ -216,7 +218,23 @@ p, h1, h2, dl, dd { margin: 0; }
   min-height: 31px; background: transparent; border: 1px solid transparent; border-radius: 5px; color: #afb3a6; padding: 4px 9px; font-size: 12px; }
 .focus-modes button:hover:enabled, .tool-palette button:hover:enabled { color: #fff4e5; background: #30332a; }
 .focus-modes button[aria-pressed="true"] { color: #f1ede1; background: #34382e; border-color: #505648; }
-.focus-modes button:last-child[aria-pressed="true"] { background: #3c2d20; border-color: #8e653e; color: #ffcc9a; }
+.focus-modes [data-mode="cutter"][aria-pressed="true"] { background: #3c2d20; border-color: #8e653e; color: #ffcc9a; }
+.focus-modes [data-mode="support"][aria-pressed="true"] { background: #2a3c34; border-color: #547c68; color: #c3e6d3; }
+.cut-stroke { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; pointer-events: none; }
+.cut-stroke polyline { fill: none; stroke: #fff0b9; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 2px #141611); }
+.overlay-key { display: flex; flex-wrap: wrap; gap: 9px; margin: 8px 0; color: var(--muted); font-size: 11px; }
+.overlay-key span { display: inline-flex; align-items: center; gap: 5px; }
+.overlay-key i { width: 9px; height: 9px; border-radius: 2px; }
+.support-angle { grid-template-columns: 1fr auto; }
+.support-angle output { justify-self: end; font-weight: 650; font-variant-numeric: tabular-nums; }
+.support-angle .range { grid-column: 1 / -1; min-height: 18px; padding: 0; border: 0; }
+.support-stats { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; }
+.support-stats div { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.support-stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+.repair-help { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.repair-help summary { cursor: pointer; }
+.repair-help p { margin-top: 5px; }
+.inspector-action kbd { font-size: 11px; opacity: .75; }
 .focus-modes button:disabled, .tool-palette button:disabled { opacity: .48; }
 .tool-palette { position: absolute; top: 61px; left: 13px; z-index: 2; padding: 3px;
   border: 1px solid #454a3e; background: #20231ef2; border-radius: 8px; box-shadow: 0 2px 10px #0003; }
@@ -267,6 +285,7 @@ p, h1, h2, dl, dd { margin: 0; }
 }
 @media (max-width: 510px) {
   .focus-modes button { gap: 3px; font-size: 11px; }
+  .focus-modes button svg { display: none; }
   .view-actions { gap: 3px; }
   .quality-control { padding-left: 3px; font-size: 0; gap: 0; }
   .quality-control select { font-size: 11px; }

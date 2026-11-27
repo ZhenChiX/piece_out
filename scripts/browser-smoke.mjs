@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
 import { editorInteractions } from './editor-interactions.mjs';
+import { prototypeWorkflow } from './prototype-workflow.mjs';
 import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
@@ -69,6 +70,9 @@ async function inWorkspace(browser, origin, mount, run, display = {}) {
   const page = await context.newPage();
   page.setDefaultTimeout(180_000);
   page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error' && /THREE.*shader|VALIDATE_STATUS/i.test(message.text())) pageErrors.push(message.text());
+  });
   try {
     await page.goto(origin + mount);
     await page.getByRole('heading', { name: 'Print prep' }).waitFor();
@@ -423,12 +427,14 @@ try {
   console.log(`Chromium ${browser.version()}`);
   if (dev) {
     await devImports(browser, origin);
+    await inWorkspace(browser, origin, '/', prototypeWorkflow);
   } else if (stress) {
     await stressUploadLimit(browser, origin);
   } else {
     await smoke(browser, origin);
     await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
+    await inWorkspace(browser, origin, '/piece_out/', prototypeWorkflow);
     await inWorkspace(browser, origin, '/', async (page) => {
       await page.getByRole('button', { name: 'Load sample' }).click();
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();

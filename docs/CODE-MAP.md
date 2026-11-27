@@ -34,6 +34,7 @@ piece_out/
 │   │   ├── Viewport.tsx      Rendering, camera, selection shading, and cutter display
 │   │   ├── viewportTools.ts  Pointer routing, gizmos, live poses, and captured drags
 │   │   ├── placementPreview.ts  Translucent placement overlays and ray picking
+│   │   ├── surfaceOverlay.ts  World-space shading for cut sides, seams, and overhangs
 │   │   ├── scene.ts          Part IDs, memory-bounded history, and plane defaults
 │   │   └── useMeshJobs.ts    Worker transactions, cancellation, and errors
 │   └── mesh/
@@ -51,14 +52,17 @@ piece_out/
 │       ├── kernel.ts        Manifold adapter and split validity checks
 │       ├── plane.ts         Shared preset basis, rotation, projections, and signed plane offsets
 │       ├── localCut.ts      Scoped caps and connected-half selection
+│       ├── cutGuide.ts      Cross-section matching and Local footprint from a viewport stroke
 │       ├── openCut.ts       Global and Local surface clipping, seam selection, and cap validation
 │       ├── repair.ts        Edge diagnostics, winding, seam stitching and local hole patches
+│       ├── overhang.ts      Posed geometric normals and overhang area above the plate
 │       ├── preview.ts       Exact display geometry and lightweight view buffers
 │       ├── sample.ts        Built-in lathed STL fixture
 │       └── transform.ts     Pivot-relative rotation, world translation, and bounds
 └── scripts/
     ├── fixture.mjs           Deterministic small and dense STL fixture generator
     ├── editor-interactions.mjs  Mouse focus, transformed exports, and desktop viewport checks
+    ├── prototype-workflow.mjs  Support, guided Local cutting, and partial cleanup browser checks
     ├── stl-evidence.mjs      Independent checks of exported STL bytes
     ├── geometry.test.mjs    Geometry and invalid-input tests without the UI
     └── browser-smoke.mjs    Production smoke tests and dense Chromium benchmark
@@ -72,6 +76,7 @@ piece_out/
 | Change face placement or orientation | `placementPlanes.ts` estimates selectable planes from full-detail asset buffers. `placementPreview.ts` resolves hover and click to one plane. `placement.ts` computes the pose and plate contact in mm. | Check flat and curved placement, exported minimum Z, and undo. |
 | Change caps, allowable mesh defects, or cut tolerance | `kernel.ts` validates closed partitions. `openCut.ts` finds connected components on the detach side, scopes their seams, and validates both caps. `repair.ts` handles defect diagnostics and local fixes. | Inspect exported topology, winding, bounds, and volume with independent fixtures. |
 | Change plane orientation or footprint | `mesh/plane.ts` defines the frame and placement. `kernel.ts` performs global splits. `localCut.ts` measures seam footprints in that frame. | Rotate and translate the prong fixture, then independently inspect exported caps and neighboring geometry. |
+| Change Draw cut or Support inspection | `viewportTools.ts` samples a gesture on the visible part. `cutGuide.ts` fits the section on the posed mesh. `surfaceOverlay.ts` shades the preview. `overhang.ts` measures the selected part above Z = 0. | Check nearby contours, a broken seam, angle and plate contact, then run the browser prototype workflow. |
 | Change mouse focus, movement, or resizing | `ui/viewportTools.ts` resolves ownership and returns live poses. `Viewport.tsx` draws the handles. `App.tsx` commits scene edits. | Run the mouse-driven production tests, including Shift selection, Escape during a drag, and group export. |
 | Change preview quality or mesh memory cost | `preview.ts` owns display simplification. `stl.ts` owns parser allocations. The scene owns immutable full-resolution assets. The worker owns temporary kernel allocations. | Record timings, memory, output volume, and viewport responsiveness on both dense fixtures. |
 | Add undo, cancellation behavior, or persistent state | `scene.ts` owns history and asset accounting. `useMeshJobs.ts` owns cancellation and worker lifecycle. | Cancel an active job, confirm the last result persists, then run a second cut. |
