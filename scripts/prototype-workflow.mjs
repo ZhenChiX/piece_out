@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { makeFixture, makeOpenProngsFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
@@ -33,6 +34,85 @@ export async function prototypeWorkflow(page) {
   await button('Measure overhangs').click();
   await measurement.getByText('0 mm²', { exact: true }).waitFor();
   await button('Reset scene').click();
+
+  // Auto Prepare makes a draft with a real tree on the built-in pawn. Escape
+  // discards it and Apply records the support and pose as one undo entry.
+  await button('Add sample').click();
+  await parts.getByRole('button', { name: /^sample-pawn\.stl/ }).waitFor();
+  const report = page.getByLabel('Support preview result');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  assert.ok(await page.evaluate(() => {
+    const body = document.querySelector('.inspector-scroll');
+    return body.scrollHeight <= body.clientHeight + 1 &&
+      document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight;
+  }), 'the default Support workspace fits the desktop dock');
+  await button('Auto prepare').click();
+  await report.getByText('12 / 12 contacts reached', { exact: true }).waitFor();
+  assert.equal(await parts.getByRole('listitem').count(), 1);
+  assert.ok(await button('Show export options').isDisabled());
+  await page.keyboard.press('Escape');
+  assert.equal(await report.count(), 0);
+  await page.keyboard.press('Control+Enter');
+  await button('Apply supports').click();
+  await parts.getByRole('button', { name: /^sample-pawn-supports\.stl/ }).waitFor();
+  assert.equal(await parts.getByRole('listitem').count(), 2);
+  await button('Undo').click();
+  assert.equal(await parts.getByRole('listitem').count(), 1);
+  await button('Redo').click();
+  assert.equal(await parts.getByRole('listitem').count(), 2);
+  await button('Show export options').click();
+  const supportDownload = page.waitForEvent('download');
+  await page.getByTestId('download-support').click();
+  const supportStl = await supportDownload;
+  const supportMesh = inspectStl(await readFile(await supportStl.path()));
+  assert.equal(supportMesh.min[2], 0);
+  assert.ok(supportMesh.volume > 0 && supportMesh.degenerateFacets === 0);
+  await supportStl.delete();
+  await page.getByLabel('Export format').selectOption('3mf');
+  const packageDownload = page.waitForEvent('download');
+  await button('Download 3MF').click();
+  const package3mf = await packageDownload;
+  const model = new TextDecoder().decode(unzipSync(await readFile(await package3mf.path()))['3D/3dmodel.model']);
+  assert.match(model, /name="sample-pawn"/);
+  assert.match(model, /name="sample-pawn-supports"/);
+  assert.equal([...model.matchAll(/<item objectid=/g)].length, 2);
+  await package3mf.delete();
+  await page.getByLabel('Export format').selectOption('stl');
+  await button('Reset scene').click();
+
+  await file.setInputFiles({ name: 'test-contacts.stl', mimeType: 'model/stl', buffer: makeFixture({ size: 12, center: [0, 0, 16] }) });
+  await parts.getByRole('button', { name: /^test-contacts\.stl/ }).waitFor();
+  await button('Manual').click();
+  await page.getByLabel('Overhang angle', { exact: true }).press('Home');
+  await button('Preview supports').click();
+  await report.getByText('No contacts at this angle and gap', { exact: true }).waitFor();
+  await button('Reset support settings').click();
+  await page.getByText('Tree branches', { exact: true }).click();
+  const branch = page.getByLabel('Branch diameter (mm)', { exact: true });
+  await branch.fill('1.0');
+  await branch.press('Enter');
+  assert.ok(await button('Preview supports').isDisabled());
+  await branch.fill('2.0');
+  await branch.press('Enter');
+  await page.getByText('Needle tips', { exact: true }).click();
+  assert.equal(await branch.isVisible(), false, 'only one manual settings drawer stays open');
+  const tip = page.getByLabel('Needle tip diameter (mm)', { exact: true });
+  await tip.fill('0.5');
+  await tip.press('Enter');
+  await button('Preview supports').click();
+  await button('Apply supports').click();
+  await parts.getByRole('button', { name: /^test-contacts-supports\.stl/ }).waitFor();
+  await button('Model').click();
+  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
+  const offset = page.getByRole('group', { name: 'Position offset' }).getByLabel('X (mm)', { exact: true });
+  await offset.fill('1');
+  await offset.press('Enter');
+  assert.equal(await parts.getByRole('listitem').count(), 1, 'moving the parent invalidates the old tree');
+  await button('Undo').click();
+  assert.equal(await parts.getByRole('listitem').count(), 2);
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await button('Reset scene').click();
+
   await file.setInputFiles({ name: 'guided.stl', mimeType: 'model/stl', buffer: makeFixture() });
   await page.getByText('Closed mesh · ready to cut').waitFor();
   await page.keyboard.press('m');
@@ -92,5 +172,40 @@ export async function prototypeWorkflow(page) {
   await page.getByText(/0 zero-area faces · 4 open edges/).waitFor();
   await button('Undo').click();
   await page.getByText(/1 zero-area face · 4 open edges/).waitFor();
-  console.log('PASS Support overlay controls, posed overhang measurement, drawn Local cut, and reversible open cleanup');
+  console.log('PASS auto and manual supports, compact dock, support STL/3MF, drawn Local cut, and reversible open cleanup');
+}
+
+/** Cancel actual routing work on the dense fixture and verify that an immediate retry succeeds. */
+export async function denseSupport(page) {
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const rows = page.getByRole('list', { name: 'Scene parts' }).getByRole('listitem');
+  await page.getByLabel('Viewport detail').selectOption('Fast');
+  await page.getByLabel('Model file').setInputFiles('fixtures/2m.stl');
+  await page.getByText('Closed mesh · ready to cut').waitFor();
+  assert.equal(await page.getByTestId('source-triangles').textContent(), '1,997,568');
+  await button('Support').click();
+  await button('Auto prepare').click();
+  await page.getByText('Measuring overhangs and routing supports around the scene…', { exact: true }).waitFor();
+  await button('Cancel job').click();
+  assert.equal(await rows.count(), 1);
+  assert.equal(await button('Undo').getAttribute('title'), 'Undo add part');
+  assert.equal(await page.getByLabel('Support preview result').count(), 0);
+  const start = performance.now();
+  await button('Auto prepare').click();
+  const report = page.getByLabel('Support preview result').getByText(/contacts reached/);
+  await report.waitFor();
+  const elapsed = ((performance.now() - start) / 1000).toFixed(2);
+  const result = await report.textContent();
+  assert.match(result, /^[1-9]\d* \/ \d+ contacts reached$/);
+  await button('Apply supports').click();
+  assert.equal(await rows.count(), 2);
+  await button('Show export options').click();
+  const pending = page.waitForEvent('download');
+  await page.getByTestId('download-support').click();
+  const download = await pending;
+  const mesh = inspectStl(await readFile(await download.path()));
+  assert.equal(mesh.min[2], 0);
+  assert.ok(mesh.volume > 0 && mesh.degenerateFacets === 0);
+  await download.delete();
+  console.log(`PASS dense support cancellation and retry · ${result} · ${elapsed} s · ${mesh.triangles} output triangles`);
 }

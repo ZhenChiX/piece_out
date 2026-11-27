@@ -69,6 +69,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await page.getByTestId('placement-preview').filter({ hasText: 'Flat face' }).waitFor();
   await page.locator('canvas').click({ position: frontPosition });
   await page.waitForFunction(() => document.querySelector('[aria-label="Undo"]').title === 'Undo place face on plate');
+  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
   const angle = page.getByRole('group', { name: 'Rotation', exact: true }).getByLabel('X (°)', { exact: true });
   assert.ok(Math.abs(Number(await angle.inputValue()) - 90) < 1e-6);
   const placed = await save(page, page.getByTestId('download-source'));
@@ -89,6 +90,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
 
   // Move just one named piece and keep both pieces selected for a single placed export.
   await row(/^seam-positive\.stl/).click();
+  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
   const x = page.getByRole('group', { name: 'Position offset', exact: true }).getByLabel('X (mm)', { exact: true });
   await x.fill('50');
   await x.press('Enter');
@@ -107,6 +109,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await zip.delete();
 
   await button('Reset scene').click();
+  await page.locator('.import-options summary').click();
   await page.getByLabel('Import units').selectOption('inches');
   await open(page, 'reopened.3mf', packed);
   await row(/^seam-negative\.stl/).waitFor();
@@ -271,6 +274,7 @@ export async function denseThreeMf(page) {
   const picker = page.getByLabel('Model file', { exact: true });
   await picker.setInputFiles('fixtures/3m.stl');
   await page.getByText('Closed mesh · ready to cut').waitFor();
+  await page.getByRole('button', { name: 'Show export options' }).click();
   await page.getByLabel('Export format', { exact: true }).selectOption('3mf');
   const start = performance.now();
   const file = await save(page, page.getByRole('button', { name: 'Download 3MF' }));

@@ -20,6 +20,7 @@ function estimatedBytes(scenes: Scene[]): number {
 
 /** Commit atomically and evict the oldest history under either retention limit. */
 export function commitScene(history: History, proposed: Scene, action = 'edit'): History {
+  proposed = withoutStaleSupports(history.present, proposed);
   if (estimatedBytes([proposed]) > SCENE_BYTES) {
     throw new Error('Adding these meshes would exceed the scene memory budget. Remove another large model first.');
   }
@@ -30,6 +31,26 @@ export function commitScene(history: History, proposed: Scene, action = 'edit'):
     evicted = true;
   }
   return { past, present: { ...proposed, action }, future: [], evicted };
+}
+
+/** A generated support is valid only for the geometry and pose it was planned against.
+ * Remove stale linked parts in the same revision so Undo restores the whole assembly. */
+function withoutStaleSupports(previous: Scene, next: Scene): Scene {
+  const prior = new Map(previous.parts.map((part) => [part.id, part]));
+  const proposed = new Map(next.parts.map((part) => [part.id, part]));
+  const parts = next.parts.filter(({ id, supportFor }) => {
+    if (!supportFor) return true;
+    const target = proposed.get(supportFor);
+    if (!target) return false;
+    if (!prior.has(id)) return true;
+    const before = prior.get(supportFor);
+    return before?.asset === target.asset &&
+      before.rotation.every((angle, i) => angle === target.rotation[i]) &&
+      before.translation.every((offset, i) => offset === target.translation[i]);
+  });
+  if (parts.length === next.parts.length) return next;
+  const ids = new Set(parts.map(({ id }) => id));
+  return { ...next, parts, selection: next.selection.filter((id) => ids.has(id)) };
 }
 
 /** Move the current revision without copying mesh buffers. */

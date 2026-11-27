@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadKernel, createSolid } from '../src/mesh/kernel.ts';
+import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
+import { DEFAULT_SUPPORT_SETTINGS } from '../src/mesh/supportSettings.ts';
+import { chooseSupportPose } from '../src/mesh/supportPlacement.ts';
+import { planSupports, buildSupportSolid } from '../src/mesh/supports.ts';
+import { rotationMatrix, transformPoint } from '../src/mesh/transform.ts';
+
+const kernel = await loadKernel();
+
+// A sparse mesh with a large flat underside exercises contact spacing independently of tessellation.
+function box(size, origin) {
+  const cube = kernel.Manifold.cube(size);
+  const shifted = cube.translate(origin);
+  try {
+    const mesh = shifted.getMesh();
+    return readBinaryStl(writeBinaryStl({ positions: mesh.vertProperties, indices: mesh.triVerts }, mesh.numProp), 1);
+  } finally {
+    shifted.delete();
+    cube.delete();
+  }
+}
+
+test('hybrid support shares roots, uses the requested gap, and exports a closed separate mesh', () => {
+  const mesh = box([12, 12, 4], [-6, -6, 14]);
+  const plan = planSupports(mesh, [], DEFAULT_SUPPORT_SETTINGS);
+  assert.ok(plan.stats.supported >= 9);
+  assert.ok(plan.stats.roots > 0 && plan.stats.roots < plan.stats.supported);
+  assert.equal(plan.stats.blocked, 0);
+  const body = buildSupportSolid(kernel, plan.spans);
+  const target = createSolid(kernel, mesh).body;
+  const overlap = kernel.Manifold.intersection([body, target]);
+  try {
+    assert.equal(body.status(), 'NoError');
+    assert.ok(body.volume() > 0);
+    assert.equal(body.boundingBox().min[2], 0);
+    assert.ok(Math.abs(body.boundingBox().max[2] - (14 - DEFAULT_SUPPORT_SETTINGS.zGap)) < 0.0001);
+    assert.ok(overlap.isEmpty());
+    const geometry = body.getMesh();
+    const stl = writeBinaryStl({ positions: geometry.vertProperties, indices: geometry.triVerts }, geometry.numProp);
+    createSolid(kernel, readBinaryStl(stl, 1)).body.delete();
+  } finally {
+    overlap.delete();
+    target.delete();
+    body.delete();
+  }
+});
+
+test('the overhang threshold, swept collision checks, and setting validation govern routing', () => {
+  const mesh = box([8, 8, 3], [-4, -4, 12]);
+  assert.equal(planSupports(mesh, [], { ...DEFAULT_SUPPORT_SETTINGS, overhangAngle: 0 }).stats.candidates, 0);
+  const obstacle = box([30, 30, 11.999], [-15, -15, -0.1]);
+  const blocked = planSupports(mesh, [obstacle], DEFAULT_SUPPORT_SETTINGS).stats;
+  assert.ok(blocked.candidates > 0);
+  assert.equal(blocked.supported, 0);
+  assert.equal(blocked.blocked, blocked.candidates);
+  const barrier = box([30, 30, 0.5], [-15, -15, 5.5]);
+  assert.equal(planSupports(mesh, [barrier], DEFAULT_SUPPORT_SETTINGS).stats.supported, 0);
+  assert.throws(() => planSupports(mesh, [], { ...DEFAULT_SUPPORT_SETTINGS, needleAngle: NaN }), /needle angle/);
+});
+
+test('automatic placement chooses a broad outside face and drops it without moving the XY offset', () => {
+  const boxMesh = box([19, 10, 6], [-9.5, -5, -3]);
+  const original = { id: 'sample', rotation: [37, 28, 11], translation: [15, -8, 22] };
+  const pose = chooseSupportPose(boxMesh, original, DEFAULT_SUPPORT_SETTINGS.overhangAngle);
+  const matrix = rotationMatrix(boxMesh.bounds, pose.rotation, pose.translation);
+  const zs = [];
+  for (let i = 0; i < boxMesh.positions.length; i += 3) {
+    zs.push(transformPoint(matrix, Array.from(boxMesh.positions.subarray(i, i + 3)))[2]);
+  }
+  assert.equal(pose.id, original.id);
+  assert.deepEqual(pose.translation.slice(0, 2), original.translation.slice(0, 2));
+  assert.ok(Math.abs(Math.min(...zs)) < 0.0001);
+  assert.ok(Math.abs(Math.max(...zs) - 6) < 0.0001);
+});

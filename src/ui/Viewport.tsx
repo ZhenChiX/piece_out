@@ -19,6 +19,7 @@ export type Quality = 'Auto' | 'Full' | 'Fast';
 const FULL_PREVIEW_TRIANGLES = 3_000_000;
 const FAST_ORBIT_TRIANGLES = 1_000_000;
 const NEUTRAL = 0xa5aaa5, POSITIVE = 0xc6ad91, NEGATIVE = 0x83a59b, SELECTED = 0x76bad1, HOVER = 0xffc485;
+const SUPPORT = 0x82c994;
 type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; overhang: number | null };
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
 type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
@@ -152,7 +153,7 @@ function highlight(state: ViewState, props: Props): void {
     const view = state.parts.get(part.id);
     if (!view) continue;
     const selected = props.selection.includes(part.id);
-    const base = part.side === 'positive' ? POSITIVE : part.side === 'negative' ? NEGATIVE : NEUTRAL;
+    const base = part.supportFor ? SUPPORT : part.side === 'positive' ? POSITIVE : part.side === 'negative' ? NEGATIVE : NEUTRAL;
     const color = selected ? SELECTED : state.hovered === part.id ? HOVER : base;
     for (const draw of [view.fast, view.full]) {
       draw.material.color.setHex(color);

@@ -17,11 +17,11 @@ Open the address Vite prints. Choose **Load sample**, press **C** to open Cutter
 
 ## Prepare a model
 
-1. Open an STL or 3MF file. **Import units** applies to STL. 3MF reads its own units.
+1. Open an STL or 3MF file. **Import settings** contains the STL units. 3MF reads its own units.
 2. In **Model**, select a part and choose **Place face**. Hover a translucent flat face or envelope plane, then click to place it on the Z = 0 build plate. **Drop to plate** moves the selection vertically.
 3. If a part reports defects, preview **Repair mesh** or **Seal openings**. Review the new topology counts and apply a closed repair or a cleanup that reduces the reported defects.
 4. In **Cutter**, place the plane manually or press **K** and draw across the part. **Draw cut** fits the Local rectangle to the nearest intact section. Review the colored sides and highlighted seam, then apply the cut. **Global** uses the full plane. **Cut open mesh** can cap intact seams in either mode.
-5. In **Support**, use **F** to place a face and **O** to toggle overhang highlights. Measure candidates on a selected part using the current angle. Export individual binary STLs or a named 3MF build.
+5. Select a part in **Support**. **Auto prepare** proposes an orientation and creates a preview with the default overhang, tree, and needle settings. Choose **Manual** to keep the current pose and tune those settings. Review the preview and apply it. Export the part and its supports together in 3MF or as separate binary STLs. [Support controls and print checks](docs/EDITOR-RELEASE.md#hybrid-support-preview)
 
 **Full** is the default viewport detail. Choose **Auto** or **Fast** for smoother navigation on large meshes. Edits and exports always use full geometry. **Home** frames the selection and **I** toggles Solo. The **Shortcuts** panel opens with the controls for the active tool. Click its label to collapse it.
 
@@ -39,6 +39,6 @@ npm run build
 npm run test:browser
 ~~~
 
-The next milestone is a manual hybrid-support pilot with editable contacts and slicer and print verification. Automatic orientation, support suggestions, and advanced mesh operations follow measured results. [Roadmap and acceptance criteria](PROJECT_SPEC.md#roadmap-and-sign-off)
+The Support prototype is on `stress_test_branch`. Layer-aware analysis, editable contacts, and physical print validation are the next Support milestones. [Roadmap and acceptance criteria](PROJECT_SPEC.md#roadmap-and-sign-off)
 
 [Code map](docs/CODE-MAP.md) · [Repository workflow](AGENTS.md) · [Task playbook](CODEX_PLAYBOOK.md) · [Prototype benchmark history](docs/M0-PROTOTYPE.md)

@@ -99,6 +99,7 @@ export async function editorInteractions(page, downloadPieces) {
   await page.getByLabel('Part name').press('Enter');
   await page.getByText('Source file · original.stl').waitFor();
   await page.getByLabel('Viewport detail').selectOption('Fast');
+  await button('Show export options').click();
   const pending = page.waitForEvent('download');
   await page.getByTestId('download-source').click();
   const file = await pending;
@@ -110,6 +111,7 @@ export async function editorInteractions(page, downloadPieces) {
   await drag(page, [0.48, 0.48], [0.54, 0.55]);
   assert.equal(await row.getAttribute('aria-pressed'), 'false');
   await row.click();
+  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
   await button('Frame selection').click();
   await button('Move').click();
   await drag(page, [0.40, 0.55], [0.46, 0.50]);
@@ -183,6 +185,7 @@ export async function editorInteractions(page, downloadPieces) {
   assert.equal(await button('Undo').getAttribute('title'), 'Undo global cut');
 
   await toggleCutPieces(page, shifted, row);
+  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
   const groupX = group('Move group by').getByLabel('X (mm)', { exact: true });
   await groupX.fill('4');
   await groupX.press('Enter');

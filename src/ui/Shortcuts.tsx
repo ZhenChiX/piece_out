@@ -58,7 +58,10 @@ export function Shortcuts({ mode, pickingFace, localAvailable }: {
             </> : <>
               <Shortcut action="Toggle part selection">{shift} <span>+</span> <Mouse button="left" /> Click</Shortcut>
               <Shortcut action="Place face / Drop"><kbd>F</kbd> <span>/</span> <kbd>P</kbd></Shortcut>
-              {support ? <Shortcut action="Highlight / Measure overhangs"><kbd>O</kbd> <span>/</span> <kbd>A</kbd></Shortcut>
+              {support ? <>
+                <Shortcut action="Highlight / Measure overhangs"><kbd>O</kbd> <span>/</span> <kbd>A</kbd></Shortcut>
+                <Shortcut action="Preview / Apply supports">{command} <span>+</span> <kbd>Enter</kbd></Shortcut>
+              </>
                 : <Shortcut action="Repair / Seal"><kbd>H</kbd> <span>/</span> {shift} <span>+</span> <kbd>H</kbd></Shortcut>}
             </>}
           </>}

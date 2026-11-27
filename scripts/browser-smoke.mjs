@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
 import { editorInteractions } from './editor-interactions.mjs';
-import { prototypeWorkflow } from './prototype-workflow.mjs';
+import { denseSupport, prototypeWorkflow } from './prototype-workflow.mjs';
 import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
@@ -146,9 +146,11 @@ async function smoke(browser, origin) {
     await page.keyboard.press('r');
     assert.equal(await page.getByRole('button', { name: 'Rotate', exact: true }).getAttribute('aria-pressed'), 'true');
     await page.keyboard.press('g');
+    await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
     const rotateX = page.getByRole('spinbutton', { name: 'X (°)', exact: true });
     await rotateX.fill('90');
     await rotateX.press('Enter');
+    await page.getByRole('button', { name: 'Show export options' }).click();
     const pending = page.waitForEvent('download');
     await page.getByTestId('download-source').click();
     const exported = await pending;
@@ -192,6 +194,7 @@ async function smoke(browser, origin) {
     const cube = makeFixture({ units: 25.4 });
     await file.setInputFiles({ name: 'cube.stl', mimeType: 'model/stl', buffer: cube });
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
+    await page.locator('.import-options summary').click();
     await page.getByLabel('Import units').selectOption('inches');
     await page.getByRole('button', { name: 'Reopen current file with these units' }).click();
     await page.getByText('40 × 40 × 40 mm', { exact: true }).waitFor();
@@ -444,6 +447,7 @@ try {
     }, { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
 
     if (dense) {
+      await inWorkspace(browser, origin, '/piece_out/', denseSupport);
       await inWorkspace(browser, origin, '/piece_out/', denseRepair);
       await inWorkspace(browser, origin, '/piece_out/', denseThreeMf);
       for (const name of Object.keys(sizes)) {

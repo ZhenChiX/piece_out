@@ -11,9 +11,10 @@ import { suggestCutRegion } from './cutGuide.ts';
 import { measureOverhangs } from './overhang.ts';
 import { meshHealth, repairMesh } from './repair.ts';
 import { sampleStl } from './sample.ts';
-import { readBinaryStl, writeBinaryStl } from './stl.ts';
+import { MAX_COORDINATE_MM, readBinaryStl, writeBinaryStl } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import { platePose } from './placement.ts';
+import { validateSupportSettings } from './supportSettings.ts';
 import { planeFrame, projectedRange, transformCap } from './plane.ts';
 import { rotationMatrix } from './transform.ts';
 import type { CapPlane, ExportFormat, Inspection, Job, MeshAsset, Plane, Source, SplitResult, Target, WorkerReply } from './types.ts';
@@ -167,13 +168,54 @@ function transformPositions(positions: Float32Array, matrix: ReturnType<typeof r
   }
 }
 
-/** Decode one authoritative part and bake its committed XYZ pose in world millimeters. */
-async function posedMesh(target: Target): Promise<ParsedStl> {
-  const mesh = await decode(target.source);
+/** Bake an XYZ pose into a worker-owned copy in world millimeters. Keep source bounds as pivot. */
+function applyPose(mesh: ParsedStl, target: Target): ParsedStl {
   if (target.rotation.some(Boolean) || target.translation.some(Boolean)) {
     transformPositions(mesh.positions, rotationMatrix(mesh.bounds, target.rotation, target.translation));
   }
   return mesh;
+}
+
+async function posedMesh(target: Target): Promise<ParsedStl> {
+  return applyPose(await decode(target.source), target);
+}
+
+/** Generate a separate support asset and validate the exact bytes delivered to slicers. */
+async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise<void> {
+  validateSupportSettings(data.settings);
+  reply({ kind: 'progress', label: data.autoPlace ? 'Choosing an outside face for plate contact…' : 'Reading full-resolution geometry…' });
+  const mesh = await decode(data.target.source);
+  const pose = data.autoPlace ? (await import('./supportPlacement.ts')).chooseSupportPose(mesh, data.target, data.settings.overhangAngle) : {
+    id: data.target.id, rotation: data.target.rotation, translation: data.target.translation,
+  };
+  applyPose(mesh, { ...data.target, ...pose });
+  if (mesh.positions.some((value) => Math.abs(value) > MAX_COORDINATE_MM)) {
+    throw new Error('Move the model closer to the origin before preparing supports.');
+  }
+  reply({ kind: 'progress', label: 'Measuring overhangs and routing supports around the scene…' });
+  const overhang = measureOverhangs(mesh, data.settings.overhangAngle);
+  const obstacles = [];
+  for (const target of data.obstacles) obstacles.push(await posedMesh(target));
+  const { buildSupportSolid, planSupports } = await import('./supports.ts');
+  const { spans, stats } = planSupports(mesh, obstacles, data.settings);
+  let asset: MeshAsset | undefined;
+  if (spans.length) {
+    reply({ kind: 'progress', label: 'Joining branches and checking the support mesh…' });
+    const kernel = await loadKernel(wasmUrl);
+    const body = buildSupportSolid(kernel, spans);
+    try {
+      asset = await fromKernel(body, (modelStem(data.target.name) || 'Part') + '-supports.stl', []);
+      try {
+        createSolid(kernel, await decode(asset.source)).body.delete();
+      } catch (error) {
+        if (!(error instanceof MeshTopologyError)) throw error;
+        throw new Error('Some supports collapsed at STL precision. Try wider spacing or thicker branches.');
+      }
+    } finally {
+      body.delete();
+    }
+  }
+  reply({ kind: 'supported', pose, stats, overhang, asset, autoPlaced: data.autoPlace }, asset ? [asset] : []);
 }
 
 /** Original mm STL bytes are reusable. Scene packages stream posed parts through one writer. */
@@ -215,6 +257,10 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
     if (data.kind === 'overhang') {
       reply({ kind: 'progress', label: 'Measuring overhangs on the full mesh…' });
       reply({ kind: 'overhang', stats: measureOverhangs(await posedMesh(data.target), data.angle) });
+      return;
+    }
+    if (data.kind === 'support') {
+      await previewSupports(data);
       return;
     }
     if (data.kind === 'export') {

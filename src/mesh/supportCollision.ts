@@ -1,0 +1,79 @@
+import { Box3, BufferAttribute, BufferGeometry, DoubleSide, Ray, Vector3 } from 'three';
+import { MeshBVH } from 'three-mesh-bvh';
+import type { IndexedMesh } from './types.ts';
+
+export type SupportSpan = { start: Vector3; end: Vector3; low: number; high: number };
+export const SUPPORT_SIDES = 12;
+const CONTACT_TOLERANCE = 0.000001;
+
+/** Match the cross-section frame used for collision and export. */
+export function spanFrame(start: Vector3, end: Vector3) {
+  const axis = end.clone().sub(start);
+  const length = axis.length();
+  axis.divideScalar(length);
+  const u = (Math.abs(axis.z) > 0.8 ? new Vector3(1, 0, 0) : new Vector3(0, 0, 1)).cross(axis).normalize();
+  return { length, axis, u, v: axis.clone().cross(u) };
+}
+
+/** Clip a triangle against the swept support's convex side and cap planes. This
+ * catches a branch crossing coarse faces even when no mesh vertex is inside it. */
+function intersectsSpan(points: Vector3[], planes: { normal: Vector3; offset: number }[], base: Vector3): boolean {
+  let polygon = points;
+  for (const { normal, offset } of planes) {
+    const distance = (point: Vector3) => (point.x - base.x) * normal.x + (point.y - base.y) * normal.y +
+      (point.z - base.z) * normal.z - offset - CONTACT_TOLERANCE;
+    const distances = polygon.map(distance);
+    if (distances.every((d) => d <= 0)) continue;
+    if (distances.every((d) => d > 0)) return false;
+    const clipped = [];
+    for (let i = 0; i < polygon.length; i++) {
+      const next = (i + 1) % polygon.length;
+      const a = distances[i], b = distances[next];
+      if (a <= 0) clipped.push(polygon[i]);
+      if ((a <= 0) !== (b <= 0)) clipped.push(polygon[i].clone().lerp(polygon[next], a / (a - b)));
+    }
+    polygon = clipped;
+  }
+  return true;
+}
+
+/** Index full posed meshes without changing the winding or remapping source indices.
+ * The collision envelope is conservative and allows a separate XY tree clearance. */
+export function supportCollision(meshes: IndexedMesh[]) {
+  const surfaces = meshes.map(({ positions, indices }) => {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(positions, 3));
+    geometry.setIndex(new BufferAttribute(indices, 1));
+    const bvh = new MeshBVH(geometry, { indirect: true });
+    return { bvh, bounds: bvh.getBoundingBox(new Box3()) };
+  });
+
+  return {
+    footInside(x: number, y: number): boolean {
+      const ray = new Ray(new Vector3(x, y, CONTACT_TOLERANCE), new Vector3(0, 0, 1));
+      return surfaces.some(({ bvh, bounds }) => {
+        if (!bounds.containsPoint(ray.origin)) return false;
+        const first = bvh.raycastFirst(ray, DoubleSide);
+        return Boolean(first?.face && first.face.normal.z > 0);
+      });
+    },
+    hits({ start, end, low, high }: SupportSpan, margin = 0): boolean {
+      const { length, axis, u, v } = spanFrame(start, end);
+      const bounds = new Box3().setFromPoints([start, end]);
+      const radius = Math.max(low, high) + CONTACT_TOLERANCE;
+      bounds.expandByVector(new Vector3(radius + margin, radius + margin, radius));
+      const planes = [{ normal: axis.clone().negate(), offset: 0 }, { normal: axis, offset: length }];
+      for (let i = 0; i < SUPPORT_SIDES; i++) {
+        const angle = 2 * Math.PI * i / SUPPORT_SIDES;
+        const normal = u.clone().multiplyScalar(Math.cos(angle)).addScaledVector(v, Math.sin(angle))
+          .addScaledVector(axis, (low - high) / length);
+        planes.push({ normal, offset: low });
+      }
+      for (const plane of planes) plane.offset += margin * Math.hypot(plane.normal.x, plane.normal.y);
+      return surfaces.some((surface) => bounds.intersectsBox(surface.bounds) && surface.bvh.shapecast({
+        intersectsBounds: (node) => bounds.intersectsBox(node),
+        intersectsTriangle: ({ a, b, c }) => intersectsSpan([a, b, c], planes, start),
+      }));
+    },
+  };
+}

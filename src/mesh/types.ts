@@ -1,3 +1,5 @@
+import type { SupportSettings } from './supportSettings.ts';
+
 /** Mesh geometry and cuts use millimeters. Scene rotations use degrees. */
 export type Vec3 = [number, number, number];
 export type Axis = 'X' | 'Y' | 'Z';
@@ -42,6 +44,7 @@ export type Source = {
 
 export type MeshHealth = { zeroArea: number; boundary: number; nonManifold: number };
 export type OverhangStats = { faces: number; area: number; surfaceArea: number };
+export type SupportStats = { candidates: number; supported: number; blocked: number; roots: number };
 export type RepairReport = {
   removedZeroArea: number;
   removedDuplicates: number;
@@ -66,7 +69,8 @@ export type Inspection = {
 
 export type MeshAsset = { source: Source; inspection: Inspection };
 /** Rotation is XYZ degrees about the source bounds center. Translation is a world-space mm offset. */
-export type ScenePart = { id: string; asset: MeshAsset; rotation: Vec3; translation: Vec3; name: string; originalName: string; side?: 'positive' | 'negative' };
+export type ScenePart = { id: string; asset: MeshAsset; rotation: Vec3; translation: Vec3; name: string; originalName: string;
+  side?: 'positive' | 'negative'; supportFor?: string };
 export type Target = { id: string; source: Source; rotation: Vec3; translation: Vec3; name: string };
 export type PartPose = Pick<Target, 'id' | 'rotation' | 'translation'>;
 /** An outward placement normal and a full-resolution contact point in unposed source mm. */
@@ -83,6 +87,7 @@ export type Job =
   | { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen?: boolean }
   | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[] }
   | { kind: 'overhang'; target: Target; angle: number }
+  | { kind: 'support'; target: Target; obstacles: Target[]; settings: SupportSettings; autoPlace: boolean }
   | { kind: 'repair'; target: Target; seal?: boolean }
   | { kind: 'place'; targets: Target[]; face?: FaceAnchor }
   | { kind: 'export'; targets: Target[]; format?: ExportFormat };
@@ -93,6 +98,7 @@ export type WorkerReply =
   | { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number }
   | { kind: 'guided'; plane: Plane }
   | { kind: 'overhang'; stats: OverhangStats }
+  | { kind: 'supported'; pose: PartPose; stats: SupportStats; overhang: OverhangStats; asset?: MeshAsset; autoPlaced: boolean }
   | { kind: 'repaired'; id: string; asset: MeshAsset; report: RepairReport; seal: boolean }
   | { kind: 'placed'; poses: PartPose[] }
   | { kind: 'exported'; files: File[] }
