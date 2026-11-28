@@ -7,7 +7,8 @@ import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
-import { editorInteractions } from './editor-interactions.mjs';
+import { editorInteractions, openPanel } from './editor-interactions.mjs';
+import { batchSupportWorkflow } from './batch-support-workflow.mjs';
 import { denseSupport, prototypeWorkflow } from './prototype-workflow.mjs';
 import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
@@ -142,11 +143,15 @@ async function smoke(browser, origin) {
     await shortcuts.locator('summary').click();
     await page.getByRole('button', { name: 'Load sample' }).click();
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
+    for (const title of ['Scene', 'Part inspector', 'Transform', 'Export parts']) {
+      const panel = page.locator('summary.panel-title').filter({ hasText: title }).locator('..');
+      assert.equal(await panel.getAttribute('open'), '', title + ' starts expanded');
+    }
     assert.equal(await page.getByTestId('source-triangles').textContent(), '2,432');
     await page.keyboard.press('r');
     assert.equal(await page.getByRole('button', { name: 'Rotate', exact: true }).getAttribute('aria-pressed'), 'true');
     await page.keyboard.press('g');
-    await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
+    await openPanel(page, 'Transform');
     const rotateX = page.getByRole('spinbutton', { name: 'X (°)', exact: true });
     await rotateX.fill('90');
     await rotateX.press('Enter');
@@ -438,12 +443,31 @@ try {
     await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', prototypeWorkflow);
+    await inWorkspace(browser, origin, '/piece_out/', batchSupportWorkflow);
     await inWorkspace(browser, origin, '/', async (page) => {
       await page.getByRole('button', { name: 'Load sample' }).click();
+      await page.getByText('Closed mesh · ready to cut').waitFor();
+      assert.ok(await page.locator('.inspector-scroll').evaluate((dock) => dock.scrollHeight <= dock.clientHeight + 1),
+        'the standard expanded Model panels fit at 1280 × 720');
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
       await page.getByRole('button', { name: 'Local', exact: true }).click();
       assert.ok(await page.evaluate(() => devicePixelRatio === 1.5 && document.documentElement.scrollHeight <= innerHeight &&
         document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight));
+      const shortcuts = page.locator('.shortcut-panel');
+      assert.ok(await shortcuts.evaluate((panel) => {
+        const viewport = document.querySelector('.viewport').getBoundingClientRect();
+        const bounds = panel.getBoundingClientRect();
+        return bounds.top >= viewport.top && bounds.left >= viewport.left &&
+          panel.scrollHeight <= panel.clientHeight + 1 && getComputedStyle(panel).overflowY === 'visible';
+      }), 'all Cutter shortcuts fit at 1280 × 720');
+      await page.setViewportSize({ width: 320, height: 640 });
+      assert.ok(await shortcuts.evaluate((panel) => {
+        const bounds = panel.getBoundingClientRect();
+        const viewportBottom = document.querySelector('.viewport-bottom').getBoundingClientRect();
+        return bounds.top >= viewportBottom.top && bounds.bottom <= viewportBottom.bottom &&
+          bounds.left >= 0 && bounds.right <= innerWidth &&
+          panel.scrollHeight <= panel.clientHeight + 1 && getComputedStyle(panel).overflowY === 'visible';
+      }), 'the full shortcut panel flows below the canvas in narrow windows');
     }, { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
 
     if (dense) {

@@ -17,13 +17,13 @@ Open the address Vite prints. Choose **Load sample**, press **C** to open Cutter
 
 ## Prepare a model
 
-1. Open an STL or 3MF file. **Import settings** contains the STL units. 3MF reads its own units.
-2. In **Model**, select a part and choose **Place face**. Hover a translucent flat face or envelope plane, then click to place it on the Z = 0 build plate. **Drop to plate** moves the selection vertically.
+1. Open an STL or 3MF file. **Units** sets the scale for STL files. 3MF reads its own units.
+2. In **Model**, select a part and choose **Place face**. Hover a translucent flat face or envelope plane, then click to place it on the Z = 0 build plate. **Drop to plate (P)** is beside the viewport tools and moves the selection vertically.
 3. If a part reports defects, preview **Repair mesh** or **Seal openings**. Review the new topology counts and apply a closed repair or a cleanup that reduces the reported defects.
 4. In **Cutter**, place the plane manually or press **K** and draw across the part. **Draw cut** fits the Local rectangle to the nearest intact section. Review the colored sides and highlighted seam, then apply the cut. **Global** uses the full plane. **Cut open mesh** can cap intact seams in either mode.
-5. Select a part in **Support**. **Auto prepare** proposes an orientation and creates a preview with the default overhang, tree, and needle settings. Choose **Manual** to keep the current pose and tune those settings. Review the preview and apply it. Export the part and its supports together in 3MF or as separate binary STLs. [Support controls and print checks](docs/EDITOR-RELEASE.md#hybrid-support-preview)
+5. In **Support**, choose your nozzle and use Shift+click to select multiple models. **Auto prepare** proposes plate poses and routes trees. Choose **Manual** to keep the current poses. Open **Advanced settings** to tune the selected nozzle’s geometry. Review and apply the preview, then export aligned assemblies in 3MF or individual binary STLs. [Support controls and print checks](docs/EDITOR-RELEASE.md#hybrid-support-preview)
 
-**Full** is the default viewport detail. Choose **Auto** or **Fast** for smoother navigation on large meshes. Edits and exports always use full geometry. **Home** frames the selection and **I** toggles Solo. The **Shortcuts** panel opens with the controls for the active tool. Click its label to collapse it.
+**Guide** in the header shows the workflow and the slicer handoff. **Full** is the default viewport detail. Choose **Auto** or **Fast** for smoother navigation on large meshes. Edits and exports always use full geometry. **Home** frames the selection and **I** toggles Solo. The **Shortcuts** panel displays the full list for the active tool and starts open in desktop windows.
 
 Uploads use a 300 MB file limit, roughly six million triangles for binary STL. 3MF packages also have an expansion limit. Formats, repair limits, controls, and benchmark results are in the release guide. [Editor release guide](docs/EDITOR-RELEASE.md)
 

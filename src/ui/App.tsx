@@ -3,21 +3,23 @@ import type { CSSProperties, DragEvent } from 'react';
 import { LARGE_STL_BYTES, MAX_COORDINATE_MM, MAX_OUTPUT_TRIANGLES, stlBytes } from '../mesh/stl.ts';
 import { MAX_MODEL_FILE_BYTES, MODEL_FILE_LIMIT } from '../mesh/budget.ts';
 import { placePlane, planeCenter, planeFrame, projectedRange } from '../mesh/plane.ts';
-import { DEFAULT_SUPPORT_SETTINGS, validateSupportSettings } from '../mesh/supportSettings.ts';
-import type { SupportSettings } from '../mesh/supportSettings.ts';
+import { SUPPORT_PRESETS, validateSupportSettings } from '../mesh/supportSettings.ts';
+import type { SupportNozzle, SupportSettings } from '../mesh/supportSettings.ts';
 import { centerOf, rotationMatrix, transformPoint } from '../mesh/transform.ts';
 import { RegionFields, VectorFields } from './InspectorFields.tsx';
 import type { CutStroke, Pose, Tool } from './viewportTools.ts';
 import type { Axis, ExportFormat, FaceAnchor, Job, MeshAsset, OverhangStats, PartPose, Plane, RepairReport, ScenePart, SupportStats, Vec3 } from '../mesh/types.ts';
+import { ControlTooltip, hint } from './ControlTooltip.tsx';
 import { Icon } from './Icon.tsx';
+import { WorkflowGuide } from './WorkflowGuide.tsx';
 import { Shortcuts } from './Shortcuts.tsx';
 import { SupportTools } from './SupportTools.tsx';
-import type { SupportProfile } from './SupportTools.tsx';
+import type { SupportPlacement } from './SupportTools.tsx';
 import { Viewport } from './Viewport.tsx';
 import type { Quality } from './Viewport.tsx';
 import { previewColors } from './surfaceOverlay.ts';
 import {
-  cleanNumber, commitScene, emptyScene, fitPlane, fitRegion, initialHistory, newPart,
+  cleanNumber, commitScene, emptyScene, exportableParts, fitPlane, fitRegion, initialHistory, newPart,
   restoreScene, sceneBounds, targetOf,
 } from './scene.ts';
 import type { Scene } from './scene.ts';
@@ -27,7 +29,18 @@ const axes: Axis[] = ['X', 'Y', 'Z'];
 const unitScales = { millimeters: 1, inches: 25.4 } as const;
 type Unit = keyof typeof unitScales;
 type RepairProposal = { id: string; asset: MeshAsset; report: RepairReport; seal: boolean };
-type SupportProposal = { pose: PartPose; part?: ScenePart; stats: SupportStats; autoPlaced: boolean };
+type PreparedSupport = { pose: PartPose; part?: ScenePart; stats: SupportStats; name: string };
+type SupportProposal = { results: PreparedSupport[]; stats: SupportStats; autoPlaced: boolean; hasTrees: boolean };
+
+/** Preview and commit the same whole batch, replacing old support links by model ID. */
+function withPreparedSupports(parts: ScenePart[], results: PreparedSupport[]): ScenePart[] {
+  const poses = new Map(results.map(({ pose }) => [pose.id, pose]));
+  return [
+    ...parts.filter(({ supportFor }) => !supportFor || !poses.has(supportFor))
+      .map((part) => poses.has(part.id) ? { ...part, ...poses.get(part.id) } : part),
+    ...results.flatMap(({ part }) => part ? [part] : []),
+  ];
+}
 type Mode = 'model' | 'cutter' | 'support';
 const toolControls = {
   move: { label: 'Move', key: 'G' }, rotate: { label: 'Rotate', key: 'R' },
@@ -111,8 +124,9 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   const [repair, setRepair] = useState<RepairProposal | null>(null);
   const [showOverhangs, setShowOverhangs] = useState(true);
-  const [supportProfile, setSupportProfile] = useState<SupportProfile>('automatic');
-  const [manualSupportSettings, setManualSupportSettings] = useState(DEFAULT_SUPPORT_SETTINGS);
+  const [supportPlacement, setSupportPlacement] = useState<SupportPlacement>('automatic');
+  const [supportNozzle, setSupportNozzle] = useState<SupportNozzle>('0.4');
+  const [supportOverrides, setSupportOverrides] = useState<Partial<Record<SupportNozzle, SupportSettings>>>({});
   const [overhangStats, setOverhangStats] = useState<OverhangStats | null>(null);
   const [supportProposal, setSupportProposal] = useState<SupportProposal | null>(null);
   const { parts, selection, cut } = history.present;
@@ -121,19 +135,19 @@ export function App() {
   const model = active?.asset.inspection;
   const imported = active?.asset.source.imported;
   const solids = useMemo(() => solidParts(selected), [selected]);
-  const exportable = parts.filter(({ id, asset, supportFor }) => (selection.includes(id) ||
-    supportFor && selection.includes(supportFor)) && (asset.inspection.volume !== null || asset.source.openCut));
+  const exportable = useMemo(() => exportableParts(parts, selection), [parts, selection]);
   const openTarget = active && !solids.length ? active : null;
   const canLocal = solids.length === 1 || Boolean(openTarget);
   const invalidCount = selected.length - solids.length;
   const activeRepair = repair && repair.id === active?.id ? repair : null;
   const canApplyRepair = repairImproves(active, activeRepair);
   const support = mode === 'support';
-  const supportTarget = support && active && !active.supportFor ? active : null;
-  const supportSettings = supportProfile === 'automatic' ? DEFAULT_SUPPORT_SETTINGS : manualSupportSettings;
+  const supportTargets = support ? selected.filter((part) => !part.supportFor) : [];
+  const supportTarget = supportTargets.length === 1 ? supportTargets[0] : null;
+  const supportSettings = supportOverrides[supportNozzle] ?? SUPPORT_PRESETS[supportNozzle].settings;
   const overhangAngle = supportSettings.overhangAngle;
-  const activeSupport = supportProposal && supportProposal.pose.id === supportTarget?.id ? supportProposal : null;
-  const supportReview = activeSupport && (activeSupport.part || activeSupport.autoPlaced) ? activeSupport : null;
+  const activeSupport = support && supportTargets.length ? supportProposal : null;
+  const supportReview = activeSupport && (activeSupport.hasTrees || activeSupport.autoPlaced) ? activeSupport : null;
   const supportSettingsProblem = useMemo(() => {
     try {
       validateSupportSettings(supportSettings);
@@ -461,41 +475,55 @@ export function App() {
     });
   }
 
-  /** The worker owns orientation and routing. Preview keeps the saved scene available for discard. */
+  /** Send all selected models as one job. Worker errors and cancellation preserve the scene. */
   function prepareSupports(): void {
-    if (!supportTarget || editingLocked || activeRepair || supportSettingsProblem) return;
-    const autoPlace = supportProfile === 'automatic';
+    if (!supportTargets.length || editingLocked || activeRepair || supportSettingsProblem) return;
+    const autoPlace = supportPlacement === 'automatic';
     setPickingFace(false);
     setOverhangStats(null);
     setSupportProposal(null);
     if (autoPlace) setShowOverhangs(true);
-    const obstacles = parts.filter((part) => part.id !== supportTarget.id && part.supportFor !== supportTarget.id);
-    jobs.start({ kind: 'support', target: targetOf(supportTarget), obstacles: obstacles.map(targetOf), settings: supportSettings, autoPlace }, (reply) => {
+    const ids = new Set(supportTargets.map(({ id }) => id));
+    const obstacles = parts.filter(({ id, supportFor }) => !ids.has(id) && !(supportFor && ids.has(supportFor)));
+    const input = (part: ScenePart) => ({ ...targetOf(part), closed: part.asset.inspection.volume !== null });
+    jobs.start({
+      kind: 'support', targets: supportTargets.map(input), obstacles: obstacles.map(input), settings: supportSettings, autoPlace,
+    }, (reply) => {
       if (reply.kind !== 'supported') return;
-      setOverhangStats(reply.overhang);
-      setSupportProposal({
-        stats: reply.stats,
-        pose: reply.pose,
-        autoPlaced: reply.autoPlaced,
-        part: reply.asset && { ...newPart(reply.asset), supportFor: reply.pose.id },
+      const overhang: OverhangStats = { faces: 0, area: 0, surfaceArea: 0 };
+      const stats: SupportStats = { candidates: 0, supported: 0, blocked: 0, roots: 0 };
+      const results = reply.results.map((result, i) => {
+        overhang.faces += result.overhang.faces;
+        overhang.area += result.overhang.area;
+        overhang.surfaceArea += result.overhang.surfaceArea;
+        stats.candidates += result.stats.candidates;
+        stats.supported += result.stats.supported;
+        stats.blocked += result.stats.blocked;
+        stats.roots += result.stats.roots;
+        return {
+          name: supportTargets[i].name,
+          stats: result.stats,
+          pose: result.pose,
+          part: result.asset && { ...newPart(result.asset), supportFor: result.pose.id },
+        };
       });
+      setOverhangStats(overhang);
+      setSupportProposal({ stats, results, autoPlaced: reply.autoPlaced, hasTrees: results.some(({ part }) => Boolean(part)) });
       if (reply.autoPlaced) setFrame((value) => value + 1);
     });
   }
 
-  /** Accept orientation and its generated part as one edit, replacing any previous tree. */
+  /** Accept the poses and separate trees as one undo entry. */
   function applySupports(proposal: SupportProposal): void {
     if (busy) return;
     const scene = historyRef.current.present;
-    const updated = scene.parts.filter((part) => part.supportFor !== proposal.pose.id)
-      .map((part) => part.id === proposal.pose.id ? { ...part, ...proposal.pose } : part);
-    if (proposal.part) updated.push(proposal.part);
-    if (!commit({ ...scene, parts: updated }, proposal.part ? 'apply hybrid supports' : 'apply automatic placement')) return;
+    const updated = withPreparedSupports(scene.parts, proposal.results);
+    if (!commit({ ...scene, parts: updated }, proposal.hasTrees ? 'apply hybrid supports' : 'apply automatic placement')) return;
     setOverhangStats(overhangStats);
     const { supported, blocked } = proposal.stats;
     jobs.setNotice({
       kind: 'info',
-      text: proposal.part ? quantity(supported, 'support contact') + ' applied.' +
+      text: proposal.hasTrees ? quantity(supported, 'support contact') + ' applied.' +
         (blocked ? ' Review ' + quantity(blocked, 'unreachable contact') + ' in your slicer.' : '') :
         'Automatic placement applied. ' + (blocked ? 'Review unreachable contacts in your slicer.' : 'No supports were generated.'),
     });
@@ -517,7 +545,7 @@ export function App() {
   /** Keep edit shortcuts out of text and numeric fields. */
   useEffect(() => {
     function onKey(event: KeyboardEvent): void {
-      if (event.repeat || event.target instanceof HTMLElement &&
+      if (document.querySelector('#workflow-guide:popover-open') || event.repeat || event.target instanceof HTMLElement &&
           (event.target.closest('input, select, textarea, [contenteditable]'))) return;
       const key = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y')) {
@@ -575,12 +603,7 @@ export function App() {
   const shownParts = useMemo(() => {
     let visible = solo && selection.length ? parts.filter(({ id, supportFor }) =>
       selection.includes(id) || Boolean(supportFor && selection.includes(supportFor))) : parts;
-    if (supportReview) {
-      const { pose, part } = supportReview;
-      visible = visible.filter((item) => item.supportFor !== pose.id)
-        .map((item) => item.id === pose.id ? { ...item, ...pose } : item);
-      if (part) visible.push(part);
-    }
+    if (supportReview) visible = withPreparedSupports(visible, supportReview.results);
     return activeRepair ? visible.map((part) => part.id === activeRepair.id ? { ...part, asset: activeRepair.asset } : part) : visible;
   }, [solo, selection, parts, activeRepair, supportReview]);
   const outputs = parts.filter((part) => cut?.outputs.includes(part.id));
@@ -599,6 +622,17 @@ export function App() {
     : invalidCount
       ? invalidCount + (invalidCount === 1 ? ' selected part needs repair and will be skipped.' : ' selected parts need repair and will be skipped.')
       : !cutReady ? 'Place the plane inside the selection and give the region positive dimensions.' : '';
+  const supportAction = supportReview ? <div className="repair-actions">
+    <button type="button" className="button secondary" onClick={discardSupports}>Discard preview</button>
+    <button type="button" className="button primary" {...hint('Commit the preview to the scene as one undoable edit.')} onClick={() => applySupports(supportReview)}>
+      {supportReview.hasTrees ? 'Apply supports' : 'Apply placement'}
+    </button>
+  </div> : <button type="button" className="button primary" disabled={busy || !supportTargets.length || Boolean(supportSettingsProblem)}
+    {...hint(supportPlacement === 'automatic' ? 'Preview suggested poses and support trees.' : 'Preview support trees at the current poses.')}
+    onClick={prepareSupports}><Icon name="support" />
+    {supportPlacement === 'automatic' ? 'Auto prepare' : 'Preview supports'}<Icon name="arrow" size={16} />
+  </button>;
+
   /** Keep the dock usable while reserving at least half of the desktop for the canvas. */
   function resizeDock(width: number): void {
     setDockWidth(Math.round(Math.max(285, Math.min(width, Math.min(580, window.innerWidth * 0.46)))));
@@ -621,7 +655,8 @@ export function App() {
               {label}{available > 0 && <span className="history-name">{action}</span>}</button>;
           })}
         </div>
-        <span className="privacy"><Icon name="lock" size={14} /> Local processing</span>
+        <span className="privacy" {...hint('Files and mesh processing stay on this device.')}><Icon name="lock" size={14} /> Local processing</span>
+        <WorkflowGuide />
       </header>
       <main className="workspace">
         <div className="workbench" style={{ '--dock-width': dockWidth && dockWidth + 'px' } as CSSProperties}>
@@ -638,21 +673,22 @@ export function App() {
             <div className="viewport-top">
               <div className="focus-modes" role="group" aria-label="Mouse focus">
                 <button type="button" data-mode="model" aria-pressed={mode === 'model'} disabled={editingLocked}
-                  title="Model (M)" onClick={() => switchMode('model')}><Icon name="model" size={16} /> Model</button>
+                  {...hint('Select, move, and inspect model parts. Shortcut M.')} onClick={() => switchMode('model')}><Icon name="model" size={16} /> Model</button>
                 <button type="button" data-mode="cutter" aria-pressed={cutter} disabled={!canEnterCutter}
-                  title="Toggle cutting tool (C)" onClick={toggleCutter}><Icon name="cut" size={16} /> Cutter</button>
+                  {...hint('Set up a cutting plane for the selected models. Shortcut C.')} onClick={toggleCutter}><Icon name="cut" size={16} /> Cutter</button>
                 <button type="button" data-mode="support" aria-pressed={support} disabled={editingLocked}
-                  title="Support (T)" onClick={() => switchMode('support')}><Icon name="support" size={16} /> Support</button>
+                  {...hint('Inspect overhangs and prepare support trees. Shortcut T.')} onClick={() => switchMode('support')}><Icon name="support" size={16} /> Support</button>
               </div>
               <div className="view-actions">
-                <button type="button" className="icon-button" aria-label="Show export options" title="Export selected parts"
+                <button type="button" className="icon-button" aria-label="Show export options" {...hint('Open the download controls for the selected parts.')}
                   disabled={editingLocked || !canExport} onClick={showExportOptions}><Icon name="download" size={17} /></button>
-                <button type="button" className="icon-button" aria-label="Solo selection" title="Solo selection (I)"
+                <button type="button" className="icon-button" aria-label="Solo selection" {...hint('Hide unselected parts from the viewport. Shortcut I.')}
                   disabled={!selection.length || busy} aria-pressed={solo} onClick={() => setSolo(!solo)}><Icon name="solo" size={17} /></button>
-                <button type="button" className="icon-button" title="Frame selection (Home)" aria-label="Frame selection"
+                <button type="button" className="icon-button" aria-label="Frame selection"
+                  {...hint('Fit the camera to the selection, or to the scene when nothing is selected. Shortcut Home.')}
                   onClick={() => setFrame((value) => value + 1)}><Icon name="frame" size={17} /></button>
-                <label className="quality-control" title="Viewport detail only. Edits and exports use the full mesh.">Detail
-                  <select aria-label="Viewport detail" value={quality} onChange={(event) => setQuality(event.target.value as Quality)}>
+                <label className="quality-control">Detail
+                  <select aria-label="Viewport detail" {...hint('Change drawing detail for smoother navigation. Edits and exports use the full mesh.')} value={quality} onChange={(event) => setQuality(event.target.value as Quality)}>
                     <option>Auto</option><option>Full</option><option>Fast</option>
                   </select>
                 </label>
@@ -667,13 +703,20 @@ export function App() {
               {(['move', 'rotate', ...(cutter ? ['size', 'draw'] as const : [])] as const).map((item) => {
                 const { label, key } = toolControls[item];
                 return <button type="button" key={item} aria-label={label} aria-pressed={tool === item && !pickingFace}
-                  title={item === 'size' ? 'Size the Local cutter (S)' : label + ' (' + key + ')'}
+                  {...hint((item === 'move' ? (cutter ? 'Drag to move the cutting plane.' : 'Drag to move selected parts.')
+                    : item === 'rotate' ? (cutter ? 'Drag to tilt the cutting plane.' : 'Drag to rotate selected parts.')
+                    : item === 'size' ? 'Drag to resize the Local rectangle.' : 'Draw over a model to fit a Local cut to a nearby seam.')
+                    + ' Shortcut ' + key + '.')}
                   disabled={busy || item === 'size' && !canLocal || item === 'draw' && !active}
                   onClick={() => chooseTool(item)}><Icon name={item} size={16} />{label}<kbd>{key}</kbd></button>;
               })}
               {!cutter && active && <button type="button" aria-pressed={pickingFace}
-                title="Align a surface or envelope plane with the build plate (F)" disabled={busy} onClick={togglePlaceFace}>
+                {...hint('Pick a surface to face the build plate. Shortcut F.')} disabled={busy} onClick={togglePlaceFace}>
                 <Icon name="plate" size={16} /> Place face <kbd aria-hidden="true">F</kbd>
+              </button>}
+              {!cutter && <button type="button" disabled={busy} aria-keyshortcuts="P"
+                {...hint('Bring the lowest point of the selection to the plate. Shortcut P.')} onClick={() => placeParts()}>
+                <Icon name="drop" size={16} /> Drop to plate <kbd aria-hidden="true">P</kbd>
               </button>}
             </div>}
             {!parts.length && <div className="empty-stage">
@@ -687,9 +730,9 @@ export function App() {
             </div>}
             {(activeRepair || supportReview || jobs.progress || jobs.notice) && <div className="viewport-feedback">
               {activeRepair && <p className="viewport-notice">Repair preview</p>}
-              {supportReview && <p className="viewport-notice">{supportReview.part ? 'Support preview' : 'Placement preview'}</p>}
+              {supportReview && <p className="viewport-notice">{supportReview.hasTrees ? 'Support preview' : 'Placement preview'}</p>}
               {jobs.progress && <div className="job-progress"><p role="status">{jobs.progress}</p>
-                <button type="button" className="text-button" onClick={jobs.cancel}>Cancel job</button></div>}
+                <button type="button" className="text-button" onClick={jobs.cancel} {...hint('Stop the current job and keep the last applied scene.')}>Cancel job</button></div>}
               {jobs.notice && <p className={`notice ${jobs.notice.kind}`} role={jobs.notice.kind === 'error' ? 'alert' : 'status'}>{jobs.notice.text}</p>}
             </div>}
             {dragging && <div className="drop-message">Drop a model</div>}
@@ -703,6 +746,7 @@ export function App() {
           <div role="separator" tabIndex={0} aria-label="Inspector width" aria-orientation="vertical"
             aria-valuemin={285} aria-valuemax={Math.floor(Math.min(580, window.innerWidth * 0.46))}
             aria-valuenow={dockWidth ?? dock.current?.clientWidth ?? 340} className="dock-grip"
+            {...hint('Drag or use the arrow keys to resize the tool panel.')}
             onPointerDown={(event) => { if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId); }}
             onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId) && dock.current)
               resizeDock(dock.current.getBoundingClientRect().right - event.clientX); }}
@@ -715,30 +759,52 @@ export function App() {
             }} />
           <aside ref={dock} className="sidebar" aria-label="Mesh tools">
             <div ref={dockContent} className="inspector-scroll">
-            <section className="tool-panel scene-panel" aria-labelledby="scene-heading">
-              <h2 id="scene-heading"><Icon name="layers" /> Scene <small>{parts.length} {parts.length === 1 ? 'part' : 'parts'}</small></h2>
+            {support && <SupportTools placement={supportPlacement} nozzle={supportNozzle} settings={supportSettings} disabled={editingLocked}
+              targetCount={supportTargets.length} hasDefects={supportTargets.some((part) => Boolean(part.asset.inspection.problem))}
+              settingsProblem={supportSettingsProblem} showOverhangs={showOverhangs}
+              measurement={overhangStats} draft={activeSupport?.stats ?? null} results={activeSupport?.results ?? []}
+              action={activeRepair ? null : supportAction}
+              onPlacement={(placement) => {
+                if (placement === supportPlacement) return;
+                setSupportPlacement(placement);
+                discardSupports();
+              }}
+              onNozzle={(nozzle) => {
+                if (nozzle === supportNozzle) return;
+                setSupportNozzle(nozzle);
+                discardSupports();
+              }}
+              onChange={(settings) => {
+                setSupportOverrides((overrides) => ({ ...overrides, [supportNozzle]: settings }));
+                discardSupports();
+              }}
+              onHighlight={setShowOverhangs} onMeasure={inspectOverhangs} />}
+            <details className="tool-panel collapsible-panel scene-panel" open>
+              <summary className="panel-title"><Icon name="layers" /> Scene <small>{parts.length} {parts.length === 1 ? 'part' : 'parts'}</small></summary>
               <input ref={picker} type="file" className="sr-only" tabIndex={-1} accept=".stl,.3mf" aria-label="Model file"
                 disabled={editingLocked} onChange={(event) => {
                   const file = event.target.files?.[0];
                   if (file) openFile(file);
                   event.target.value = '';
                 }} />
-              <div className="scene-actions">
-                <button type="button" className="button secondary" disabled={editingLocked} onClick={() => picker.current?.click()}>
-                  <Icon name="upload" /> Open model
-                </button>
-                <button type="button" className="button secondary" disabled={editingLocked}
-                  onClick={() => add({ kind: 'sample' })}>Add sample</button>
+              <div className="scene-import">
+                <div className="scene-actions">
+                  <button type="button" className="button secondary" disabled={editingLocked} onClick={() => picker.current?.click()}>
+                    <Icon name="upload" /> Open model
+                  </button>
+                  <button type="button" className="button secondary" disabled={editingLocked}
+                    {...hint('Add the example model to the current scene.')} onClick={() => add({ kind: 'sample' })}>Add sample</button>
+                </div>
+                <details className="import-options">
+                  <summary aria-label="Import settings" {...hint('Choose import units and view file limits.')}>Units <small>{units === 'millimeters' ? 'mm' : 'in'}</small></summary>
+                  <label className="field">Import units
+                    <select value={units} {...hint('Choose the scale for STL files. 3MF supplies its own units.')} disabled={editingLocked} onChange={(event) => setUnits(event.target.value as Unit)}>
+                      <option value="millimeters">Millimeters (mm)</option><option value="inches">Inches (in)</option>
+                    </select>
+                  </label>
+                  <p className="tool-note import-note">STL and 3MF · {MODEL_FILE_LIMIT} per file. About {stlMillions} million triangles in a binary STL.</p>
+                </details>
               </div>
-              <details className="import-options">
-                <summary>Import settings <small>{units === 'millimeters' ? 'mm' : 'in'}</small></summary>
-                <label className="field" title="Assumed units for STL. 3MF uses the units in the file.">Import units
-                  <select value={units} disabled={editingLocked} onChange={(event) => setUnits(event.target.value as Unit)}>
-                    <option value="millimeters">Millimeters (mm)</option><option value="inches">Inches (in)</option>
-                  </select>
-                </label>
-                <p className="tool-note import-note">STL and 3MF · {MODEL_FILE_LIMIT} per file. About {stlMillions} million triangles in a binary STL.</p>
-              </details>
               {history.evicted && <p className="tool-note">Older actions were dropped from history.</p>}
               {parts.length > 0 && <ul className="parts-list" aria-label="Scene parts">{parts.map((part) =>
                 <li key={part.id}><button type="button" title={part.name} disabled={editingLocked}
@@ -751,19 +817,12 @@ export function App() {
                 {selection.length > 0 && <button type="button" className="text-button" disabled={editingLocked}
                   onClick={() => select(null)}>Clear selection</button>}
                 <button type="button" className="text-button" disabled={editingLocked || !selected.length} onClick={() => remove(false)}>Delete selected</button>
-                <button type="button" className="text-button" disabled={editingLocked} onClick={() => remove(true)}>Reset scene</button>
+                <button type="button" className="text-button" disabled={editingLocked} {...hint('Clear every part from the scene. Undo restores it.')} onClick={() => remove(true)}>Reset scene</button>
               </div>}
-            </section>
-            {support && <SupportTools profile={supportProfile} settings={supportSettings} disabled={editingLocked}
-              hasTarget={Boolean(supportTarget)} hasDefects={Boolean(supportTarget?.asset.inspection.problem)}
-              settingsProblem={supportSettingsProblem} showOverhangs={showOverhangs}
-              measurement={overhangStats} draft={activeSupport?.stats ?? null}
-              onProfile={(profile) => { setSupportProfile(profile); discardSupports(); }}
-              onChange={(settings) => { setManualSupportSettings(settings); discardSupports(); }}
-              onHighlight={setShowOverhangs} onMeasure={inspectOverhangs} />}
-            {!cutter && active && <details key={mode} className="tool-panel collapsible-panel" open={!support}>
+            </details>
+            {!cutter && active && <details key={mode} className="tool-panel collapsible-panel" open={!support || Boolean(model?.problem)}>
               <summary className="panel-title"><Icon name="model" /> Part inspector</summary>
-              <label className="field">Part name
+              <label className="field part-name-field">Part name
                 <input key={active.id + ':' + active.name} defaultValue={active.name} disabled={editingLocked} maxLength={170}
                   onBlur={(event) => {
                     const name = event.currentTarget.value;
@@ -789,12 +848,14 @@ export function App() {
                 {model.readMs > 0 && <small data-testid="import-timing">Read {durationFormat.format(model.readMs / 1_000)} s · Prepare {durationFormat.format(model.prepareMs / 1_000)} s</small>}
                 {imported?.unitsFile && imported.millimetersPerUnit !== unitScales[units] &&
                   <button type="button" className="text-button" disabled={editingLocked}
+                    {...hint('Read the original STL again at the selected unit scale.')}
                     onClick={() => openFile(imported.unitsFile!, active.id)}>Reopen current file with these units</button>}
                 {model.problem && !activeRepair && <button type="button" className="button secondary repair-button" disabled={editingLocked}
+                  {...hint('Preview cleanup for damaged faces, winding, or small gaps. Shortcut H.')}
                   onClick={() => previewRepair(active)}>Repair mesh</button>}
                 {model.problem && (!activeRepair || activeRepair.asset.inspection.problem && !activeRepair.seal) &&
                   <button type="button" className="button secondary repair-button" disabled={editingLocked}
-                    title="Preview patches over larger planar gaps or small folded openings"
+                    {...hint('Preview patches over larger planar gaps or small folded openings. Shortcut Shift+H.')}
                     onClick={() => previewRepair(active, true)}>Seal openings</button>}
                 {activeRepair && <div className="repair-summary" aria-label="Repair preview">
                   <p>Removed {quantity(activeRepair.report.removedZeroArea, 'zero-area face')} and {quantity(activeRepair.report.removedDuplicates, 'duplicate')}.
@@ -811,31 +872,33 @@ export function App() {
                 </details>}
               </div>}
             </details>}
-            {!cutter && selected.length > 0 && !activeRepair && <details className="tool-panel collapsible-panel">
+            {!cutter && selected.length > 0 && !activeRepair && <details key={'transform-' + mode} className="tool-panel collapsible-panel" open={!support}>
               <summary className="panel-title"><Icon name={tool === 'rotate' ? 'rotate' : 'move'} /> Transform
                 <small>{active ? 'World space' : selected.length + ' selected'}</small></summary>
               {active ? <>
-                <VectorFields label="Position offset" unit="mm" value={active.translation} disabled={editingLocked}
+                <VectorFields label="Position offset" help="Move from the part’s imported position along the scene axes." unit="mm" value={active.translation} disabled={editingLocked}
                   onChange={(translation) => applyPoses([{ ...active, translation }], 'move part')} />
-                <VectorFields label="Rotation" unit="°" value={active.rotation} disabled={editingLocked}
+                <VectorFields label="Rotation" help="Rotate the part about the center of its source bounds." unit="°" value={active.rotation} disabled={editingLocked}
                   onChange={(rotation) => applyPoses([{ ...active, rotation }], 'rotate part')} />
               </> : <VectorFields
-                label="Move group by" unit="mm" value={[0, 0, 0]} disabled={editingLocked}
+                label="Move group by" help="Add the same world-space offset to every selected part." unit="mm" value={[0, 0, 0]} disabled={editingLocked}
                 onChange={(delta) => applyPoses(selected.map((part) => ({ ...part,
                   translation: part.translation.map((v, i) => v + delta[i]) as Vec3 })), 'move parts')} />}
-              <div className="part-commands"><button type="button" className="text-button" disabled={editingLocked} title="Drop to plate (P)"
-                onClick={() => placeParts()}>Drop to plate</button>
-                <label className="plane-visibility"><input type="checkbox" checked={snap} disabled={editingLocked}
+              <div className="part-commands">
+                <label className="plane-visibility"><input type="checkbox" {...hint('Snap viewport moves to 1 mm and rotations to 15 degrees.')} checked={snap} disabled={editingLocked}
                 onChange={(event) => setSnap(event.target.checked)} /> Snap 1 mm / 15°</label>
                 <button type="button" className="text-button" disabled={editingLocked || !selected.some((p) => [...p.rotation, ...p.translation].some(Boolean))}
+                  {...hint('Restore the selected parts’ original positions and rotations.')}
                   onClick={() => applyPoses(selected.map((p) => ({ id: p.id, translation: [0, 0, 0], rotation: [0, 0, 0] })), 'reset transform')}>Reset transform</button>
               </div>
             </details>}
-            {cutter && <section className="tool-panel" aria-labelledby="plane-heading">
-              <h2 id="plane-heading"><Icon name="cut" /> Cutting plane <small>{openTarget ? 'Surface cut' : solids.length + (solids.length === 1 ? ' target' : ' targets')}</small></h2>
+            {cutter && <details className="tool-panel collapsible-panel cutter-panel" open>
+              <summary className="panel-title"><Icon name="cut" /> Cutting plane <small>{openTarget ? 'Surface cut' : solids.length + (solids.length === 1 ? ' target' : ' targets')}</small></summary>
               <div className="segmented axis-buttons cut-modes" role="group" aria-label="Cut scope">
-                <button type="button" disabled={busy} aria-pressed={!plane.region} onClick={() => setCutScope(false)}>Global</button>
-                <button type="button" disabled={busy || !canLocal} aria-pressed={Boolean(plane.region)} onClick={() => setCutScope(true)}>Local</button>
+                <button type="button" disabled={busy} aria-pressed={!plane.region}
+                  {...hint('Extend the plane through every targeted part.')} onClick={() => setCutScope(false)}>Global</button>
+                <button type="button" disabled={busy || !canLocal} aria-pressed={Boolean(plane.region)}
+                  {...hint('Detach one piece whose full cut seam fits inside the rectangle.')} onClick={() => setCutScope(true)}>Local</button>
               </div>
               <p className="tool-note scope-note">{plane.region ? 'Enclose a complete seam with the four corner handles.' : 'The plane extends through every targeted part.'}</p>
               {showPlane && tool !== 'draw' && <p className="overlay-key" aria-label="Cut preview colors">
@@ -846,18 +909,19 @@ export function App() {
               <span id="axis-label" className="field-label">Axis preset</span>
               <div className="segmented axis-buttons" role="group" aria-labelledby="axis-label">
                 {axes.map((axis) => <button type="button" key={axis} onClick={() => setPlane(fitPlane(bounds, axis, plane.region))}
-                  disabled={!bounds || busy} aria-pressed={!tilted && plane.axis === axis}>{axis}</button>)}
+                  disabled={!bounds || busy} aria-pressed={!tilted && plane.axis === axis}
+                  {...hint('Align the plane perpendicular to the ' + axis + ' axis.')}>{axis}</button>)}
               </div>
               <label className="field position">Position (mm)
-                <input type="number" step="any" disabled={!bounds || busy}
+                <input type="number" step="any" disabled={!bounds || busy} {...hint('Set the plane offset along its normal.')}
                   value={Number.isFinite(plane.offset) ? cleanNumber(plane.offset) : ''}
                   onChange={(event) => setPlane({ ...plane, offset: event.target.valueAsNumber })} />
               </label>
               {bounds && high > low && <input className="range" type="range" aria-label="Plane position"
-                min={low} max={high} step={(high - low) / 1000}
+                {...hint('Move the plane through the selection along its normal.')} min={low} max={high} step={(high - low) / 1000}
                 value={Number.isFinite(plane.offset) ? plane.offset : (low + high) / 2}
                 disabled={busy} onChange={(event) => setPlane({ ...plane, offset: event.target.valueAsNumber })} />}
-              <VectorFields label="Orientation from preset" unit="°" value={plane.rotation ?? [0, 0, 0]}
+              <VectorFields label="Orientation from preset" help="Tilt the cutting plane from the selected axis preset." unit="°" value={plane.rotation ?? [0, 0, 0]}
                 disabled={!bounds || !Number.isFinite(plane.offset) || busy}
                 onChange={(rotation) => bounds && setPlane(placePlane(plane, planeCenter(plane, bounds), rotation))} />
               {plane.region && <RegionFields region={plane.region} axis={plane.axis} tilted={tilted}
@@ -865,10 +929,11 @@ export function App() {
                 onFit={() => setPlane({ ...plane, region: fitRegion(bounds, plane, plane.region?.side) })} />}
               <div className="part-commands"><label className="plane-visibility"><input type="checkbox" checked={showPlane}
                 disabled={busy} onChange={(event) => setShowPlane(event.target.checked)} /> Show plane</label>
-                <label className="plane-visibility"><input type="checkbox" checked={snap} disabled={busy}
+                <label className="plane-visibility"><input type="checkbox" {...hint('Snap viewport moves to 1 mm and rotations to 15 degrees.')} checked={snap} disabled={busy}
                   onChange={(event) => setSnap(event.target.checked)} /> Snap 1 mm / 15°</label></div>
-            </section>}
-            <details className="tool-panel collapsible-panel" ref={exportPanel}>
+            </details>}
+            <details className="tool-panel collapsible-panel" ref={exportPanel}
+              open={!cutter && (!support || exportable.some((part) => part.supportFor))}>
               <summary className="panel-title"><Icon name="download" /> Export parts <small>{exportFormat.toUpperCase()}</small></summary>
               {cut && outputs.length > 0 && <p className="tool-note" data-testid="cut-timing">
                 {cut.plane.rotation?.some(Boolean) ? 'Offset' : cut.plane.axis} = {measureFormat.format(cut.plane.offset)} mm · Cut {durationFormat.format(cut.cutMs / 1_000)} s · Export {durationFormat.format(cut.exportMs / 1_000)} s
@@ -876,15 +941,18 @@ export function App() {
               <div className="field export-format">
                 <label htmlFor="export-format">Export format</label>
                 <select id="export-format" ref={exportSelect} value={exportFormat} disabled={editingLocked}
+                  {...hint('Use 3MF for aligned assemblies or STL for one mesh per file.')}
                   onChange={(event) => setExportFormat(event.target.value as ExportFormat)}>
-                  <option value="stl">Binary STL · one file per part</option>
-                  <option value="3mf">3MF · selected parts together</option>
+                  <option value="stl">STL · one per part</option>
+                  <option value="3mf">3MF · grouped parts</option>
                 </select>
               </div>
-              {exportFormat === 'stl' && exportable.map((part) => <button type="button" key={part.id} className="piece-button"
+              {exportFormat === 'stl' && exportable.map((part) => <button type="button" key={part.id} className={'piece-button' + (part.supportFor ? ' paired-support' : '')}
                 disabled={editingLocked} onClick={() => exportPart(part)} data-testid={part.supportFor ? 'download-support' : part.side ? `download-${part.side}` : 'download-source'}>
                 <span className={`swatch ${part.supportFor ? 'support-swatch' : part.side ?? ''}`} />
                 <span><strong>{part.name}</strong>
+                  {part.supportFor && <small>Support for {(exportable.find(({ id }) => id === part.supportFor) ??
+                    parts.find(({ id }) => id === part.supportFor))?.name}</small>}
                   <small>{countFormat.format(part.asset.inspection.triangles)} triangles · {part.asset.source.openCut
                     ? 'Mesh defects remain' : measureFormat.format(part.asset.inspection.volume!) + ' mm³'}</small></span>
                 <Icon name="download" size={17} />
@@ -896,35 +964,34 @@ export function App() {
               </p>}
               {!canExport && <p className="tool-note">Select closed parts to export their geometry in millimeters.</p>}
               {exportable.some(({ asset }) => asset.source.openCut) && <p className="geometry-warning">Check pieces with mesh defects in your slicer before printing.</p>}
-              {canExport && selected.some((part) => !exportable.includes(part)) && <p className="tool-note">Selected imports with mesh defects are skipped.</p>}
-              {exportable.some(({ supportFor }) => supportFor && selection.includes(supportFor)) &&
-                <p className="tool-note">Includes hybrid supports as separate geometry.</p>}
+              {canExport && selected.some(({ id }) => !exportable.some((part) => part.id === id)) &&
+                <p className="tool-note">Selected imports with mesh defects are skipped.</p>}
+              {exportable.some(({ supportFor }) => supportFor && selection.includes(supportFor)) && <p className="tool-note">
+                {exportFormat === '3mf'
+                  ? 'Each model and its supports stay together as independently selectable parts in one assembly.'
+                  : 'Download each STL, then load the matching model and supports together as parts. Keep their positions or use 3MF to preserve the assembly.'}
+              </p>}
             </details>
             </div>
-            <div className="inspector-action">
+            {(!support || activeRepair) && <div className="inspector-action">
               {activeRepair ? <div className="repair-actions">
                 <button type="button" className="button secondary" disabled={busy} onClick={() => setRepair(null)}>Discard repair</button>
                 <button type="button" className="button primary" disabled={busy || !canApplyRepair}
+                  {...hint(activeRepair.asset.inspection.problem ? 'Keep the proposed fixes and retain the remaining defect warnings.'
+                    : 'Replace the part with the closed repair preview.')}
                   onClick={() => applyRepair(activeRepair)}>{activeRepair.asset.inspection.problem ? 'Apply cleanup' : 'Apply repair'}</button>
-              </div> : support ? supportReview ? <div className="repair-actions">
-                <button type="button" className="button secondary" onClick={discardSupports}>Discard preview</button>
-                <button type="button" className="button primary" onClick={() => applySupports(supportReview)}>
-                  {supportReview.part ? 'Apply supports' : 'Apply placement'}
-                </button>
-              </div> : <button type="button" className="button primary" disabled={busy || !supportTarget || Boolean(supportSettingsProblem)}
-                onClick={prepareSupports}><Icon name="support" />
-                {supportProfile === 'automatic' ? 'Auto prepare' : 'Preview supports'}<Icon name="arrow" size={16} />
-              </button> : <>
+              </div> : <>
                 {cutter && !busy && cutHint && <p className="tool-note">{cutHint}</p>}
                 {cutter && openTarget && !busy && jobs.notice?.kind === 'error' && <button type="button" className="text-button"
                   onClick={() => switchMode('model')}>Review mesh repairs</button>}
                 <button type="button" className="button primary" disabled={cutter ? !cutReady : !canEnterCutter}
                   onClick={cutter ? split : toggleCutter}><Icon name="cut" /> {cutter ? openTarget ? 'Cut open mesh' : 'Split model' : 'Edit cutting plane'} <Icon name="arrow" size={16} /></button>
               </>}
-            </div>
+            </div>}
           </aside>
         </div>
       </main>
+      <ControlTooltip />
     </div>
   );
 }

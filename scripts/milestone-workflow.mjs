@@ -7,6 +7,7 @@ import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { makeFixture, makeOpenProngsFixture, makeStitchFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { openPanel } from './editor-interactions.mjs';
 
 /** Open a downloaded file for byte-level assertions or to reimport its exact contents. */
 async function save(page, button) {
@@ -69,7 +70,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await page.getByTestId('placement-preview').filter({ hasText: 'Flat face' }).waitFor();
   await page.locator('canvas').click({ position: frontPosition });
   await page.waitForFunction(() => document.querySelector('[aria-label="Undo"]').title === 'Undo place face on plate');
-  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
+  await openPanel(page, 'Transform');
   const angle = page.getByRole('group', { name: 'Rotation', exact: true }).getByLabel('X (°)', { exact: true });
   assert.ok(Math.abs(Number(await angle.inputValue()) - 90) < 1e-6);
   const placed = await save(page, page.getByTestId('download-source'));
@@ -90,7 +91,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
 
   // Move just one named piece and keep both pieces selected for a single placed export.
   await row(/^seam-positive\.stl/).click();
-  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
+  await openPanel(page, 'Transform');
   const x = page.getByRole('group', { name: 'Position offset', exact: true }).getByLabel('X (mm)', { exact: true });
   await x.fill('50');
   await x.press('Enter');

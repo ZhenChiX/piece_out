@@ -1,4 +1,4 @@
-import { Box3, BufferAttribute, BufferGeometry, DoubleSide, Ray, Vector3 } from 'three';
+import { Box3, BufferAttribute, BufferGeometry, DoubleSide, Matrix4, Ray, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { PROFILE_SIDES } from './supportGeometry.ts';
 import type { SupportProfile } from './supportGeometry.ts';
@@ -42,14 +42,50 @@ function intersectsSpan(points: Vector3[], planes: { normal: Vector3; offset: nu
 /** Index full posed meshes without changing the winding or remapping source indices.
  * The collision envelope is conservative and allows a separate XY tree clearance. */
 export function supportCollision(meshes: IndexedMesh[]) {
-  const surfaces = meshes.map(({ positions, indices }) => {
-    const geometry = new BufferGeometry();
-    geometry.setAttribute('position', new BufferAttribute(positions, 3));
-    geometry.setIndex(new BufferAttribute(indices, 1));
-    const bvh = new MeshBVH(geometry, { indirect: true });
-    return { bvh, bounds: bvh.getBoundingBox(new Box3()) };
-  });
+  return supportCollisionFromSurfaces(meshes.map((mesh) => indexSupportSurface(mesh)));
+}
 
+/** Cache a full-resolution world-space surface for the preflight and every route in the batch. */
+export function indexSupportSurface({ positions, indices }: IndexedMesh, closed = false) {
+  const geometry = new BufferGeometry();
+  const points = new BufferAttribute(positions, 3);
+  geometry.setAttribute('position', points);
+  geometry.setIndex(new BufferAttribute(indices, 1));
+  const bounds = new Box3().setFromBufferAttribute(points);
+  geometry.boundingBox = bounds;
+  let tree: MeshBVH | undefined;
+  return { bounds, points, closed, get bvh() {
+    if (!tree) geometry.boundsTree = tree = new MeshBVH(geometry, { indirect: true });
+    return tree;
+  } };
+}
+
+type Surface = ReturnType<typeof indexSupportSurface>;
+
+/** Use posed triangle distances for inter-part spacing and check solid containment
+ * separately, since disconnected shells can be fully inside without crossings. */
+export function surfacesTooClose(a: Surface, b: Surface, clearance: number): boolean {
+  const limit = clearance + CONTACT_TOLERANCE;
+  if (!a.bounds.clone().expandByScalar(limit).intersectsBox(b.bounds)) return false;
+  const matrix = new Matrix4();
+  if (a.bvh.closestPointToGeometry(b.bvh.geometry, matrix, undefined, undefined, limit, limit)) return true;
+  if (!a.bounds.intersectsBox(b.bounds)) return false;
+  const ray = new Ray(new Vector3(), new Vector3(0.314, 0.497, 1).normalize());
+  function contains(container: Surface, candidate: Surface): boolean {
+    if (!container.closed) return false;
+    for (let i = 0; i < candidate.points.count; i++) {
+      ray.origin.fromBufferAttribute(candidate.points, i);
+      if (!container.bounds.containsPoint(ray.origin)) continue;
+      const hit = container.bvh.raycastFirst(ray, DoubleSide);
+      if (hit?.face && hit.face.normal.dot(ray.direction) > 0) return true;
+    }
+    return false;
+  }
+  return contains(a, b) || contains(b, a);
+}
+
+/** Route against the same indexed surfaces used for the spacing check. */
+export function supportCollisionFromSurfaces(surfaces: Surface[]) {
   function hitsEnvelope(bounds: Box3, planes: { normal: Vector3; offset: number }[], base: Vector3): boolean {
     return surfaces.some((surface) => bounds.intersectsBox(surface.bounds) && surface.bvh.shapecast({
       intersectsBounds: (node) => bounds.intersectsBox(node),
@@ -60,9 +96,9 @@ export function supportCollision(meshes: IndexedMesh[]) {
   return {
     footInside(x: number, y: number): boolean {
       const ray = new Ray(new Vector3(x, y, CONTACT_TOLERANCE), new Vector3(0, 0, 1));
-      return surfaces.some(({ bvh, bounds }) => {
-        if (!bounds.containsPoint(ray.origin)) return false;
-        const first = bvh.raycastFirst(ray, DoubleSide);
+      return surfaces.some((surface) => {
+        if (!surface.bounds.containsPoint(ray.origin)) return false;
+        const first = surface.bvh.raycastFirst(ray, DoubleSide);
         return Boolean(first?.face && first.face.normal.z > 0);
       });
     },

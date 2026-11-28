@@ -381,7 +381,7 @@ export function Viewport(props: Props) {
       if (!view) continue;
       const selected = props.selection.includes(part.id);
       const cutTarget = selected && (solidTarget ? part.asset.inspection.volume !== null : props.selection.length === 1);
-      updateSurfaceOverlay(view.overlay, cutTarget && props.cutter ? props.plane : null, selected ? props.overhang : null);
+      updateSurfaceOverlay(view.overlay, cutTarget && props.cutter ? props.plane : null, selected && !part.supportFor ? props.overhang : null);
     }
     if (state.floor?.material instanceof LineBasicMaterial) {
       // Keep the plate visible through navigation and subdued behind the cutter.

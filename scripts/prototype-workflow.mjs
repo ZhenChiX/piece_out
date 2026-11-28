@@ -4,6 +4,7 @@ import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { makeFixture, makeOpenProngsFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { openPanel } from './editor-interactions.mjs';
 
 /** Run guided cutting, Support, and partial cleanup through the production editor. */
 export async function prototypeWorkflow(page) {
@@ -28,8 +29,14 @@ export async function prototypeWorkflow(page) {
   await page.keyboard.press('f');
   assert.equal(await button('Place face').getAttribute('aria-pressed'), 'true');
   await page.keyboard.press('Escape');
+  const drop = page.getByRole('group', { name: 'Mouse tool' }).getByRole('button', { name: 'Drop to plate' });
+  assert.equal(await drop.getAttribute('aria-keyshortcuts'), 'P');
+  await drop.click();
+  const dropped = () => page.waitForFunction(() => document.querySelector('[aria-label="Undo"]').title === 'Undo drop to plate');
+  await dropped();
+  await button('Undo').click();
   await page.keyboard.press('p');
-  await page.waitForFunction(() => document.querySelector('[aria-label="Undo"]').title === 'Undo drop to plate');
+  await dropped();
   assert.equal(await measurement.count(), 0, 'changing the pose must hide an old measurement');
   await button('Measure overhangs').click();
   await measurement.getByText('0 mm²', { exact: true }).waitFor();
@@ -44,8 +51,9 @@ export async function prototypeWorkflow(page) {
   assert.ok(await page.evaluate(() => {
     const body = document.querySelector('.inspector-scroll');
     return body.scrollHeight <= body.clientHeight + 1 &&
-      document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight;
-  }), 'the default Support workspace fits the desktop dock');
+      document.querySelector('.support-action').getBoundingClientRect().bottom <=
+        document.querySelector('.scene-panel').getBoundingClientRect().top;
+  }), 'the default Support workflow fits above Scene in the desktop dock');
   await button('Auto prepare').click();
   await report.getByText('12 / 12 contacts reached', { exact: true }).waitFor();
   assert.equal(await parts.getByRole('listitem').count(), 1);
@@ -75,14 +83,64 @@ export async function prototypeWorkflow(page) {
   const model = new TextDecoder().decode(unzipSync(await readFile(await package3mf.path()))['3D/3dmodel.model']);
   assert.match(model, /name="sample-pawn"/);
   assert.match(model, /name="sample-pawn-supports"/);
-  assert.equal([...model.matchAll(/<item objectid=/g)].length, 2);
+  assert.equal([...model.matchAll(/<item objectid=/g)].length, 1);
+  assert.equal([...model.matchAll(/<component objectid=/g)].length, 2);
   await package3mf.delete();
   await page.getByLabel('Export format').selectOption('stl');
+
+  // Nozzle selection drives both placement modes and keeps edits per preset.
+  const nozzle = page.getByRole('group', { name: 'Nozzle', exact: true });
+  const fine = nozzle.getByRole('button', { name: '0.2 mm' });
+  const standard = nozzle.getByRole('button', { name: '0.4 mm' });
+  const advanced = page.locator('.support-advanced > summary');
+  const tooltip = page.getByRole('tooltip');
+  await fine.hover();
+  await tooltip.getByText(/smaller tips and closer contact spacing/).waitFor();
+  assert.match(await fine.getAttribute('aria-description'), /closer contact spacing/);
+  await page.mouse.move(3, 3);
+  await tooltip.waitFor({ state: 'hidden' });
+  await standard.focus();
+  await page.keyboard.press('Shift+Tab');
+  await tooltip.getByText(/smaller tips and closer contact spacing/).waitFor();
+  await page.keyboard.press('Escape');
+  await tooltip.waitFor({ state: 'hidden' });
+  assert.equal(await parts.getByRole('button', { name: /^sample-pawn\.stl/ }).getAttribute('aria-pressed'), 'true');
+
+  await fine.click();
+  await advanced.click();
+  await page.getByText('Needle tips', { exact: true }).click();
+  const fineTip = page.getByLabel('Needle tip diameter (mm)', { exact: true });
+  assert.equal(await fineTip.inputValue(), '0.44');
+  assert.equal(await fineTip.getAttribute('step'), '0.01');
+  await fineTip.fill('0.42');
+  await fineTip.press('Enter');
+  await standard.click();
+  assert.equal(await fineTip.inputValue(), '0.6');
+  await fine.click();
+  assert.equal(await fineTip.inputValue(), '0.42');
+  await button('Reset support settings').click();
+  assert.equal(await fineTip.inputValue(), '0.44');
+  await advanced.click();
+  await button('Auto prepare').click();
+  await button('Apply supports').waitFor();
+  assert.ok(await standard.isDisabled());
+  await button('Apply supports').click();
+  await button('Show export options').click();
+  const fineDownload = page.waitForEvent('download');
+  await page.getByTestId('download-support').click();
+  const fineSupport = await fineDownload;
+  const fineMesh = inspectStl(await readFile(await fineSupport.path()));
+  assert.equal(fineMesh.min[2], 0);
+  assert.ok(fineMesh.volume > 0 && Math.abs(fineMesh.volume - supportMesh.volume) > 1);
+  assert.equal(fineMesh.degenerateFacets, 0);
+  await fineSupport.delete();
+  await standard.click();
   await button('Reset scene').click();
 
   await file.setInputFiles({ name: 'test-contacts.stl', mimeType: 'model/stl', buffer: makeFixture({ size: 12, center: [0, 0, 16] }) });
   await parts.getByRole('button', { name: /^test-contacts\.stl/ }).waitFor();
   await button('Manual').click();
+  await advanced.click();
   await page.getByLabel('Overhang angle', { exact: true }).press('Home');
   await button('Preview supports').click();
   await report.getByText('No contacts at this angle and gap', { exact: true }).waitFor();
@@ -103,7 +161,7 @@ export async function prototypeWorkflow(page) {
   await button('Apply supports').click();
   await parts.getByRole('button', { name: /^test-contacts-supports\.stl/ }).waitFor();
   await button('Model').click();
-  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
+  await openPanel(page, 'Transform');
   const offset = page.getByRole('group', { name: 'Position offset' }).getByLabel('X (mm)', { exact: true });
   await offset.fill('1');
   await offset.press('Enter');
@@ -119,6 +177,8 @@ export async function prototypeWorkflow(page) {
   await page.keyboard.press('Home');
   await page.keyboard.press('c');
   await page.getByLabel('Cut preview colors').waitFor();
+  await button('Local').hover();
+  await tooltip.getByText(/full cut seam fits inside the rectangle/).waitFor();
   await page.keyboard.press('k');
   assert.equal(await button('Draw cut').getAttribute('aria-pressed'), 'true');
   assert.ok(await button('Split model').isDisabled());
@@ -172,7 +232,7 @@ export async function prototypeWorkflow(page) {
   await page.getByText(/0 zero-area faces · 4 open edges/).waitFor();
   await button('Undo').click();
   await page.getByText(/1 zero-area face · 4 open edges/).waitFor();
-  console.log('PASS auto and manual supports, compact dock, support STL/3MF, drawn Local cut, and reversible open cleanup');
+  console.log('PASS nozzle presets, advanced controls, contextual hints, support exports, guided cuts and open cleanup');
 }
 
 /** Cancel actual routing work on the dense fixture and verify that an immediate retry succeeds. */
