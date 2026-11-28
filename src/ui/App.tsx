@@ -622,6 +622,17 @@ export function App() {
     : invalidCount
       ? invalidCount + (invalidCount === 1 ? ' selected part needs repair and will be skipped.' : ' selected parts need repair and will be skipped.')
       : !cutReady ? 'Place the plane inside the selection and give the region positive dimensions.' : '';
+  const supportAction = supportReview ? <div className="repair-actions">
+    <button type="button" className="button secondary" onClick={discardSupports}>Discard preview</button>
+    <button type="button" className="button primary" {...hint('Commit the preview to the scene as one undoable edit.')} onClick={() => applySupports(supportReview)}>
+      {supportReview.hasTrees ? 'Apply supports' : 'Apply placement'}
+    </button>
+  </div> : <button type="button" className="button primary" disabled={busy || !supportTargets.length || Boolean(supportSettingsProblem)}
+    {...hint(supportPlacement === 'automatic' ? 'Preview suggested poses and support trees.' : 'Preview support trees at the current poses.')}
+    onClick={prepareSupports}><Icon name="support" />
+    {supportPlacement === 'automatic' ? 'Auto prepare' : 'Preview supports'}<Icon name="arrow" size={16} />
+  </button>;
+
   /** Keep the dock usable while reserving at least half of the desktop for the canvas. */
   function resizeDock(width: number): void {
     setDockWidth(Math.round(Math.max(285, Math.min(width, Math.min(580, window.innerWidth * 0.46)))));
@@ -703,6 +714,10 @@ export function App() {
                 {...hint('Pick a surface to face the build plate. Shortcut F.')} disabled={busy} onClick={togglePlaceFace}>
                 <Icon name="plate" size={16} /> Place face <kbd aria-hidden="true">F</kbd>
               </button>}
+              {!cutter && <button type="button" disabled={busy} aria-keyshortcuts="P"
+                {...hint('Bring the lowest point of the selection to the plate. Shortcut P.')} onClick={() => placeParts()}>
+                <Icon name="drop" size={16} /> Drop to plate <kbd aria-hidden="true">P</kbd>
+              </button>}
             </div>}
             {!parts.length && <div className="empty-stage">
               <div className="empty-content">
@@ -744,49 +759,11 @@ export function App() {
             }} />
           <aside ref={dock} className="sidebar" aria-label="Mesh tools">
             <div ref={dockContent} className="inspector-scroll">
-            <section className="tool-panel scene-panel" aria-labelledby="scene-heading">
-              <h2 id="scene-heading"><Icon name="layers" /> Scene <small>{parts.length} {parts.length === 1 ? 'part' : 'parts'}</small></h2>
-              <input ref={picker} type="file" className="sr-only" tabIndex={-1} accept=".stl,.3mf" aria-label="Model file"
-                disabled={editingLocked} onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) openFile(file);
-                  event.target.value = '';
-                }} />
-              <div className="scene-actions">
-                <button type="button" className="button secondary" disabled={editingLocked} onClick={() => picker.current?.click()}>
-                  <Icon name="upload" /> Open model
-                </button>
-                <button type="button" className="button secondary" disabled={editingLocked}
-                  {...hint('Add the example model to the current scene.')} onClick={() => add({ kind: 'sample' })}>Add sample</button>
-              </div>
-              <details className="import-options">
-                <summary>Import settings <small>{units === 'millimeters' ? 'mm' : 'in'}</small></summary>
-                <label className="field">Import units
-                  <select value={units} {...hint('Choose the scale for STL files. 3MF supplies its own units.')} disabled={editingLocked} onChange={(event) => setUnits(event.target.value as Unit)}>
-                    <option value="millimeters">Millimeters (mm)</option><option value="inches">Inches (in)</option>
-                  </select>
-                </label>
-                <p className="tool-note import-note">STL and 3MF · {MODEL_FILE_LIMIT} per file. About {stlMillions} million triangles in a binary STL.</p>
-              </details>
-              {history.evicted && <p className="tool-note">Older actions were dropped from history.</p>}
-              {parts.length > 0 && <ul className="parts-list" aria-label="Scene parts">{parts.map((part) =>
-                <li key={part.id}><button type="button" title={part.name} disabled={editingLocked}
-                  aria-pressed={selection.includes(part.id)} onClick={(event) => select(part.id, event.shiftKey)}>
-                  <i className="part-mark" aria-hidden="true">{selection.includes(part.id) ? <Icon name="check" size={11} /> : null}</i>
-                  {part.supportFor && <i className="linked-support" aria-hidden="true"><Icon name="support" size={13} /></i>}
-                  <span>{part.name}</span><small>{countFormat.format(part.asset.inspection.triangles)}</small>
-                </button></li>)}</ul>}
-              {parts.length > 0 && <div className="part-commands">
-                {selection.length > 0 && <button type="button" className="text-button" disabled={editingLocked}
-                  onClick={() => select(null)}>Clear selection</button>}
-                <button type="button" className="text-button" disabled={editingLocked || !selected.length} onClick={() => remove(false)}>Delete selected</button>
-                <button type="button" className="text-button" disabled={editingLocked} {...hint('Clear every part from the scene. Undo restores it.')} onClick={() => remove(true)}>Reset scene</button>
-              </div>}
-            </section>
             {support && <SupportTools placement={supportPlacement} nozzle={supportNozzle} settings={supportSettings} disabled={editingLocked}
               targetCount={supportTargets.length} hasDefects={supportTargets.some((part) => Boolean(part.asset.inspection.problem))}
               settingsProblem={supportSettingsProblem} showOverhangs={showOverhangs}
               measurement={overhangStats} draft={activeSupport?.stats ?? null} results={activeSupport?.results ?? []}
+              action={activeRepair ? null : supportAction}
               onPlacement={(placement) => {
                 if (placement === supportPlacement) return;
                 setSupportPlacement(placement);
@@ -802,9 +779,50 @@ export function App() {
                 discardSupports();
               }}
               onHighlight={setShowOverhangs} onMeasure={inspectOverhangs} />}
-            {!cutter && active && <details key={mode} className="tool-panel collapsible-panel" open={!support}>
+            <details className="tool-panel collapsible-panel scene-panel" open>
+              <summary className="panel-title"><Icon name="layers" /> Scene <small>{parts.length} {parts.length === 1 ? 'part' : 'parts'}</small></summary>
+              <input ref={picker} type="file" className="sr-only" tabIndex={-1} accept=".stl,.3mf" aria-label="Model file"
+                disabled={editingLocked} onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) openFile(file);
+                  event.target.value = '';
+                }} />
+              <div className="scene-import">
+                <div className="scene-actions">
+                  <button type="button" className="button secondary" disabled={editingLocked} onClick={() => picker.current?.click()}>
+                    <Icon name="upload" /> Open model
+                  </button>
+                  <button type="button" className="button secondary" disabled={editingLocked}
+                    {...hint('Add the example model to the current scene.')} onClick={() => add({ kind: 'sample' })}>Add sample</button>
+                </div>
+                <details className="import-options">
+                  <summary aria-label="Import settings" {...hint('Choose import units and view file limits.')}>Units <small>{units === 'millimeters' ? 'mm' : 'in'}</small></summary>
+                  <label className="field">Import units
+                    <select value={units} {...hint('Choose the scale for STL files. 3MF supplies its own units.')} disabled={editingLocked} onChange={(event) => setUnits(event.target.value as Unit)}>
+                      <option value="millimeters">Millimeters (mm)</option><option value="inches">Inches (in)</option>
+                    </select>
+                  </label>
+                  <p className="tool-note import-note">STL and 3MF · {MODEL_FILE_LIMIT} per file. About {stlMillions} million triangles in a binary STL.</p>
+                </details>
+              </div>
+              {history.evicted && <p className="tool-note">Older actions were dropped from history.</p>}
+              {parts.length > 0 && <ul className="parts-list" aria-label="Scene parts">{parts.map((part) =>
+                <li key={part.id}><button type="button" title={part.name} disabled={editingLocked}
+                  aria-pressed={selection.includes(part.id)} onClick={(event) => select(part.id, event.shiftKey)}>
+                  <i className="part-mark" aria-hidden="true">{selection.includes(part.id) ? <Icon name="check" size={11} /> : null}</i>
+                  {part.supportFor && <i className="linked-support" aria-hidden="true"><Icon name="support" size={13} /></i>}
+                  <span>{part.name}</span><small>{countFormat.format(part.asset.inspection.triangles)}</small>
+                </button></li>)}</ul>}
+              {parts.length > 0 && <div className="part-commands">
+                {selection.length > 0 && <button type="button" className="text-button" disabled={editingLocked}
+                  onClick={() => select(null)}>Clear selection</button>}
+                <button type="button" className="text-button" disabled={editingLocked || !selected.length} onClick={() => remove(false)}>Delete selected</button>
+                <button type="button" className="text-button" disabled={editingLocked} {...hint('Clear every part from the scene. Undo restores it.')} onClick={() => remove(true)}>Reset scene</button>
+              </div>}
+            </details>
+            {!cutter && active && <details key={mode} className="tool-panel collapsible-panel" open={!support || Boolean(model?.problem)}>
               <summary className="panel-title"><Icon name="model" /> Part inspector</summary>
-              <label className="field">Part name
+              <label className="field part-name-field">Part name
                 <input key={active.id + ':' + active.name} defaultValue={active.name} disabled={editingLocked} maxLength={170}
                   onBlur={(event) => {
                     const name = event.currentTarget.value;
@@ -854,7 +872,7 @@ export function App() {
                 </details>}
               </div>}
             </details>}
-            {!cutter && selected.length > 0 && !activeRepair && <details className="tool-panel collapsible-panel">
+            {!cutter && selected.length > 0 && !activeRepair && <details key={'transform-' + mode} className="tool-panel collapsible-panel" open={!support}>
               <summary className="panel-title"><Icon name={tool === 'rotate' ? 'rotate' : 'move'} /> Transform
                 <small>{active ? 'World space' : selected.length + ' selected'}</small></summary>
               {active ? <>
@@ -866,8 +884,7 @@ export function App() {
                 label="Move group by" help="Add the same world-space offset to every selected part." unit="mm" value={[0, 0, 0]} disabled={editingLocked}
                 onChange={(delta) => applyPoses(selected.map((part) => ({ ...part,
                   translation: part.translation.map((v, i) => v + delta[i]) as Vec3 })), 'move parts')} />}
-              <div className="part-commands"><button type="button" className="text-button" disabled={editingLocked} {...hint('Lower or raise the selection until its lowest point reaches the plate. Shortcut P.')}
-                onClick={() => placeParts()}>Drop to plate</button>
+              <div className="part-commands">
                 <label className="plane-visibility"><input type="checkbox" {...hint('Snap viewport moves to 1 mm and rotations to 15 degrees.')} checked={snap} disabled={editingLocked}
                 onChange={(event) => setSnap(event.target.checked)} /> Snap 1 mm / 15°</label>
                 <button type="button" className="text-button" disabled={editingLocked || !selected.some((p) => [...p.rotation, ...p.translation].some(Boolean))}
@@ -875,8 +892,8 @@ export function App() {
                   onClick={() => applyPoses(selected.map((p) => ({ id: p.id, translation: [0, 0, 0], rotation: [0, 0, 0] })), 'reset transform')}>Reset transform</button>
               </div>
             </details>}
-            {cutter && <section className="tool-panel" aria-labelledby="plane-heading">
-              <h2 id="plane-heading"><Icon name="cut" /> Cutting plane <small>{openTarget ? 'Surface cut' : solids.length + (solids.length === 1 ? ' target' : ' targets')}</small></h2>
+            {cutter && <details className="tool-panel collapsible-panel cutter-panel" open>
+              <summary className="panel-title"><Icon name="cut" /> Cutting plane <small>{openTarget ? 'Surface cut' : solids.length + (solids.length === 1 ? ' target' : ' targets')}</small></summary>
               <div className="segmented axis-buttons cut-modes" role="group" aria-label="Cut scope">
                 <button type="button" disabled={busy} aria-pressed={!plane.region}
                   {...hint('Extend the plane through every targeted part.')} onClick={() => setCutScope(false)}>Global</button>
@@ -914,8 +931,9 @@ export function App() {
                 disabled={busy} onChange={(event) => setShowPlane(event.target.checked)} /> Show plane</label>
                 <label className="plane-visibility"><input type="checkbox" {...hint('Snap viewport moves to 1 mm and rotations to 15 degrees.')} checked={snap} disabled={busy}
                   onChange={(event) => setSnap(event.target.checked)} /> Snap 1 mm / 15°</label></div>
-            </section>}
-            <details className="tool-panel collapsible-panel" ref={exportPanel}>
+            </details>}
+            <details className="tool-panel collapsible-panel" ref={exportPanel}
+              open={!cutter && (!support || exportable.some((part) => part.supportFor))}>
               <summary className="panel-title"><Icon name="download" /> Export parts <small>{exportFormat.toUpperCase()}</small></summary>
               {cut && outputs.length > 0 && <p className="tool-note" data-testid="cut-timing">
                 {cut.plane.rotation?.some(Boolean) ? 'Offset' : cut.plane.axis} = {measureFormat.format(cut.plane.offset)} mm · Cut {durationFormat.format(cut.cutMs / 1_000)} s · Export {durationFormat.format(cut.exportMs / 1_000)} s
@@ -925,8 +943,8 @@ export function App() {
                 <select id="export-format" ref={exportSelect} value={exportFormat} disabled={editingLocked}
                   {...hint('Use 3MF for aligned assemblies or STL for one mesh per file.')}
                   onChange={(event) => setExportFormat(event.target.value as ExportFormat)}>
-                  <option value="stl">Binary STL · one file per part</option>
-                  <option value="3mf">3MF · selected parts together</option>
+                  <option value="stl">STL · one per part</option>
+                  <option value="3mf">3MF · grouped parts</option>
                 </select>
               </div>
               {exportFormat === 'stl' && exportable.map((part) => <button type="button" key={part.id} className={'piece-button' + (part.supportFor ? ' paired-support' : '')}
@@ -955,30 +973,21 @@ export function App() {
               </p>}
             </details>
             </div>
-            <div className="inspector-action">
+            {(!support || activeRepair) && <div className="inspector-action">
               {activeRepair ? <div className="repair-actions">
                 <button type="button" className="button secondary" disabled={busy} onClick={() => setRepair(null)}>Discard repair</button>
                 <button type="button" className="button primary" disabled={busy || !canApplyRepair}
                   {...hint(activeRepair.asset.inspection.problem ? 'Keep the proposed fixes and retain the remaining defect warnings.'
                     : 'Replace the part with the closed repair preview.')}
                   onClick={() => applyRepair(activeRepair)}>{activeRepair.asset.inspection.problem ? 'Apply cleanup' : 'Apply repair'}</button>
-              </div> : support ? supportReview ? <div className="repair-actions">
-                <button type="button" className="button secondary" onClick={discardSupports}>Discard preview</button>
-                <button type="button" className="button primary" {...hint('Commit the preview to the scene as one undoable edit.')} onClick={() => applySupports(supportReview)}>
-                  {supportReview.hasTrees ? 'Apply supports' : 'Apply placement'}
-                </button>
-              </div> : <button type="button" className="button primary" disabled={busy || !supportTargets.length || Boolean(supportSettingsProblem)}
-                {...hint(supportPlacement === 'automatic' ? 'Preview suggested poses and support trees.' : 'Preview support trees at the current poses.')}
-                onClick={prepareSupports}><Icon name="support" />
-                {supportPlacement === 'automatic' ? 'Auto prepare' : 'Preview supports'}<Icon name="arrow" size={16} />
-              </button> : <>
+              </div> : <>
                 {cutter && !busy && cutHint && <p className="tool-note">{cutHint}</p>}
                 {cutter && openTarget && !busy && jobs.notice?.kind === 'error' && <button type="button" className="text-button"
                   onClick={() => switchMode('model')}>Review mesh repairs</button>}
                 <button type="button" className="button primary" disabled={cutter ? !cutReady : !canEnterCutter}
                   onClick={cutter ? split : toggleCutter}><Icon name="cut" /> {cutter ? openTarget ? 'Cut open mesh' : 'Split model' : 'Edit cutting plane'} <Icon name="arrow" size={16} /></button>
               </>}
-            </div>
+            </div>}
           </aside>
         </div>
       </main>

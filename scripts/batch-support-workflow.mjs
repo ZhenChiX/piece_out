@@ -5,6 +5,7 @@ import { readThreeMf } from '../src/mesh/threeMf.ts';
 import { writeBinaryStl } from '../src/mesh/stl.ts';
 import { makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { openPanel } from './editor-interactions.mjs';
 
 /** Verify batch preview and undo, collision messaging, and the actual slicer downloads. */
 export async function batchSupportWorkflow(page) {
@@ -30,7 +31,7 @@ export async function batchSupportWorkflow(page) {
   await warning.waitFor();
   assert.equal(await parts.getByRole('listitem').count(), 3);
   assert.equal(await button('Apply supports').count(), 0);
-  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
+  await openPanel(page, 'Transform');
   const offset = page.getByRole('group', { name: 'Position offset' }).getByLabel('X (mm)', { exact: true });
   await offset.fill('12.2');
   await offset.press('Enter');
@@ -51,7 +52,7 @@ export async function batchSupportWorkflow(page) {
   await button('Preview supports').click();
   await button('Apply supports').waitFor();
   const breakdown = page.locator('.support-breakdown');
-  await breakdown.getByText('Contacts by model').click();
+  assert.equal(await breakdown.getAttribute('open'), '');
   assert.equal(await breakdown.getByRole('listitem').count(), 3);
   await button('Apply supports').click();
   await row('wing-c-supports').waitFor();

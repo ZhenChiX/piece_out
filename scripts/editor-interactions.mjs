@@ -23,6 +23,12 @@ async function readPlane(page) {
   return { normal: n.toArray(), offset: Number(await page.getByLabel('Position (mm)', { exact: true }).inputValue()) };
 }
 
+/** Reveal an inspector panel without closing it when it already starts expanded. */
+export async function openPanel(page, title) {
+  const summary = page.locator('summary.panel-title').filter({ hasText: title });
+  if (await summary.locator('..').getAttribute('open') === null) await summary.click();
+}
+
 /** The inspector scrolls independently while both the canvas and the commit button stay in view. */
 export async function desktopLayout(page) {
   const sizes = [[1280, 720], [1536, 864], [1920, 1080], [2560, 1440], [3840, 2160]];
@@ -111,7 +117,7 @@ export async function editorInteractions(page, downloadPieces) {
   await drag(page, [0.48, 0.48], [0.54, 0.55]);
   assert.equal(await row.getAttribute('aria-pressed'), 'false');
   await row.click();
-  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
+  await openPanel(page, 'Transform');
   await button('Frame selection').click();
   await button('Move').click();
   await drag(page, [0.40, 0.55], [0.46, 0.50]);
@@ -185,7 +191,7 @@ export async function editorInteractions(page, downloadPieces) {
   assert.equal(await button('Undo').getAttribute('title'), 'Undo global cut');
 
   await toggleCutPieces(page, shifted, row);
-  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
+  await openPanel(page, 'Transform');
   const groupX = group('Move group by').getByLabel('X (mm)', { exact: true });
   await groupX.fill('4');
   await groupX.press('Enter');

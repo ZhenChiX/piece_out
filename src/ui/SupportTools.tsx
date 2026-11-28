@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { SUPPORT_NOZZLES, SUPPORT_PRESETS, supportFields } from '../mesh/supportSettings.ts';
 import type { SupportNozzle, SupportSettings } from '../mesh/supportSettings.ts';
 import type { OverhangStats, SupportStats } from '../mesh/types.ts';
@@ -20,6 +21,7 @@ type Props = {
   measurement: OverhangStats | null;
   draft: SupportStats | null;
   results: { name: string; stats: SupportStats }[];
+  action: ReactNode;
   onPlacement: (placement: SupportPlacement) => void;
   onNozzle: (nozzle: SupportNozzle) => void;
   onChange: (settings: SupportSettings) => void;
@@ -36,15 +38,16 @@ const groups = [
 
 /** Until applied, the worker result belongs to a preview and leaves scene history untouched. */
 export function SupportTools({
-  placement, nozzle, settings, disabled, targetCount, hasDefects, settingsProblem, showOverhangs, measurement, draft, results,
+  placement, nozzle, settings, disabled, targetCount, hasDefects, settingsProblem, showOverhangs, measurement, draft, results, action,
   onPlacement, onNozzle, onChange, onHighlight, onMeasure,
 }: Props) {
   const automatic = placement === 'automatic';
   const preset = SUPPORT_PRESETS[nozzle];
+  const actions = action && <div className="inspector-action support-action">{action}</div>;
   return <>
     <section className="tool-panel support-tools" aria-labelledby="support-heading">
       <h2 id="support-heading"><Icon name="support" /> Support preparation</h2>
-      <div className="support-nozzle">
+      <div className="support-choice">
         <span id="support-nozzle-label" className="field-label">Nozzle</span>
         <div className="segmented axis-buttons" role="group" aria-labelledby="support-nozzle-label">
           {SUPPORT_NOZZLES.map((size) => <button key={size} type="button" disabled={disabled} aria-pressed={nozzle === size}
@@ -53,17 +56,22 @@ export function SupportTools({
             onClick={() => onNozzle(size)}>{size} mm</button>)}
         </div>
       </div>
-      <div className="segmented axis-buttons" role="group" aria-label="Support placement">
-        <button type="button" disabled={disabled} aria-pressed={automatic}
-          {...hint('Find a plate face for each selected model before routing supports.')}
-          onClick={() => onPlacement('automatic')}>Automatic</button>
-        <button type="button" disabled={disabled} aria-pressed={!automatic}
-          {...hint('Route supports using each model’s current position and rotation.')}
-          onClick={() => onPlacement('manual')}>Manual</button>
+      <div className="support-choice">
+        <span id="support-placement-label" className="field-label">Placement</span>
+        <div className="segmented axis-buttons" role="group" aria-labelledby="support-placement-label">
+          <button type="button" disabled={disabled} aria-pressed={automatic}
+            {...hint('Find a plate face for each selected model before routing supports.')}
+            onClick={() => onPlacement('automatic')}>Automatic</button>
+          <button type="button" disabled={disabled} aria-pressed={!automatic}
+            {...hint('Route supports using each model’s current position and rotation.')}
+            onClick={() => onPlacement('manual')}>Manual</button>
+        </div>
       </div>
       {!targetCount && <p className="tool-note">Select models to prepare supports. Shift+click to select several.</p>}
       {targetCount > 0 && !automatic && <p className="tool-note">Place face (F) or Drop to plate (P) to adjust the current pose.</p>}
       {hasDefects && <p className="tool-note geometry-warning">Check mesh winding and openings before printing. They can affect contact detection.</p>}
+      {settingsProblem && <p role="status" className="tool-note geometry-warning">{settingsProblem}</p>}
+      {!draft && actions}
       <div className="support-overhang" aria-label="Overhang inspection">
         <div className="support-row">
           <label className="plane-visibility"><input type="checkbox" checked={showOverhangs}
@@ -82,7 +90,6 @@ export function SupportTools({
           <div><dt>Share of surface</dt><dd>{format.format(measurement.surfaceArea ? 100 * measurement.area / measurement.surfaceArea : 0)}%</dd></div>
         </dl>}
       </div>
-      {settingsProblem && <p role="status" className="tool-note geometry-warning">{settingsProblem}</p>}
       {draft && <div className="support-report" role="status" aria-label="Support preview result">
         <strong>{draft.candidates ? draft.supported + ' / ' + draft.candidates + ' contacts reached' : 'No contacts at this angle and gap'}</strong>
         {draft.roots > 0 && <span>{draft.roots} plate {draft.roots === 1 ? 'root' : 'roots'}</span>}
@@ -90,7 +97,8 @@ export function SupportTools({
           {draft.blocked} unreachable. Review orientation, clearances and lengths. Move nearby models apart or add supports in your slicer.
         </p>}
       </div>}
-      {results.length > 1 && <details className="support-breakdown">
+      {draft && actions}
+      {results.length > 1 && <details className="support-breakdown" open={results.length <= 4}>
         <summary>Contacts by model</summary>
         <ul>{results.map(({ name, stats }, i) => <li key={i}>
           <span title={name}>{name}</span><strong>{stats.supported} / {stats.candidates}</strong>

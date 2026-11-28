@@ -26,7 +26,7 @@ function Shortcut({ action, children }: { action: string; children: ReactNode })
 export function Shortcuts({ mode, pickingFace, localAvailable }: {
   mode: 'model' | 'cutter' | 'support'; pickingFace: boolean; localAvailable: boolean;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(() => window.matchMedia('(min-width: 761px) and (min-height: 481px)').matches);
   const cutter = mode === 'cutter';
   const support = mode === 'support';
   const command = /Mac|iPad|iPhone/.test(navigator.userAgent) ? <kbd aria-label="Command">⌘</kbd> : <kbd>Ctrl</kbd>;
@@ -58,7 +58,7 @@ export function Shortcuts({ mode, pickingFace, localAvailable }: {
               <Shortcut action="Apply cut">{command} <span>+</span> <kbd>Enter</kbd></Shortcut>
             </> : <>
               <Shortcut action="Toggle part selection">{shift} <span>+</span> <Mouse button="left" /> Click</Shortcut>
-              <Shortcut action="Place face / Drop"><kbd>F</kbd> <span>/</span> <kbd>P</kbd></Shortcut>
+              <Shortcut action="Place face / Drop to plate"><kbd>F</kbd> <span>/</span> <kbd>P</kbd></Shortcut>
               {support ? <>
                 <Shortcut action="Highlight / Measure overhangs"><kbd>O</kbd> <span>/</span> <kbd>A</kbd></Shortcut>
                 <Shortcut action="Preview / Apply supports">{command} <span>+</span> <kbd>Enter</kbd></Shortcut>
@@ -73,7 +73,8 @@ export function Shortcuts({ mode, pickingFace, localAvailable }: {
         <dl>
           <Shortcut action="Model / Cutter / Support"><kbd>M</kbd> <span>/</span> <kbd>C</kbd> <span>/</span> <kbd>T</kbd></Shortcut>
           <Shortcut action="Open / Export options">{command} <kbd>O</kbd> <span>/</span> {command} <kbd>E</kbd></Shortcut>
-          <Shortcut action="Undo / Redo">{command} <span>+</span> <kbd>Z</kbd> <span>/</span> {command} <span>+</span> {shift} <span>+</span> <kbd>Z</kbd></Shortcut>
+          <Shortcut action="Undo">{command} <kbd>Z</kbd></Shortcut>
+          <Shortcut action="Redo">{command} {shift} <kbd>Z</kbd></Shortcut>
           {!cutter && <Shortcut action="Delete selected"><kbd>Delete</kbd> <span>/</span> <kbd>Backspace</kbd></Shortcut>}
           <Shortcut action="Exit tool / Cancel job"><kbd>Esc</kbd></Shortcut>
         </dl>

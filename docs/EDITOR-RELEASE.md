@@ -14,7 +14,7 @@ This branch builds on the milestone with a **Guide** next to **Local processing*
 
 | Format | Open | Save |
 | --- | --- | --- |
-| STL | Binary or ASCII. Expand **Import settings** to set millimeters or inches before opening. | Binary STL in millimeters, one file per selected eligible part. |
+| STL | Binary or ASCII. Open **Units** to choose millimeters or inches before importing. | Binary STL in millimeters, one file per selected eligible part. |
 | 3MF | Uses declared units and supports Core and Production Extension references to models inside the same ZIP package. Each placed mesh becomes an editable part. | One 3MF in millimeters with committed world placement. Models with linked supports are exported as assemblies of separate named mesh parts. |
 
 Choose **Open model** or drop a file on the canvas. The inspector shows the source format, source size, and triangle count. To correct the units of an STL, choose the new units and click **Reopen current file with these units**. **Add sample** loads a separate sample whenever you need it.
@@ -32,7 +32,7 @@ STL and 3MF uploads use a 300 MB file limit, roughly six million triangles for b
 | Navigate | In Model and Support, left-drag empty space to orbit. Middle-drag orbits in every mode. Right-drag pans, the wheel zooms, and **Home** frames the selection or scene. |
 | Select and inspect | Click a part or its row. Shift+click toggles individual parts. Selected parts have a blue rim and checked rows. **I** toggles Solo to inspect their surfaces. Click the background or use **Clear selection** to return to navigation. |
 | Move and rotate | **G** moves and **R** rotates the current target. Drag on a selected part or use its axis handles and rings. The inspector supports numeric offsets and rotations. |
-| Place on the build plate | In Model or Support, select one piece and press **F** for **Place face**. Hover to highlight a plane, then click to turn it downward at Z = 0. **P** drops the selected part or group vertically. |
+| Place on the build plate | In Model or Support, select one piece and press **F** for **Place face**. Hover to highlight a plane, then click to turn it downward at Z = 0. Use **Drop to plate (P)** beside Move and Rotate to bring the selected part or group to the plate. |
 | Cut | **C** opens or closes Cutter. Drag to move the plane or Shift+drag to tilt it. **L** switches Global and Local. **S** resizes the Local footprint and **K** starts a draw gesture on one selected part. Use **Ctrl/Cmd+Enter** to apply a ready cut. |
 | Inspect overhangs | **T** opens Support. **O** toggles the overlay and **A** measures one selected part. The default angle is 45° from the plate. |
 | Prepare supports | In Support, choose **Auto prepare** or set up **Manual** and choose **Preview supports**. **Ctrl/Cmd+Enter** previews or applies the proposal. **Esc** discards it. |
@@ -40,7 +40,9 @@ STL and 3MF uploads use a 300 MB file limit, roughly six million triangles for b
 
 **Place face** groups broad flat surfaces into single targets. For curved, recessed, or sculpted areas, choose a plane on the translucent envelope. The plane can span a gap between high points. The part rotates to the previewed normal, then touches the plate at its lowest full-resolution vertex. The envelope is a viewing aid. Placement changes the pose and can be undone.
 
-The desktop canvas and main action fit one window height. Expand **Part inspector**, **Transform**, **Export parts**, or **Import settings** when needed. The three Manual support settings panels share an accordion. The parts list scrolls after a few rows, and the dock scrolls if the expanded tools exceed the available height. Drag the divider or focus it and use the arrow keys to resize the dock. Narrow windows stack the tools below the viewport. **Shortcuts** starts open and shows the controls for the active tool, camera, and history.
+In Model, **Scene**, **Part inspector**, **Transform**, and **Export parts** start expanded when available. Click their headings to make room. **Units** opens the import settings beside the file controls. In Support, nozzle, placement, preview, and review are at the top of the dock. The export panel opens when the selection has applied supports. **Advanced settings** keeps tuning controls in a single expandable group.
+
+The scene list grows with its parts. On desktop, the dock scrolls only when the open panels exceed its height. Drag the divider or use its arrow keys to resize it. **Shortcuts** starts open in desktop windows and shows every available shortcut in columns. In narrow or short windows, the tools and the expanded shortcuts flow below the canvas.
 
 ## Hybrid support preview
 

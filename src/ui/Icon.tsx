@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 const shapes: Record<string, ReactNode> = {
   plate: <path d="M12 3v9m-3-3 3 3 3-3M3 15l9 4 9-4m-18 4 9 4 9-4"/>,
+  drop: <path d="M12 3v12m-4-4 4 4 4-4M4 19h16"/>,
   model: <><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5m-8 4.5v9"/></>,
   move: <path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3m14-6 3 3-3 3"/>,
   rotate: <><path d="M5 8a8 8 0 1 1-1 7M4 3v6h6"/><circle cx="12" cy="12" r="1.5"/></>,

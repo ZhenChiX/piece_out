@@ -7,13 +7,14 @@ import { cleanNumber } from './scene.ts';
 const axes: Axis[] = ['X', 'Y', 'Z'];
 
 /** Show live gizmo values but let the user finish typing a signed decimal before committing one edit. */
-export function NumberField({ label, help, value, disabled, onChange, min, max, step = 'any' }: {
-  label: string; value: number; disabled: boolean; onChange: (value: number) => void;
+export function NumberField({ label, compactLabel, help, value, disabled, onChange, min, max, step = 'any' }: {
+  label: string; compactLabel?: string; value: number; disabled: boolean; onChange: (value: number) => void;
   help?: string; min?: number; max?: number; step?: number | 'any';
 }) {
   const [draft, setDraft] = useState<string | null>(null);
-  return <label className="field">{label}
-    <input type="number" step={step} min={min} max={max} disabled={disabled} value={draft ?? String(cleanNumber(value))} {...hint(help)}
+  return <label className={compactLabel ? 'field axis-field' : 'field'}>{compactLabel ?? label}
+    <input type="number" aria-label={compactLabel ? label : undefined} step={step} min={min} max={max}
+      disabled={disabled} value={draft ?? String(cleanNumber(value))} {...hint(help)}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={(event) => {
         const entered = event.currentTarget.valueAsNumber;
@@ -31,8 +32,8 @@ export function NumberField({ label, help, value, disabled, onChange, min, max, 
 export function VectorFields({ label, help, unit, value, disabled, onChange }: {
   label: string; help?: string; unit: '°' | 'mm'; value: Vec3; disabled: boolean; onChange: (value: Vec3) => void;
 }) {
-  return <fieldset className="numeric-group"><legend>{label}</legend>
-    <div className="grid-fields">{axes.map((axis, i) => <NumberField key={axis} label={axis + ' (' + unit + ')'}
+  return <fieldset className="numeric-group"><legend>{label} <small aria-hidden="true">{unit}</small></legend>
+    <div className="grid-fields">{axes.map((axis, i) => <NumberField key={axis} compactLabel={axis} label={axis + ' (' + unit + ')'}
       help={help} value={value[i]} disabled={disabled} onChange={(entered) => {
         const next: Vec3 = [...value];
         next[i] = entered;

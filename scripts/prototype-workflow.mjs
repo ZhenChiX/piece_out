@@ -4,6 +4,7 @@ import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { makeFixture, makeOpenProngsFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { openPanel } from './editor-interactions.mjs';
 
 /** Run guided cutting, Support, and partial cleanup through the production editor. */
 export async function prototypeWorkflow(page) {
@@ -28,8 +29,14 @@ export async function prototypeWorkflow(page) {
   await page.keyboard.press('f');
   assert.equal(await button('Place face').getAttribute('aria-pressed'), 'true');
   await page.keyboard.press('Escape');
+  const drop = page.getByRole('group', { name: 'Mouse tool' }).getByRole('button', { name: 'Drop to plate' });
+  assert.equal(await drop.getAttribute('aria-keyshortcuts'), 'P');
+  await drop.click();
+  const dropped = () => page.waitForFunction(() => document.querySelector('[aria-label="Undo"]').title === 'Undo drop to plate');
+  await dropped();
+  await button('Undo').click();
   await page.keyboard.press('p');
-  await page.waitForFunction(() => document.querySelector('[aria-label="Undo"]').title === 'Undo drop to plate');
+  await dropped();
   assert.equal(await measurement.count(), 0, 'changing the pose must hide an old measurement');
   await button('Measure overhangs').click();
   await measurement.getByText('0 mm²', { exact: true }).waitFor();
@@ -44,8 +51,9 @@ export async function prototypeWorkflow(page) {
   assert.ok(await page.evaluate(() => {
     const body = document.querySelector('.inspector-scroll');
     return body.scrollHeight <= body.clientHeight + 1 &&
-      document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight;
-  }), 'the default Support workspace fits the desktop dock');
+      document.querySelector('.support-action').getBoundingClientRect().bottom <=
+        document.querySelector('.scene-panel').getBoundingClientRect().top;
+  }), 'the default Support workflow fits above Scene in the desktop dock');
   await button('Auto prepare').click();
   await report.getByText('12 / 12 contacts reached', { exact: true }).waitFor();
   assert.equal(await parts.getByRole('listitem').count(), 1);
@@ -153,7 +161,7 @@ export async function prototypeWorkflow(page) {
   await button('Apply supports').click();
   await parts.getByRole('button', { name: /^test-contacts-supports\.stl/ }).waitFor();
   await button('Model').click();
-  await page.locator('summary.panel-title').filter({ hasText: 'Transform' }).click();
+  await openPanel(page, 'Transform');
   const offset = page.getByRole('group', { name: 'Position offset' }).getByLabel('X (mm)', { exact: true });
   await offset.fill('1');
   await offset.press('Enter');
