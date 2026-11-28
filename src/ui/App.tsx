@@ -641,7 +641,7 @@ export function App() {
   return (
     <div className="app-shell">
       <header className="app-header">
-        <div className="brand"><span className="brand-icon"><Icon name="split" size={27} /></span><span>Piece<span className="brand-accent">Out</span></span></div>
+        <a className="brand" href="../" aria-label="PieceOut home"><span className="brand-icon"><Icon name="split" size={27} /></span><span>Piece<span className="brand-accent">Out</span></span></a>
         <div className="header-divider" />
         <h1>Print prep</h1>
         <div className="app-history" aria-label="Scene history">

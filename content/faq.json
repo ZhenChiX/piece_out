@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "question": "Where are my models processed?",
+      "answer": "PieceOut reads and edits model files on your device. STL and 3MF geometry stays in the browser, including during cutting and support generation."
+    },
+    {
+      "question": "Which files can I open?",
+      "answer": "Open binary or ASCII STL and supported 3MF packages up to 300 MB per file. Choose millimeters or inches for STL. A 3MF supplies its own units."
+    },
+    {
+      "question": "How does PieceOut fit into my slicer workflow?",
+      "answer": "Prepare geometry in PieceOut, then open the export in your slicer to choose print settings and inspect its layers. A 3MF can carry separately selectable model and support meshes in the same assembly."
+    },
+    {
+      "question": "What browser works best?",
+      "answer": "Use desktop Chrome or Edge with WebGL 2. You can open the built-in sample to try the workflow before importing your own model."
+    }
+  ]
+}

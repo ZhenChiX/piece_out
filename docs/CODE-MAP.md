@@ -16,16 +16,22 @@ piece_out/
 │   ├── EDITOR-RELEASE.md    Current workflow, limits, repair and release checks
 │   ├── EDITOR-UPDATE.md      Earlier STL editing evidence
 │   ├── LOCAL-SETUP.md        Native and Docker setup, checks, and troubleshooting
+│   ├── PUBLIC-SITE-CMS.md   Site preview, CMS editing, and publishing
 │   ├── NEXT-FEATURES.md      Guided cutting and hybrid-support research and estimates
 │   └── M0-PROTOTYPE.md       Spike procedure, evidence, and remaining decisions
-├── index.html                Browser entry HTML
+├── index.html                Public homepage template
+├── app/index.html            Print-prep editor entry at /app/
+├── admin/index.html          CMS entry at /admin/
+├── content/                  CMS-managed homepage, FAQ, and release JSON
+├── public/site-media/        CMS-managed public images
 ├── package.json              Commands and pinned dependencies
 ├── package-lock.json         Exact dependency resolution for npm ci
 ├── tsconfig.json             Strict TypeScript configuration
-├── vite.config.js            Relative assets and ES module worker build
+├── vite.config.js            Static entries, relative assets, and ES module workers
 ├── src/
 │   ├── main.tsx              Mounts the React editor
 │   ├── style.css             Workspace layout, colors, and control states
+│   ├── site/                 Homepage styling and Sveltia CMS form configuration
 │   ├── ui/
 │   │   ├── App.tsx           Editor controls, scene transactions, and downloads
 │   │   ├── InspectorFields.tsx  Commit numeric XYZ and region edits on Enter or blur
@@ -67,6 +73,8 @@ piece_out/
 │       ├── sample.ts        Built-in lathed STL fixture
 │       └── transform.ts     Pivot-relative rotation, world translation, and bounds
 └── scripts/
+    ├── site-content.mjs     Validates CMS content and renders the public HTML
+    ├── public-site-workflow.mjs  Browser checks for CMS edits, preview, and editor routing
     ├── fixture.mjs           Deterministic small and dense STL fixture generator
     ├── editor-interactions.mjs  Mouse focus, transformed exports, and desktop viewport checks
     ├── prototype-workflow.mjs  Support, guided Local cutting, and partial cleanup browser checks
@@ -80,6 +88,7 @@ piece_out/
 
 | Change | Start here | Verify |
 | --- | --- | --- |
+| Edit public copy, images, FAQ, or release notes | Use `/admin/` or edit `content/` and `public/site-media/`. For layout use `index.html` and `src/site/public.css`. For form schema use `src/site/admin.ts` and update `scripts/site-content.mjs` together. | Build the site and run `npm run test:site`. Check the homepage and `/app/` on the branch preview. |
 | Add or change an import or output format | `modelFiles.ts` routes input and retains provenance. Format modules parse or serialize, `mesh.worker.ts` owns export dispatch, and `App.tsx` exposes the choices. | Round-trip named geometry, world placement, units, malformed inputs, and size limits. |
 | Change face placement or orientation | `placementPlanes.ts` estimates selectable planes from full-detail asset buffers. `placementPreview.ts` resolves hover and click to one plane. `placement.ts` computes the pose and plate contact in mm. | Check flat and curved placement, exported minimum Z, and undo. |
 | Change caps, allowable mesh defects, or cut tolerance | `kernel.ts` validates closed partitions. `openCut.ts` finds connected components on the detach side, scopes their seams, and validates both caps. `repair.ts` handles defect diagnostics and local fixes. | Inspect exported topology, winding, bounds, and volume with independent fixtures. |

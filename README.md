@@ -13,7 +13,7 @@ npm ci
 npm run dev
 ~~~
 
-Open the address Vite prints. Choose **Load sample**, press **C** to open Cutter, and drag the plane into place. Shift+drag rotates it. Choose **Split model**, then use **Export parts** to save the pieces. [Windows 11, macOS, Linux, and Docker setup](docs/LOCAL-SETUP.md)
+Open the address Vite prints and choose **Open editor**. Choose **Load sample**, press **C** to open Cutter, and drag the plane into place. Shift+drag rotates it. Choose **Split model**, then use **Export parts** to save the pieces. [Windows 11, macOS, Linux, and Docker setup](docs/LOCAL-SETUP.md)
 
 ## Prepare a model
 
@@ -39,6 +39,10 @@ npm run build
 npm run test:browser
 ~~~
 
-The Support prototype is on `stress_test_branch`. Layer-aware analysis, editable contacts, and physical print validation are the next Support milestones. [Roadmap and acceptance criteria](PROJECT_SPEC.md#roadmap-and-sign-off)
+The Support prototype ships with the current editor milestone. Layer-aware analysis, editable contacts, and physical print validation are the next Support milestones. [Roadmap and acceptance criteria](PROJECT_SPEC.md#roadmap-and-sign-off)
+
+## Public site and content editing
+
+The homepage is at `/`, print prep is at `/app/`, and the Git-backed content editor is at `/admin/`. Use the content editor for homepage copy, images, FAQ, and release notes. Run `npm run test:site` after building to check the public routes and the local content workflow. [CMS setup, preview, and publishing](docs/PUBLIC-SITE-CMS.md)
 
 [Code map](docs/CODE-MAP.md) · [Repository workflow](AGENTS.md) · [Task playbook](CODEX_PLAYBOOK.md) · [Prototype benchmark history](docs/M0-PROTOTYPE.md)

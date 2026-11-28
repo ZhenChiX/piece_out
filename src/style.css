@@ -24,7 +24,7 @@ p, h1, h2, dl, dd { margin: 0; }
 .app-header {
   display: flex; align-items: center; border-bottom: 1px solid #282b24;
 }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 750; font-size: 23px; letter-spacing: -0.06em; }
+.brand { color: inherit; text-decoration: none; display: flex; align-items: center; gap: 10px; font-weight: 750; font-size: 23px; letter-spacing: -0.06em; }
 .brand-icon { display: grid; place-items: center; color: var(--accent); }
 .brand-accent { color: var(--accent); }
 .header-divider { width: 1px; height: 21px; background: var(--line); }

@@ -12,10 +12,13 @@ import { batchSupportWorkflow } from './batch-support-workflow.mjs';
 import { denseSupport, prototypeWorkflow } from './prototype-workflow.mjs';
 import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { publicSiteWorkflow } from './public-site-workflow.mjs';
 
 const dist = resolve('dist');
 const mime = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.avif': 'image/avif',
+  '.woff2': 'font/woff2',
 };
 const sizes = {
   '2m': { file: 'fixtures/2m.stl', triangles: 1_997_568 },
@@ -25,6 +28,7 @@ const args = process.argv.slice(2);
 const dense = args.includes('--dense');
 const stress = args.includes('--300mb');
 const dev = args.includes('--dev');
+const site = args.includes('--site');
 const repeatsArgument = args.find((arg) => arg.startsWith('--repeats='));
 const repeats = repeatsArgument ? Number(repeatsArgument.split('=')[1]) : 1;
 assert.ok(Number.isSafeInteger(repeats) && repeats > 0, 'Expected a positive repeat count');
@@ -32,7 +36,8 @@ assert.ok(Number.isSafeInteger(repeats) && repeats > 0, 'Expected a positive rep
 /** Serve the existing production artifact under both a root and project URL. */
 async function serve(request, response) {
   const { pathname } = new URL(request.url, 'http://localhost');
-  const relative = pathname.replace(/^\/(?:piece_out\/)?/, '') || 'index.html';
+  const path = pathname.replace(/^\/(?:piece_out\/)?/, '');
+  const relative = !path || path.endsWith('/') ? path + 'index.html' : path;
   const file = resolve(dist, relative);
   if (!file.startsWith(dist + sep) || !Object.hasOwn(mime, extname(file))) {
     response.writeHead(404).end();
@@ -75,7 +80,7 @@ async function inWorkspace(browser, origin, mount, run, display = {}) {
     if (message.type() === 'error' && /THREE.*shader|VALIDATE_STATUS/i.test(message.text())) pageErrors.push(message.text());
   });
   try {
-    await page.goto(origin + mount);
+    await page.goto(origin + mount + 'app/');
     await page.getByRole('heading', { name: 'Print prep' }).waitFor();
     await page.locator('canvas').waitFor();
     await run(page, context);
@@ -438,6 +443,8 @@ try {
     await inWorkspace(browser, origin, '/', prototypeWorkflow);
   } else if (stress) {
     await stressUploadLimit(browser, origin);
+  } else if (site) {
+    await publicSiteWorkflow(browser, origin);
   } else {
     await smoke(browser, origin);
     await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
