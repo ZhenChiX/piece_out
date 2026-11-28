@@ -3,7 +3,7 @@ import test from 'node:test';
 import { loadKernel, createSolid } from '../src/mesh/kernel.ts';
 import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
 import { sampleStl } from '../src/mesh/sample.ts';
-import { DEFAULT_SUPPORT_SETTINGS } from '../src/mesh/supportSettings.ts';
+import { DEFAULT_SUPPORT_SETTINGS, SUPPORT_NOZZLES, SUPPORT_PRESETS, validateSupportSettings } from '../src/mesh/supportSettings.ts';
 import { indexSupportSurface, supportCollision, surfacesTooClose } from '../src/mesh/supportCollision.ts';
 import { stemProfile } from '../src/mesh/supportGeometry.ts';
 import { chooseSupportPose } from '../src/mesh/supportPlacement.ts';
@@ -86,6 +86,23 @@ test('a shallow overhang receives a flat-bottomed toe and keeps its vertical gap
     assert.ok(body.volume() > 0);
   } finally {
     body.delete();
+  }
+});
+
+test('both nozzle presets route valid supports with their intended vertical gap', () => {
+  const mesh = box([8, 8, 3], [-4, -4, 12]);
+  assert.deepEqual(SUPPORT_PRESETS['0.4'].settings, DEFAULT_SUPPORT_SETTINGS);
+  for (const nozzle of SUPPORT_NOZZLES) {
+    const { settings } = SUPPORT_PRESETS[nozzle];
+    validateSupportSettings(settings);
+    const route = planSupports(mesh, [], settings);
+    assert.ok(route.stats.supported > 0);
+    const body = buildSupportSolid(kernel, route.spans);
+    try {
+      assert.ok(Math.abs(body.boundingBox().max[2] - (12 - settings.zGap)) < 1e-5);
+    } finally {
+      body.delete();
+    }
   }
 });
 

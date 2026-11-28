@@ -44,9 +44,20 @@ The desktop canvas and main action fit one window height. Expand **Part inspecto
 
 ## Hybrid support preview
 
-Open **Support** and select the models to prepare. Use Shift+click to add or remove a model. **Auto prepare** ranks outside flat faces and envelope planes for each model, favors plate contact and lower overhang demand, then previews its plate pose. Orange marks downward-facing surfaces that meet the overhang threshold. The panel reports their area in mm² and share of the full surface. Green shows routed supports. Review the pose and reachable contact count before applying. **Contacts by model** shows each result in a batch. **Apply supports** commits the poses and generated trees together in one undo step. When the preview has only poses, use **Apply placement**.
+Open **Support**, choose **0.2 mm** or **0.4 mm** for your nozzle, and select the models to prepare. Use Shift+click to add or remove a model. **Auto prepare** ranks outside flat faces and envelope planes for each model, favors plate contact and lower overhang demand, then previews its plate pose. Orange marks downward-facing surfaces that meet the overhang threshold. The panel reports their area in mm² and share of the full surface. Green shows routed supports. Review the pose and reachable contact count before applying. **Contacts by model** shows each result in a batch. **Apply supports** commits the poses and generated trees together in one undo step. When the preview has only poses, use **Apply placement**.
 
-In **Manual**, use **Place face**, **Drop to plate**, or **Transform** first. The support job keeps that pose. Set the overhang angle from the plate and expand **Contact layout**, **Tree branches**, or **Needle tips** to adjust the corresponding controls. **Reset support settings** restores the default values. All geometry settings use millimeters and the branch and needle angles are measured from vertical.
+In **Manual**, use **Place face**, **Drop to plate**, or **Transform** first. The support job keeps that pose. **Advanced settings** is available with either placement mode. It exposes the overhang angle and drawers for **Contact layout**, **Tree branches**, and **Needle tips**. Each nozzle remembers its edits until reload. **Reset support settings** restores the selected nozzle's values. Tooltips explain the controls on hover and keyboard focus.
+
+| Preset dimensions in mm | 0.2 mm nozzle | 0.4 mm nozzle |
+| --- | ---: | ---: |
+| Reference line width / layer height | 0.22 / 0.08 | 0.42 / 0.20 |
+| Contact spacing / top Z gap | 2.60 / 0.08 | 3.50 / 0.20 |
+| Tree XY clearance | 0.25 | 0.35 |
+| Stem / limb diameter | 2.40 / 1.60 | 3.20 / 2.00 |
+| Needle base / tip diameter | 0.90 / 0.44 | 1.15 / 0.60 |
+| Maximum branch / needle length | 12.00 / 2.00 | 14.00 / 2.60 |
+
+Both presets start at a 45° overhang threshold measured from the plate, with 40° maximum branch lean and 30° maximum needle lean measured from vertical. The 0.2 mm preset uses finer numeric increments. Select the actual line width and layer height in your slicer. On the built-in pawn, automatic preparation reached 20 of 20 sampled contacts with the 0.2 mm preset and 12 of 12 with the 0.4 mm preset. Chromium exported closed STL support meshes with both presets. These starting dimensions still need print trials. [Hollow stem and needle design research](HOLLOW-STEM-RESEARCH.md)
 
 The worker checks each selected model against the other posed models and existing trees. It routes sequentially so earlier trees also become obstacles for later models. An overlap or a gap below the configured clearance stops the preview and names the conflicting parts. Move them apart and retry. Applying a new preview replaces the previous generated supports for its selected models. Editing a supported model's shape or pose removes its linked support. Undo restores the earlier model and tree.
 

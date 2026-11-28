@@ -316,6 +316,15 @@ p, h1, h2, dl, dd { margin: 0; }
 details[open] > .panel-title::after { transform: translateY(-2px) rotate(45deg); }
 .panel-title:hover { color: #ffddba; }
 .support-tools > .tool-note { margin-top: 8px; }
+.support-nozzle {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
+  gap: 12px; margin-bottom: 7px;
+}
+.support-nozzle > .field-label { margin: 0; }
+.support-advanced > .tool-note { margin-bottom: 9px; }
+.support-settings-group { border-top: 1px solid var(--line); }
+.support-settings-group > .panel-title { min-height: 36px; }
+.support-settings-group[open] { padding-bottom: 7px; }
 .support-overhang { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 5px; }
 .support-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; column-gap: 10px; }
 .support-row .plane-visibility { margin: 0; padding-block: 4px; }
@@ -324,7 +333,7 @@ details[open] > .panel-title::after { transform: translateY(-2px) rotate(45deg);
   display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px;
   margin-top: 9px; border: 1px solid #43564b; border-radius: 6px; padding: 8px; font-size: 12px; color: #c6e5d3;
 }
-.support-reset { border-bottom: 1px solid var(--line); padding: 4px 16px; }
+.support-reset { border-top: 1px solid var(--line); padding-top: 4px; }
 .linked-support { display: inline-flex; color: #82c994; }
 .support-swatch { background: #82c994; }
 
@@ -368,4 +377,11 @@ details[open] > .panel-title::after { transform: translateY(-2px) rotate(45deg);
   .viewport-top { padding-inline: 4px; gap: 4px; }
   .viewport-top .icon-button { width: 25px; }
   .focus-modes button { padding-inline: 5px; }
+}
+
+.control-tooltip {
+  position: fixed; z-index: 20; max-width: min(250px, calc(100vw - 16px));
+  padding: 7px 9px; border: 1px solid #605543; border-radius: 6px;
+  background: #27271e; color: #f4efe2; box-shadow: 0 4px 15px #10100bc7;
+  font-size: 12px; line-height: 1.4; overflow-wrap: break-word;
 }

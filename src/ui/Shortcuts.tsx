@@ -1,3 +1,4 @@
+import { hint } from './ControlTooltip.tsx';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -31,7 +32,7 @@ export function Shortcuts({ mode, pickingFace, localAvailable }: {
   const command = /Mac|iPad|iPhone/.test(navigator.userAgent) ? <kbd aria-label="Command">⌘</kbd> : <kbd>Ctrl</kbd>;
   const shift = <kbd><span aria-hidden="true">⇧ </span>Shift</kbd>;
   return <details className="shortcut-menu" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary>Shortcuts</summary>
+    <summary {...hint('Show mouse and keyboard controls for the current tool.')}>Shortcuts</summary>
     <div className="shortcut-panel">
       <section>
         <h3>View</h3>

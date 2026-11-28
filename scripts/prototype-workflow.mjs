@@ -79,11 +79,60 @@ export async function prototypeWorkflow(page) {
   assert.equal([...model.matchAll(/<component objectid=/g)].length, 2);
   await package3mf.delete();
   await page.getByLabel('Export format').selectOption('stl');
+
+  // Nozzle selection drives both placement modes and keeps edits per preset.
+  const nozzle = page.getByRole('group', { name: 'Nozzle', exact: true });
+  const fine = nozzle.getByRole('button', { name: '0.2 mm' });
+  const standard = nozzle.getByRole('button', { name: '0.4 mm' });
+  const advanced = page.locator('.support-advanced > summary');
+  const tooltip = page.getByRole('tooltip');
+  await fine.hover();
+  await tooltip.getByText(/smaller tips and closer contact spacing/).waitFor();
+  assert.match(await fine.getAttribute('aria-description'), /closer contact spacing/);
+  await page.mouse.move(3, 3);
+  await tooltip.waitFor({ state: 'hidden' });
+  await standard.focus();
+  await page.keyboard.press('Shift+Tab');
+  await tooltip.getByText(/smaller tips and closer contact spacing/).waitFor();
+  await page.keyboard.press('Escape');
+  await tooltip.waitFor({ state: 'hidden' });
+  assert.equal(await parts.getByRole('button', { name: /^sample-pawn\.stl/ }).getAttribute('aria-pressed'), 'true');
+
+  await fine.click();
+  await advanced.click();
+  await page.getByText('Needle tips', { exact: true }).click();
+  const fineTip = page.getByLabel('Needle tip diameter (mm)', { exact: true });
+  assert.equal(await fineTip.inputValue(), '0.44');
+  assert.equal(await fineTip.getAttribute('step'), '0.01');
+  await fineTip.fill('0.42');
+  await fineTip.press('Enter');
+  await standard.click();
+  assert.equal(await fineTip.inputValue(), '0.6');
+  await fine.click();
+  assert.equal(await fineTip.inputValue(), '0.42');
+  await button('Reset support settings').click();
+  assert.equal(await fineTip.inputValue(), '0.44');
+  await advanced.click();
+  await button('Auto prepare').click();
+  await button('Apply supports').waitFor();
+  assert.ok(await standard.isDisabled());
+  await button('Apply supports').click();
+  await button('Show export options').click();
+  const fineDownload = page.waitForEvent('download');
+  await page.getByTestId('download-support').click();
+  const fineSupport = await fineDownload;
+  const fineMesh = inspectStl(await readFile(await fineSupport.path()));
+  assert.equal(fineMesh.min[2], 0);
+  assert.ok(fineMesh.volume > 0 && Math.abs(fineMesh.volume - supportMesh.volume) > 1);
+  assert.equal(fineMesh.degenerateFacets, 0);
+  await fineSupport.delete();
+  await standard.click();
   await button('Reset scene').click();
 
   await file.setInputFiles({ name: 'test-contacts.stl', mimeType: 'model/stl', buffer: makeFixture({ size: 12, center: [0, 0, 16] }) });
   await parts.getByRole('button', { name: /^test-contacts\.stl/ }).waitFor();
   await button('Manual').click();
+  await advanced.click();
   await page.getByLabel('Overhang angle', { exact: true }).press('Home');
   await button('Preview supports').click();
   await report.getByText('No contacts at this angle and gap', { exact: true }).waitFor();
@@ -120,6 +169,8 @@ export async function prototypeWorkflow(page) {
   await page.keyboard.press('Home');
   await page.keyboard.press('c');
   await page.getByLabel('Cut preview colors').waitFor();
+  await button('Local').hover();
+  await tooltip.getByText(/full cut seam fits inside the rectangle/).waitFor();
   await page.keyboard.press('k');
   assert.equal(await button('Draw cut').getAttribute('aria-pressed'), 'true');
   assert.ok(await button('Split model').isDisabled());
@@ -173,7 +224,7 @@ export async function prototypeWorkflow(page) {
   await page.getByText(/0 zero-area faces · 4 open edges/).waitFor();
   await button('Undo').click();
   await page.getByText(/1 zero-area face · 4 open edges/).waitFor();
-  console.log('PASS auto and manual supports, compact dock, support STL/3MF, drawn Local cut, and reversible open cleanup');
+  console.log('PASS nozzle presets, advanced controls, contextual hints, support exports, guided cuts and open cleanup');
 }
 
 /** Cancel actual routing work on the dense fixture and verify that an immediate retry succeeds. */
