@@ -44,7 +44,8 @@ export type Source = {
 
 export type MeshHealth = { zeroArea: number; boundary: number; nonManifold: number };
 export type OverhangStats = { faces: number; area: number; surfaceArea: number };
-export type SupportStats = { candidates: number; supported: number; blocked: number; roots: number };
+/** Contact counts refer to the sampled grid. Spacing is in mm and fused tree volume in mm³. */
+export type SupportStats = { candidates: number; supported: number; blocked: number; roots: number; spacing: number; volume: number };
 export type RepairReport = {
   removedZeroArea: number;
   removedDuplicates: number;
@@ -74,7 +75,8 @@ export type ScenePart = { id: string; asset: MeshAsset; rotation: Vec3; translat
 export type Target = { id: string; source: Source; rotation: Vec3; translation: Vec3; name: string; supportFor?: string };
 export type PartPose = Pick<Target, 'id' | 'rotation' | 'translation'>;
 export type SupportTarget = Target & { closed: boolean };
-export type SupportResult = { pose: PartPose; stats: SupportStats; overhang: OverhangStats; asset?: MeshAsset };
+/** Missed positions lie on the posed source surface in world millimeters. */
+export type SupportResult = { pose: PartPose; stats: SupportStats; overhang: OverhangStats; missed: Vec3[]; asset?: MeshAsset };
 /** An outward placement normal and a full-resolution contact point in unposed source mm. */
 export type FaceAnchor = { id: string; point: Vec3; normal: Vec3 };
 

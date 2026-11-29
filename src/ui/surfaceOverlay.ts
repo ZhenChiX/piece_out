@@ -4,7 +4,7 @@ import { overhangThreshold, PLATE_CONTACT_MM } from '../mesh/overhang.ts';
 import { planeFrame } from '../mesh/plane.ts';
 import type { Plane } from '../mesh/types.ts';
 
-export const previewColors = { positive: '#d9a05c', negative: '#599dd6', seam: '#fff0b9', overhang: '#f08767' };
+export const previewColors = { positive: '#d9a05c', negative: '#599dd6', seam: '#fff0b9', overhang: '#f08767', missed: '#f64f62' };
 
 /** One set of uniforms per part, shared by its Full and Fast representations. */
 export function createSurfaceOverlay() {

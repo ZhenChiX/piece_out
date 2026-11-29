@@ -10,17 +10,18 @@ import { centerOf } from '../mesh/transform.ts';
 import { planeCenter, planeFrame } from '../mesh/plane.ts';
 import { bindTools, xyzQuaternion } from './viewportTools.ts';
 import type { Pose, ToolProps } from './viewportTools.ts';
-import type { Bounds, Detail, MeshAsset, Plane, Preview, ScenePart } from '../mesh/types.ts';
+import type { Bounds, Detail, MeshAsset, PartPose, Plane, Preview, ScenePart, Vec3 } from '../mesh/types.ts';
 import { sceneBounds } from './scene.ts';
 import { createPlacementPreview } from './placementPreview.ts';
-import { createSurfaceOverlay, installSurfaceOverlay, updateSurfaceOverlay } from './surfaceOverlay.ts';
+import { createSurfaceOverlay, installSurfaceOverlay, previewColors, updateSurfaceOverlay } from './surfaceOverlay.ts';
 
 export type Quality = 'Auto' | 'Full' | 'Fast';
 const FULL_PREVIEW_TRIANGLES = 3_000_000;
 const FAST_ORBIT_TRIANGLES = 1_000_000;
 const NEUTRAL = 0xa5aaa5, POSITIVE = 0xc6ad91, NEGATIVE = 0x83a59b, SELECTED = 0x76bad1, HOVER = 0xffc485;
 const SUPPORT = 0x82c994;
-type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; overhang: number | null };
+type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; overhang: number | null;
+  supportResults?: { pose: PartPose; missed: Vec3[] }[] };
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
 type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
 type ViewState = {
@@ -369,6 +370,36 @@ export function Viewport(props: Props) {
       state.render();
     };
   }, [props.pickingFace, props.locked, props.parts, props.selection]);
+
+  // The markers use the worker's posed contact coordinates. Depth testing keeps contacts
+  // on far-side surfaces hidden until the user orbits the preview.
+  useEffect(() => {
+    const state = graph.current;
+    if (!state || !props.supportResults) return;
+    const visible = new Set(props.parts.map(({ id }) => id));
+    const missed = props.supportResults.filter(({ pose }) => visible.has(pose.id)).flatMap((result) => result.missed);
+    if (!missed.length) return;
+    const positions = Float32Array.from(missed.flatMap(([x, y, z]) => [x, y, z - 0.025]));
+    const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3));
+    const material = new PointsMaterial({ color: previewColors.missed, size: 9, sizeAttenuation: false, depthWrite: false });
+    material.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+        float radius = length(gl_PointCoord - vec2(0.5));
+        if (radius > 0.5) discard;
+        outgoingLight *= 1.0 - 0.65 * smoothstep(0.36, 0.5, radius);
+        #include <opaque_fragment>`);
+    };
+    const markers = new Points(geometry, material);
+    markers.renderOrder = 4;
+    state.models.parent?.add(markers);
+    state.render();
+    return () => {
+      markers.removeFromParent();
+      geometry.dispose();
+      material.dispose();
+      if (graph.current === state) state.render();
+    };
+  }, [props.supportResults, props.parts]);
 
   useEffect(() => {
     const state = graph.current;

@@ -30,10 +30,9 @@ type Props = {
 };
 
 const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-const groups = [
-  { title: 'Contact layout', fields: ['spacing', 'zGap', 'clearance'] },
-  { title: 'Tree branches', fields: ['trunkDiameter', 'branchDiameter', 'branchAngle', 'branchLength'] },
-  { title: 'Needle tips', fields: ['needleBase', 'needleTip', 'needleAngle', 'needleLength'] },
+const fields = [
+  'spacing', 'zGap', 'clearance', 'trunkDiameter', 'branchDiameter', 'branchAngle', 'branchLength',
+  'needleBase', 'needleTip', 'needleAngle', 'needleLength',
 ] as const;
 
 /** Until applied, the worker result belongs to a preview and leaves scene history untouched. */
@@ -60,7 +59,7 @@ export function SupportTools({
         <span id="support-placement-label" className="field-label">Placement</span>
         <div className="segmented axis-buttons" role="group" aria-labelledby="support-placement-label">
           <button type="button" disabled={disabled} aria-pressed={automatic}
-            {...hint('Find a plate face for each selected model before routing supports.')}
+            {...hint('Compare plate orientations for coverage and support material.')}
             onClick={() => onPlacement('automatic')}>Automatic</button>
           <button type="button" disabled={disabled} aria-pressed={!automatic}
             {...hint('Route supports using each model’s current position and rotation.')}
@@ -81,9 +80,10 @@ export function SupportTools({
             {...hint('Measure candidate surface area on one selected model. Shortcut A.')}
             onClick={onMeasure}>Measure overhangs</button>
         </div>
-        {(showOverhangs || draft?.supported) ? <p className="overlay-key">
+        {(showOverhangs || draft?.candidates) ? <p className="overlay-key">
           {showOverhangs && <span><i style={{ background: previewColors.overhang }} /> Overhang candidate</span>}
           {Boolean(draft?.supported) && <span><i className="support-swatch" /> Support preview</span>}
+          {Boolean(draft?.blocked) && <span><i style={{ background: previewColors.missed }} /> Unreached contact</span>}
         </p> : null}
         {measurement && <dl className="support-stats" aria-label="Overhang measurement">
           <div><dt>Candidate area</dt><dd>{format.format(measurement.area)} mm²</dd></div>
@@ -91,11 +91,16 @@ export function SupportTools({
         </dl>}
       </div>
       {draft && <div className="support-report" role="status" aria-label="Support preview result">
-        <strong>{draft.candidates ? draft.supported + ' / ' + draft.candidates + ' contacts reached' : 'No contacts at this angle and gap'}</strong>
-        {draft.roots > 0 && <span>{draft.roots} plate {draft.roots === 1 ? 'root' : 'roots'}</span>}
-        {draft.blocked > 0 && <p className="tool-note geometry-warning">
-          {draft.blocked} unreachable. Review orientation, clearances and lengths. Move nearby models apart or add supports in your slicer.
-        </p>}
+        <div className="support-result-title">
+          <strong>{draft.candidates ? draft.supported + ' / ' + draft.candidates + ' contacts reached' : 'No contacts at this angle and gap'}</strong>
+          {draft.candidates > 0 && <span>{format.format(100 * draft.supported / draft.candidates)}%</span>}
+        </div>
+        {draft.candidates > 0 && <div className="support-result-counts">
+          <span className={draft.blocked ? 'support-missed' : undefined}>{draft.blocked} unreached</span>
+          <span>{draft.roots} {draft.roots === 1 ? 'stem' : 'stems'}</span>
+          <span>{format.format(draft.volume)} mm³</span>
+        </div>}
+        {draft.spacing > settings.spacing && <p className="tool-note">Preview spacing up to {format.format(draft.spacing)} mm.</p>}
       </div>}
       {draft && actions}
       {results.length > 1 && <details className="support-breakdown" open={results.length <= 4}>
@@ -113,12 +118,9 @@ export function SupportTools({
           aria-label="Overhang angle" {...hint(supportFields.overhangAngle.help)}
           onChange={(event) => onChange({ ...settings, overhangAngle: event.target.valueAsNumber })} />
       </label>
-      {groups.map(({ title, fields }) => <details key={title} name="support-settings" className="support-settings-group">
-        <summary className="panel-title">{title}</summary>
-        <div className="grid-fields two">{fields.map((key) => <NumberField key={nozzle + key} {...supportFields[key]}
+      <div className="grid-fields two support-settings-grid">{fields.map((key) => <NumberField key={nozzle + key} {...supportFields[key]}
           step={preset.steps[key] ?? supportFields[key].step}
           disabled={disabled} value={settings[key]} onChange={(value) => onChange({ ...settings, [key]: value })} />)}</div>
-      </details>)}
       <div className="support-reset"><button type="button" className="text-button" disabled={disabled}
         {...hint('Restore the geometry defaults for the selected nozzle.')}
         onClick={() => onChange(preset.settings)}>Reset support settings</button></div>

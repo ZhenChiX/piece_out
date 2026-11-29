@@ -4,12 +4,13 @@ import { platePose } from './placement.ts';
 import { dot } from './plane.ts';
 import { facetNormal } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
+import type { SupportSettings } from './supportSettings.ts';
 import { rotationMatrix } from './transform.ts';
 import type { PartPose, Vec3 } from './types.ts';
 
-/** Estimate supported area and plate contact for a bounded set of outside faces. The
- * winning placement and plate height use the full mesh. XY translation stays intact. */
-export function chooseSupportPose(mesh: ParsedStl, pose: PartPose, angle: number): PartPose {
+/** Shortlist poses by estimated unsupported area and height. The worker then compares actual
+ * collision-checked routes. Keep the current orientation in the list, dropped to the plate. */
+export function supportPoseCandidates(mesh: ParsedStl, pose: PartPose, { overhangAngle, zGap }: SupportSettings): PartPose[] {
   const { bounds, positions, indices } = mesh;
   const matrix = rotationMatrix(bounds, pose.rotation, pose.translation);
   const currentDown: Vec3 = [-matrix[2], -matrix[6], -matrix[10]];
@@ -17,15 +18,20 @@ export function chooseSupportPose(mesh: ParsedStl, pose: PartPose, angle: number
   const faces = placementPlanes(mesh, bounds);
   const flat = faces.filter((face) => face.flat);
   const envelope = faces.filter((face) => !face.flat);
+  const addDirection = (direction: Vec3) => {
+    if (candidates.every((other) => dot(other, direction) < 0.999)) candidates.push(direction);
+  };
   for (const group of [flat, envelope]) {
     const count = Math.min(group.length, 8);
     for (let i = 0; i < count; i++) {
       const direction = group[Math.floor(i * group.length / count)].normal;
-      if (candidates.every((other) => dot(other, direction) < 0.999)) candidates.push(direction);
+      addDirection(direction);
     }
   }
+  const axes: Vec3[] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  axes.forEach(addDirection);
   const count = Math.min(indices.length / 3, 12_288);
-  const samples = [];
+  const samples: { normal: Vec3; area: number; vertices: Vec3[] }[] = [];
   for (let i = 0; i < count; i++) {
     const offset = Math.floor(i * indices.length / 3 / count) * 3;
     const a = indices[offset] * 3, b = indices[offset + 1] * 3, c = indices[offset + 2] * 3;
@@ -35,10 +41,8 @@ export function chooseSupportPose(mesh: ParsedStl, pose: PartPose, angle: number
     const vertex = (start: number): Vec3 => [positions[start], positions[start + 1], positions[start + 2]];
     samples.push({ normal, area, vertices: [vertex(a), vertex(b), vertex(c)] });
   }
-  const cutoff = -overhangThreshold(angle);
-  let bestScore = Infinity, bestDirection = currentDown;
-  let bestPoint = supportPoint(positions, currentDown);
-  for (const direction of candidates) {
+  const cutoff = -overhangThreshold(overhangAngle);
+  const ranked = candidates.map((direction) => {
     const anchor = supportPoint(positions, direction);
     const level = dot(anchor, direction);
     let overhang = 0, plate = 0;
@@ -46,17 +50,19 @@ export function chooseSupportPose(mesh: ParsedStl, pose: PartPose, angle: number
       const alignment = dot(normal, direction) / (2 * area);
       const distance = Math.max(...vertices.map((point) => level - dot(point, direction)));
       if (distance < 0.01 && alignment > 0.99) plate += area;
-      else if (alignment > cutoff) overhang += area * (1 + Math.min(1, distance / 50));
+      else if (alignment > cutoff && distance > zGap + 0.001) overhang += area * (1 + Math.min(2, distance / 30));
     }
-    // Favor low support demand and broad contact over balancing on an isolated point.
-    const score = overhang - 0.7 * plate;
-    if (score < bestScore) {
-      bestScore = score;
-      bestDirection = direction;
-      bestPoint = anchor;
-    }
+    return { direction, anchor, overhang, plate };
+  });
+  const current = ranked[0];
+  ranked.sort((a, b) => a.overhang - b.overhang || b.plate - a.plate);
+  const shortlist: typeof ranked = [];
+  for (const candidate of ranked) {
+    if (shortlist.every((other) => dot(other.direction, candidate.direction) < 0.966)) shortlist.push(candidate);
+    if (shortlist.length === 3) break;
   }
-  const placed = platePose(mesh, pose, bestDirection === currentDown ? undefined :
-    { id: pose.id, normal: bestDirection, point: bestPoint });
-  return { ...placed.pose, translation: [pose.translation[0], pose.translation[1], pose.translation[2] - placed.minZ] };
+  return [...new Set([...shortlist, current])].map(({ direction, anchor }) => {
+    const placed = platePose(mesh, pose, direction === currentDown ? undefined : { id: pose.id, normal: direction, point: anchor });
+    return { ...placed.pose, translation: [pose.translation[0], pose.translation[1], pose.translation[2] - placed.minZ] };
+  });
 }

@@ -6,8 +6,9 @@ import { sampleStl } from '../src/mesh/sample.ts';
 import { DEFAULT_SUPPORT_SETTINGS, SUPPORT_NOZZLES, SUPPORT_PRESETS, validateSupportSettings } from '../src/mesh/supportSettings.ts';
 import { indexSupportSurface, supportCollision, surfacesTooClose } from '../src/mesh/supportCollision.ts';
 import { stemProfile } from '../src/mesh/supportGeometry.ts';
-import { chooseSupportPose } from '../src/mesh/supportPlacement.ts';
-import { planSupports, buildSupportSolid } from '../src/mesh/supports.ts';
+import { supportPoseCandidates } from '../src/mesh/supportPlacement.ts';
+import { MAX_SUPPORT_CONTACTS, supportContacts } from '../src/mesh/supportContacts.ts';
+import { planSupports, buildSupportSolid, compareSupportPlans } from '../src/mesh/supports.ts';
 import { rotationMatrix, transformPoint } from '../src/mesh/transform.ts';
 
 const kernel = await loadKernel();
@@ -34,6 +35,8 @@ test('hybrid support shares roots, uses the requested gap, and exports a closed 
   const profiles = plan.spans.filter((span) => 'rings' in span);
   const stems = profiles.filter(({ rings }) => rings[0].center.z === 0);
   assert.equal(stems.length, plan.stats.roots);
+  assert.ok(stems.some(({ rings }) => rings[0].radius > 1.55 * DEFAULT_SUPPORT_SETTINGS.trunkDiameter / 2),
+    'A stem thickens beyond its original flare as more contacts join it');
   for (const { rings } of stems) {
     assert.ok(rings.length >= 5, 'A plate root blends through intermediate sections');
     assert.ok(rings[0].radius > DEFAULT_SUPPORT_SETTINGS.trunkDiameter / 2, 'The footprint flares beyond the stem');
@@ -71,6 +74,44 @@ test('hybrid support shares roots, uses the requested gap, and exports a closed 
     overlap.delete();
     target.delete();
     body.delete();
+  }
+});
+
+test('a wide overhang coarsens the requested grid and still samples both sides', () => {
+  const wide = box([100, 40, 3], [-50, -20, 17]);
+  const { contacts, spacing } = supportContacts(wide, 45, 1, 0.2);
+  assert.ok(spacing > 1);
+  assert.ok(contacts.length <= MAX_SUPPORT_CONTACTS);
+  assert.ok(contacts.some(([x]) => x < -45) && contacts.some(([x]) => x > 45));
+  assert.ok(contacts.every(([, , z]) => z === 17));
+});
+
+test('a routed stem bends outside an intervening shelf and clears it at export precision', () => {
+  const mesh = box([5, 5, 2], [-2.5, -2.5, 36]);
+  const shelf = box([26, 24, 4], [-13, -12, 9]);
+  const settings = { ...DEFAULT_SUPPORT_SETTINGS, branchLength: 8 };
+  const plan = planSupports(mesh, [shelf], settings);
+  assert.ok(plan.stats.supported > 0);
+  const bent = plan.spans.find((span) => 'rings' in span && span.rings[0].center.z === 0 &&
+    span.rings[0].center.distanceTo(span.rings.at(-1).center.clone().setZ(0)) > 8);
+  assert.ok(bent, 'The stem reaches around the shelf');
+  const maxLean = Math.tan(settings.branchAngle * Math.PI / 180);
+  for (let i = 1; i < bent.rings.length; i++) {
+    const delta = bent.rings[i].center.clone().sub(bent.rings[i - 1].center);
+    assert.ok(delta.z > 0 && Math.hypot(delta.x, delta.y) <= maxLean * delta.z + 1e-6);
+  }
+  const tree = buildSupportSolid(kernel, plan.spans);
+  const obstacle = createSolid(kernel, shelf).body;
+  const intersection = kernel.Manifold.intersection([tree, obstacle]);
+  try {
+    assert.equal(tree.boundingBox().min[2], 0);
+    assert.ok(intersection.isEmpty());
+    const stl = tree.getMesh();
+    createSolid(kernel, readBinaryStl(writeBinaryStl({ positions: stl.vertProperties, indices: stl.triVerts }, stl.numProp), 1)).body.delete();
+  } finally {
+    intersection.delete();
+    obstacle.delete();
+    tree.delete();
   }
 });
 
@@ -148,10 +189,12 @@ test('the overhang threshold, swept collision checks, and setting validation gov
   const mesh = box([8, 8, 3], [-4, -4, 12]);
   assert.equal(planSupports(mesh, [], { ...DEFAULT_SUPPORT_SETTINGS, overhangAngle: 0 }).stats.candidates, 0);
   const obstacle = box([30, 30, 11.999], [-15, -15, -0.1]);
-  const blocked = planSupports(mesh, [obstacle], DEFAULT_SUPPORT_SETTINGS).stats;
+  const { stats: blocked, missed } = planSupports(mesh, [obstacle], DEFAULT_SUPPORT_SETTINGS);
   assert.ok(blocked.candidates > 0);
   assert.equal(blocked.supported, 0);
   assert.equal(blocked.blocked, blocked.candidates);
+  assert.equal(missed.length, blocked.candidates);
+  assert.ok(missed.every(([, , z]) => z === 12));
   const barrier = box([30, 30, 0.5], [-15, -15, 5.5]);
   assert.equal(planSupports(mesh, [barrier], DEFAULT_SUPPORT_SETTINGS).stats.supported, 0);
   assert.throws(() => planSupports(mesh, [], { ...DEFAULT_SUPPORT_SETTINGS, needleAngle: NaN }), /needle angle/);
@@ -160,14 +203,33 @@ test('the overhang threshold, swept collision checks, and setting validation gov
 test('automatic placement chooses a broad outside face and drops it without moving the XY offset', () => {
   const boxMesh = box([19, 10, 6], [-9.5, -5, -3]);
   const original = { id: 'sample', rotation: [37, 28, 11], translation: [15, -8, 22] };
-  const pose = chooseSupportPose(boxMesh, original, DEFAULT_SUPPORT_SETTINGS.overhangAngle);
+  const poses = supportPoseCandidates(boxMesh, original, DEFAULT_SUPPORT_SETTINGS);
+  const pose = poses[0];
   const matrix = rotationMatrix(boxMesh.bounds, pose.rotation, pose.translation);
   const zs = [];
+  const positions = boxMesh.positions.slice();
   for (let i = 0; i < boxMesh.positions.length; i += 3) {
-    zs.push(transformPoint(matrix, Array.from(boxMesh.positions.subarray(i, i + 3)))[2]);
+    const point = transformPoint(matrix, Array.from(boxMesh.positions.subarray(i, i + 3)));
+    positions.set(point, i);
+    zs.push(point[2]);
   }
   assert.equal(pose.id, original.id);
   assert.deepEqual(pose.translation.slice(0, 2), original.translation.slice(0, 2));
   assert.ok(Math.abs(Math.min(...zs)) < 0.0001);
   assert.ok(Math.abs(Math.max(...zs) - 6) < 0.0001);
+  assert.ok(poses.some(({ rotation }) => rotation === original.rotation));
+  assert.equal(planSupports({ ...boxMesh, positions }, [], DEFAULT_SUPPORT_SETTINGS).stats.candidates, 0);
+});
+
+test('orientation scoring prefers zero supports and then the lighter tree at equal coverage', () => {
+  const plan = (z, obstacles = []) => planSupports(box([5, 5, 3], [-2.5, -2.5, z]), obstacles, DEFAULT_SUPPORT_SETTINGS);
+  const bare = plan(0);
+  const short = plan(10);
+  const tall = plan(24);
+  const missed = plan(10, [box([90, 90, 5], [-45, -45, -1])]);
+  assert.equal(bare.stats.candidates, 0);
+  assert.equal(short.stats.blocked, 0);
+  assert.equal(tall.stats.blocked, 0);
+  assert.ok(missed.stats.blocked > 0);
+  assert.deepEqual([tall, missed, short, bare].sort(compareSupportPlans), [bare, short, tall, missed]);
 });

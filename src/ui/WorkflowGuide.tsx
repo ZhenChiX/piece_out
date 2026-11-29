@@ -25,7 +25,7 @@ export function WorkflowGuide() {
           <div><h3>{title}</h3><p>{text}</p></div>
         </li>)}
       </ol>
-      <p className="workflow-note">Review unreachable contacts and check the layer preview before printing.</p>
+      <p className="workflow-note">Review red support contacts and check the layer preview before printing.</p>
     </section>
   </div>;
 }

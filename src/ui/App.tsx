@@ -29,7 +29,7 @@ const axes: Axis[] = ['X', 'Y', 'Z'];
 const unitScales = { millimeters: 1, inches: 25.4 } as const;
 type Unit = keyof typeof unitScales;
 type RepairProposal = { id: string; asset: MeshAsset; report: RepairReport; seal: boolean };
-type PreparedSupport = { pose: PartPose; part?: ScenePart; stats: SupportStats; name: string };
+type PreparedSupport = { pose: PartPose; part?: ScenePart; stats: SupportStats; missed: Vec3[]; name: string };
 type SupportProposal = { results: PreparedSupport[]; stats: SupportStats; autoPlaced: boolean; hasTrees: boolean };
 
 /** Preview and commit the same whole batch, replacing old support links by model ID. */
@@ -146,8 +146,7 @@ export function App() {
   const supportTarget = supportTargets.length === 1 ? supportTargets[0] : null;
   const supportSettings = supportOverrides[supportNozzle] ?? SUPPORT_PRESETS[supportNozzle].settings;
   const overhangAngle = supportSettings.overhangAngle;
-  const activeSupport = support && supportTargets.length ? supportProposal : null;
-  const supportReview = activeSupport && (activeSupport.hasTrees || activeSupport.autoPlaced) ? activeSupport : null;
+  const supportReview = support && supportTargets.length ? supportProposal : null;
   const supportSettingsProblem = useMemo(() => {
     try {
       validateSupportSettings(supportSettings);
@@ -491,7 +490,7 @@ export function App() {
     }, (reply) => {
       if (reply.kind !== 'supported') return;
       const overhang: OverhangStats = { faces: 0, area: 0, surfaceArea: 0 };
-      const stats: SupportStats = { candidates: 0, supported: 0, blocked: 0, roots: 0 };
+      const stats: SupportStats = { candidates: 0, supported: 0, blocked: 0, roots: 0, spacing: supportSettings.spacing, volume: 0 };
       const results = reply.results.map((result, i) => {
         overhang.faces += result.overhang.faces;
         overhang.area += result.overhang.area;
@@ -500,9 +499,12 @@ export function App() {
         stats.supported += result.stats.supported;
         stats.blocked += result.stats.blocked;
         stats.roots += result.stats.roots;
+        stats.spacing = Math.max(stats.spacing, result.stats.spacing);
+        stats.volume += result.stats.volume;
         return {
           name: supportTargets[i].name,
           stats: result.stats,
+          missed: result.missed,
           pose: result.pose,
           part: result.asset && { ...newPart(result.asset), supportFor: result.pose.id },
         };
@@ -515,7 +517,7 @@ export function App() {
 
   /** Accept the poses and separate trees as one undo entry. */
   function applySupports(proposal: SupportProposal): void {
-    if (busy) return;
+    if (busy || (!proposal.hasTrees && !proposal.autoPlaced)) return;
     const scene = historyRef.current.present;
     const updated = withPreparedSupports(scene.parts, proposal.results);
     if (!commit({ ...scene, parts: updated }, proposal.hasTrees ? 'apply hybrid supports' : 'apply automatic placement')) return;
@@ -622,7 +624,9 @@ export function App() {
     : invalidCount
       ? invalidCount + (invalidCount === 1 ? ' selected part needs repair and will be skipped.' : ' selected parts need repair and will be skipped.')
       : !cutReady ? 'Place the plane inside the selection and give the region positive dimensions.' : '';
-  const supportAction = supportReview ? <div className="repair-actions">
+  const supportAction = supportReview && !supportReview.autoPlaced && !supportReview.hasTrees
+    ? <button type="button" className="button secondary" onClick={discardSupports}>Close preview</button>
+    : supportReview ? <div className="repair-actions">
     <button type="button" className="button secondary" onClick={discardSupports}>Discard preview</button>
     <button type="button" className="button primary" {...hint('Commit the preview to the scene as one undoable edit.')} onClick={() => applySupports(supportReview)}>
       {supportReview.hasTrees ? 'Apply supports' : 'Apply placement'}
@@ -697,6 +701,7 @@ export function App() {
             <Viewport parts={shownParts} selection={selection} quality={quality} cutter={cutter} tool={tool} snap={snap}
               locked={editingLocked || Boolean(activeRepair)} plane={cutter && showPlane && tool !== 'draw' ? plane : null}
               overhang={support && showOverhangs && !pickingFace && !activeRepair ? overhangAngle : null}
+              supportResults={supportReview?.results}
               frame={frame} cutterBounds={bounds} pickingFace={pickingFace} onFace={placeParts} onSelect={select} onPose={(poses) => applyPoses(poses, tool === 'rotate' ? 'rotate parts' : 'move parts')}
               onPlane={setPlane} onStroke={guideCut} />
             {selected.length > 0 && !activeRepair && !supportReview && <div className="tool-palette" role="group" aria-label="Mouse tool">
@@ -730,7 +735,7 @@ export function App() {
             </div>}
             {(activeRepair || supportReview || jobs.progress || jobs.notice) && <div className="viewport-feedback">
               {activeRepair && <p className="viewport-notice">Repair preview</p>}
-              {supportReview && <p className="viewport-notice">{supportReview.hasTrees ? 'Support preview' : 'Placement preview'}</p>}
+              {supportReview && <p className="viewport-notice">{supportReview.autoPlaced && !supportReview.hasTrees ? 'Placement preview' : 'Support preview'}</p>}
               {jobs.progress && <div className="job-progress"><p role="status">{jobs.progress}</p>
                 <button type="button" className="text-button" onClick={jobs.cancel} {...hint('Stop the current job and keep the last applied scene.')}>Cancel job</button></div>}
               {jobs.notice && <p className={`notice ${jobs.notice.kind}`} role={jobs.notice.kind === 'error' ? 'alert' : 'status'}>{jobs.notice.text}</p>}
@@ -762,7 +767,7 @@ export function App() {
             {support && <SupportTools placement={supportPlacement} nozzle={supportNozzle} settings={supportSettings} disabled={editingLocked}
               targetCount={supportTargets.length} hasDefects={supportTargets.some((part) => Boolean(part.asset.inspection.problem))}
               settingsProblem={supportSettingsProblem} showOverhangs={showOverhangs}
-              measurement={overhangStats} draft={activeSupport?.stats ?? null} results={activeSupport?.results ?? []}
+              measurement={overhangStats} draft={supportReview?.stats ?? null} results={supportReview?.results ?? []}
               action={activeRepair ? null : supportAction}
               onPlacement={(placement) => {
                 if (placement === supportPlacement) return;

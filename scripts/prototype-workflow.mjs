@@ -55,7 +55,10 @@ export async function prototypeWorkflow(page) {
         document.querySelector('.scene-panel').getBoundingClientRect().top;
   }), 'the default Support workflow fits above Scene in the desktop dock');
   await button('Auto prepare').click();
-  await report.getByText('12 / 12 contacts reached', { exact: true }).waitFor();
+  const reached = report.getByText(/^\d+ \/ \d+ contacts reached$/);
+  await reached.waitFor();
+  const [supported, candidates] = (await reached.innerText()).match(/\d+/g).map(Number);
+  assert.ok(supported > 0 && supported <= candidates);
   assert.equal(await parts.getByRole('listitem').count(), 1);
   assert.ok(await button('Show export options').isDisabled());
   await page.keyboard.press('Escape');
@@ -108,7 +111,6 @@ export async function prototypeWorkflow(page) {
 
   await fine.click();
   await advanced.click();
-  await page.getByText('Needle tips', { exact: true }).click();
   const fineTip = page.getByLabel('Needle tip diameter (mm)', { exact: true });
   assert.equal(await fineTip.inputValue(), '0.44');
   assert.equal(await fineTip.getAttribute('step'), '0.01');
@@ -144,16 +146,15 @@ export async function prototypeWorkflow(page) {
   await page.getByLabel('Overhang angle', { exact: true }).press('Home');
   await button('Preview supports').click();
   await report.getByText('No contacts at this angle and gap', { exact: true }).waitFor();
+  await button('Close preview').click();
   await button('Reset support settings').click();
-  await page.getByText('Tree branches', { exact: true }).click();
   const branch = page.getByLabel('Branch diameter (mm)', { exact: true });
   await branch.fill('1.0');
   await branch.press('Enter');
   assert.ok(await button('Preview supports').isDisabled());
   await branch.fill('2.0');
   await branch.press('Enter');
-  await page.getByText('Needle tips', { exact: true }).click();
-  assert.equal(await branch.isVisible(), false, 'only one manual settings drawer stays open');
+  assert.equal(await branch.isVisible(), true, 'branch and needle settings share one panel');
   const tip = page.getByLabel('Needle tip diameter (mm)', { exact: true });
   await tip.fill('0.5');
   await tip.press('Enter');
@@ -170,6 +171,46 @@ export async function prototypeWorkflow(page) {
   assert.equal(await parts.getByRole('listitem').count(), 2);
   await page.setViewportSize({ width: 1360, height: 900 });
   await button('Reset scene').click();
+
+  // A wide elevated slab exceeds the old contact cap. Its left underside is obstructed
+  // while the clear side still gets a tree and the remaining contacts stay visible.
+  await file.setInputFiles({ name: 'routing-obstacle.stl', mimeType: 'model/stl',
+    buffer: makeFixture({ size: 80, stretch: [1, 2, 0.3], center: [-40, 0, -6] }) });
+  await parts.getByRole('button', { name: /^routing-obstacle\.stl/ }).waitFor();
+  await file.setInputFiles({ name: 'wide-overhang.stl', mimeType: 'model/stl',
+    buffer: makeFixture({ size: 34, stretch: [1, 1, 0.15], center: [0, 0, 21] }) });
+  await parts.getByRole('button', { name: /^wide-overhang\.stl/ }).waitFor();
+  await button('Support').click();
+  await advanced.click();
+  const spacing = page.getByLabel('Contact spacing (mm)', { exact: true });
+  await spacing.fill('1');
+  await spacing.press('Enter');
+  await button('Preview supports').click();
+  await report.getByText(/Preview spacing up to/).waitFor();
+  const [routed, sampled] = (await reached.innerText()).match(/\d+/g).map(Number);
+  assert.ok(routed > 0 && routed < sampled && sampled <= 384);
+  await report.getByText(`${sampled - routed} unreached`, { exact: true }).waitFor();
+  await page.getByText('Unreached contact', { exact: true }).waitFor();
+  await button('Apply supports').waitFor();
+  await button('Discard preview').click();
+  await button('Reset support settings').click();
+  await button('Reset scene').click();
+
+  await file.setInputFiles({ name: 'blocked-plate.stl', mimeType: 'model/stl',
+    buffer: makeFixture({ size: 90, stretch: [1, 1, 0.25], center: [0, 0, -7] }) });
+  await parts.getByRole('button', { name: /^blocked-plate\.stl/ }).waitFor();
+  await file.setInputFiles({ name: 'blocked-contacts.stl', mimeType: 'model/stl',
+    buffer: makeFixture({ size: 10, center: [0, 0, 17] }) });
+  await parts.getByRole('button', { name: /^blocked-contacts\.stl/ }).waitFor();
+  await button('Preview supports').click();
+  await report.getByText(/^0 \/ [1-9]\d* contacts reached$/).waitFor();
+  assert.equal(await button('Apply supports').count(), 0);
+  const before = await button('Undo').getAttribute('title');
+  await page.keyboard.press('Control+Enter');
+  assert.equal(await button('Undo').getAttribute('title'), before);
+  await button('Close preview').click();
+  await button('Reset scene').click();
+  await button('Model').click();
 
   await file.setInputFiles({ name: 'guided.stl', mimeType: 'model/stl', buffer: makeFixture() });
   await page.getByText('Closed mesh · ready to cut').waitFor();
@@ -232,7 +273,7 @@ export async function prototypeWorkflow(page) {
   await page.getByText(/0 zero-area faces · 4 open edges/).waitFor();
   await button('Undo').click();
   await page.getByText(/1 zero-area face · 4 open edges/).waitFor();
-  console.log('PASS nozzle presets, advanced controls, contextual hints, support exports, guided cuts and open cleanup');
+  console.log('PASS adaptive and blocked support previews, presets, support exports, guided cuts and open cleanup');
 }
 
 /** Cancel actual routing work on the dense fixture and verify that an immediate retry succeeds. */
@@ -245,7 +286,7 @@ export async function denseSupport(page) {
   assert.equal(await page.getByTestId('source-triangles').textContent(), '1,997,568');
   await button('Support').click();
   await button('Auto prepare').click();
-  await page.getByText('Measuring overhangs and routing supports around the scene…', { exact: true }).waitFor();
+  await page.getByText('Comparing support routes for part 1 of 1…', { exact: true }).waitFor();
   await button('Cancel job').click();
   assert.equal(await rows.count(), 1);
   assert.equal(await button('Undo').getAttribute('title'), 'Undo add part');

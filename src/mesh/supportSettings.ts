@@ -46,10 +46,10 @@ export const SUPPORT_PRESETS: Record<SupportNozzle, {
 /** The editor and worker share limits. Geometry jobs reject invalid or inverted tapers. */
 export const supportFields = {
   overhangAngle: { label: 'Overhang angle (°)', min: 0, max: 90, step: 1, help: 'Raise the threshold to include steeper downward-facing surfaces.' },
-  spacing: { label: 'Contact spacing (mm)', min: 1, max: 30, step: 0.1, help: 'Set how far apart the sampler tries to place needle contacts.' },
-  zGap: { label: 'Top Z gap (mm)', min: 0.05, max: 3, step: 0.05, help: 'Set the vertical gap from the tip center to its model contact point.' },
+  spacing: { label: 'Contact spacing (mm)', min: 1, max: 30, step: 0.1, help: 'Set the preferred spacing between needles. Wide overhangs may use a coarser preview grid.' },
+  zGap: { label: 'Top Z gap (mm)', min: 0.05, max: 3, step: 0.05, help: 'Set the vertical gap from the top of the needle to the sampled contact.' },
   clearance: { label: 'Tree XY clearance (mm)', min: 0, max: 5, step: 0.05, help: 'Leave space around tree walls and between nearby parts.' },
-  trunkDiameter: { label: 'Trunk diameter (mm)', min: 0.8, max: 16, step: 0.1, help: 'Set the stem width before the foot widens at the plate.' },
+  trunkDiameter: { label: 'Trunk diameter (mm)', min: 0.8, max: 16, step: 0.1, help: 'Set the starting stem width. Shared stems can thicken where clearance allows.' },
   branchDiameter: { label: 'Branch diameter (mm)', min: 0.6, max: 12, step: 0.1, help: 'Set the width of the limb that carries the contact tips.' },
   branchAngle: { label: 'Max branch angle (°)', min: 0, max: 65, step: 1, help: 'Limit how far a branch can lean away from vertical.' },
   branchLength: { label: 'Max branch length (mm)', min: 1, max: 60, step: 0.1, help: 'Limit the length of a branch between the trunk and a needle.' },

@@ -17,7 +17,7 @@ import { platePose } from './placement.ts';
 import { validateSupportSettings } from './supportSettings.ts';
 import { planeFrame, projectedRange, transformCap } from './plane.ts';
 import { rotationMatrix } from './transform.ts';
-import type { CapPlane, ExportFormat, Inspection, Job, MeshAsset, Plane, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
+import type { CapPlane, ExportFormat, Inspection, Job, MeshAsset, PartPose, Plane, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
 
 const worker = self as DedicatedWorkerGlobalScope;
 
@@ -169,7 +169,7 @@ function transformPositions(positions: Float32Array, matrix: ReturnType<typeof r
 }
 
 /** Bake an XYZ pose into a worker-owned copy in world millimeters. Keep source bounds as pivot. */
-function applyPose(mesh: ParsedStl, target: Target): ParsedStl {
+function applyPose(mesh: ParsedStl, target: PartPose): ParsedStl {
   if (target.rotation.some(Boolean) || target.translation.some(Boolean)) {
     transformPositions(mesh.positions, rotationMatrix(mesh.bounds, target.rotation, target.translation));
   }
@@ -180,77 +180,136 @@ async function posedMesh(target: Target): Promise<ParsedStl> {
   return applyPose(await decode(target.source), target);
 }
 
-/** Plan in world millimeters. Prepare all model poses first, then route each
- * tree around those poses, existing neighbors and previously routed trees. */
+/** Compare a bounded set of actual routes, then keep each chosen pose and tree as a scene obstacle. */
 async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise<void> {
   validateSupportSettings(data.settings);
-  reply({ kind: 'progress', label: data.autoPlace ? 'Choosing outside faces for plate contact…' : 'Reading full-resolution geometry…' });
+  reply({ kind: 'progress', label: data.autoPlace ? 'Comparing plate orientations…' : 'Reading full-resolution geometry…' });
   const { indexSupportSurface, surfacesTooClose, supportCollisionFromSurfaces } = await import('./supportCollision.ts');
-  const { buildSupportSolid, planSupports } = await import('./supports.ts');
-  const choosePose = data.autoPlace ? (await import('./supportPlacement.ts')).chooseSupportPose : undefined;
-  const targets = [];
-  const neighbors: { name: string; surface: ReturnType<typeof indexSupportSurface> }[] = [];
+  const { buildSupportSolid, compareSupportPlans, planSupports, SupportGeometryError } = await import('./supports.ts');
+  const rankPoses = data.autoPlace ? (await import('./supportPlacement.ts')).supportPoseCandidates : undefined;
+  type Neighbor = { name: string; surface: ReturnType<typeof indexSupportSurface> };
+  const neighbors: Neighbor[] = [];
   const results: SupportResult[] = [];
   let kernel: ManifoldToplevel | undefined;
   let bytes = 0;
 
-  for (const target of data.targets) {
-    const mesh = await decode(target.source);
-    const pose = choosePose?.(mesh, target, data.settings.overhangAngle) ??
-      { id: target.id, rotation: target.rotation, translation: target.translation };
-    applyPose(mesh, { ...target, ...pose });
-    const surface = indexSupportSurface(mesh, target.closed);
+  function mount(source: ParsedStl, closed: boolean, pose: PartPose, copy: boolean) {
+    const mesh = applyPose(copy ? { ...source, positions: source.positions.slice() } : source, pose);
+    const surface = indexSupportSurface(mesh, closed);
+    return { mesh, pose, surface };
+  }
+
+  function plateProblem({ surface }: { surface: Neighbor['surface'] }, name: string): string | undefined {
     if ([...surface.bounds.min, ...surface.bounds.max].some((value) => Math.abs(value) > MAX_COORDINATE_MM)) {
-      throw new Error('Move the model closer to the origin before preparing supports.');
+      return 'Move the model closer to the origin before preparing supports.';
     }
-    if (surface.bounds.min.z < -0.001) throw new Error('Drop "' + target.name + '" to the plate before generating supports.');
-    targets.push({ name: target.name, mesh, pose, surface });
+    if (surface.bounds.min.z < -0.001) return 'Drop "' + name + '" to the plate before generating supports.';
+  }
+
+  const targets = [];
+  for (const target of data.targets) {
+    const source = await decode(target.source);
+    const poses = rankPoses?.(source, target, data.settings) ??
+      [{ id: target.id, rotation: target.rotation, translation: target.translation }];
+    let current = mount(source, target.closed, poses[0], data.autoPlace);
+    for (let i = 1; i < poses.length && plateProblem(current, target.name); i++) {
+      current = mount(source, target.closed, poses[i], true);
+    }
+    const problem = plateProblem(current, target.name);
+    if (problem) throw new Error(problem);
+    targets.push({ source, poses, current, name: target.name, closed: target.closed });
   }
   for (const target of data.obstacles) {
     neighbors.push({ name: target.name, surface: indexSupportSurface(await posedMesh(target), target.closed) });
   }
 
-  function checkSpacing(a: (typeof neighbors)[number], b: (typeof neighbors)[number]): void {
-    if (surfacesTooClose(a.surface, b.surface, data.settings.clearance)) {
-      throw new Error('“' + a.name + '” and “' + b.name + '” overlap or are too close. Move the models apart and preview supports again.');
+  const tooClose = (a: Neighbor['surface'], b: Neighbor['surface']) => surfacesTooClose(a, b, data.settings.clearance);
+  const spacingError = (a: string, b: string) =>
+    new Error('“' + a + '” and “' + b + '” overlap or are too close. Move the models apart and preview supports again.');
+  if (!data.autoPlace) {
+    reply({ kind: 'progress', label: 'Checking space between models and existing supports…' });
+    for (const [i, target] of targets.entries()) {
+      const others = targets.slice(i + 1).map(({ name, current }) => ({ name, surface: current.surface }));
+      for (const other of [...others, ...neighbors]) {
+        if (tooClose(target.current.surface, other.surface)) throw spacingError(target.name, other.name);
+      }
     }
-  }
-  reply({ kind: 'progress', label: 'Checking space between models and existing supports…' });
-  for (const [i, target] of targets.entries()) {
-    for (const other of [...targets.slice(i + 1), ...neighbors]) checkSpacing(target, other);
   }
 
   for (const [i, target] of targets.entries()) {
-    const { mesh, name, pose, surface } = target;
-    reply({ kind: 'progress', label: 'Routing supports for part ' + (i + 1) + ' of ' + targets.length + '…' });
-    const overhang = measureOverhangs(mesh, data.settings.overhangAngle);
-    const obstacles = [...targets.filter((other) => other !== target), ...neighbors];
-    const collision = supportCollisionFromSurfaces([surface, ...obstacles.map((other) => other.surface)]);
-    const { spans, stats } = planSupports(mesh, [], data.settings, collision);
+    const obstacles = [...targets.filter((other) => other !== target)
+      .map(({ name, current }) => ({ name, surface: current.surface })), ...neighbors];
+    reply({ kind: 'progress', label: (data.autoPlace ? 'Comparing support routes for part ' : 'Routing supports for part ') +
+      (i + 1) + ' of ' + targets.length + '…' });
+    let best: { placed: typeof target.current; plan: ReturnType<typeof planSupports> } | undefined;
+    let rejected: Error | undefined;
+    for (const pose of target.poses) {
+      const placed = pose === target.current.pose ? target.current : mount(target.source, target.closed, pose, true);
+      const problem = plateProblem(placed, target.name);
+      if (problem) { rejected = new Error(problem); continue; }
+      if (data.autoPlace) {
+        const conflict = obstacles.find((other) => tooClose(placed.surface, other.surface));
+        if (conflict) { rejected = spacingError(target.name, conflict.name); continue; }
+      }
+      const collision = supportCollisionFromSurfaces([placed.surface, ...obstacles.map(({ surface }) => surface)]);
+      const plan = planSupports(placed.mesh, [], data.settings, collision);
+      if (!best || compareSupportPlans(plan, best.plan) < 0) best = { placed, plan };
+      if (!plan.stats.candidates) break;
+    }
+    if (!best) throw rejected ?? new Error('No eligible plate pose was found.');
+    target.current = best.placed;
+    const { pose, mesh } = best.placed;
+    const { plan } = best;
+
+    // A numerical join failure can affect one tree without affecting the rest of a valid
+    // preview. Try the largest subsets first and mark every contact whose tree is omitted.
+    const pending = plan.trees.length ? [plan.trees] : [];
+    let kept: typeof plan.trees = [];
     let asset: MeshAsset | undefined;
-    if (spans.length) {
+    let finalSurface: Neighbor['surface'] | undefined;
+    const name = (modelStem(target.name) || 'Part') + '-supports.stl';
+    for (let attempt = 0; pending.length && attempt < 16; attempt++) {
+      const group = pending.shift()!;
+      const trees = [...kept, ...group];
       kernel ??= await loadKernel(wasmUrl);
-      const body = buildSupportSolid(kernel, spans);
+      let body: Manifold | undefined;
       try {
-        asset = await fromKernel(body, (modelStem(name) || 'Part') + '-supports.stl', []);
-        const exact = await decode(asset.source);
-        try {
-          createSolid(kernel, exact).body.delete();
-        } catch (error) {
-          if (!(error instanceof MeshTopologyError)) throw error;
-          throw new Error('Some supports collapsed at STL precision. Try wider spacing or thicker branches.');
+        body = buildSupportSolid(kernel, trees.flatMap(({ spans }) => spans));
+        const bounds = body.boundingBox();
+        if ([...bounds.min, ...bounds.max].some((value) => Math.abs(value) > MAX_COORDINATE_MM)) {
+          throw new SupportGeometryError('The support extends beyond the usable coordinate range.');
         }
-        const tree = { name: asset.inspection.name, surface: indexSupportSurface(exact, true) };
-        for (const other of obstacles) checkSpacing(tree, other);
-        if ((bytes += assetBytes(asset)) > SCENE_BYTES) {
-          throw new Error('The combined support preview exceeds the scene memory budget. Preview fewer models.');
+        const draft = await fromKernel(body, name, []);
+        const exact = await decode(draft.source);
+        createSolid(kernel, exact).body.delete();
+        const surface = indexSupportSurface(exact, true);
+        if (obstacles.some((other) => tooClose(surface, other.surface)) || bytes + assetBytes(draft) > SCENE_BYTES) {
+          throw new SupportGeometryError('The tree conflicts with scene spacing or the preview memory budget.');
         }
-        neighbors.push(tree);
+        asset = draft;
+        kept = trees;
+        finalSurface = surface;
+      } catch (error) {
+        if (!(error instanceof SupportGeometryError || error instanceof MeshTopologyError)) throw error;
+        if (group.length > 1) {
+          const middle = Math.ceil(group.length / 2);
+          pending.push(group.slice(0, middle), group.slice(middle));
+          const count = (list: typeof trees) => list.reduce((sum, tree) => sum + tree.contacts.length, 0);
+          pending.sort((a, b) => count(b) - count(a));
+        }
       } finally {
-        body.delete();
+        body?.delete();
       }
     }
-    results.push({ pose, stats, overhang, asset });
+    if (asset && finalSurface) {
+      bytes += assetBytes(asset);
+      neighbors.push({ name, surface: finalSurface });
+    }
+    const accepted = new Set(kept);
+    const missed = [...plan.missed, ...plan.trees.filter((tree) => !accepted.has(tree)).flatMap(({ contacts }) => contacts)];
+    const stats = { ...plan.stats, supported: plan.stats.candidates - missed.length, blocked: missed.length,
+      roots: kept.length, volume: asset?.inspection.volume ?? 0 };
+    results.push({ pose, stats, overhang: measureOverhangs(mesh, data.settings.overhangAngle), missed, asset });
   }
   reply({ kind: 'supported', results, autoPlaced: data.autoPlace }, results.flatMap(({ asset }) => asset ? [asset] : []));
 }
