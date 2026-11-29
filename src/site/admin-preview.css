@@ -1,0 +1,23 @@
+:root {
+  height: 100%; color-scheme: dark; background: #131611; color: #f1eee6;
+  font: 14px system-ui, sans-serif;
+}
+body { margin: 0; height: 100%; }
+.preview-layout { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100%; }
+.preview-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px;
+  padding: 8px 12px; background: #1c2119; border-bottom: 1px solid #363c31;
+}
+.preview-width { color: #b4b9aa; font-variant-numeric: tabular-nums; }
+.preview-sizes { display: flex; gap: 3px; padding: 2px; border: 1px solid #434b3d; border-radius: 6px; }
+.preview-sizes button {
+  border: 0; border-radius: 4px; background: transparent; color: #c7cabe;
+  padding: 6px 10px; cursor: pointer; font: inherit; font-size: 13px;
+}
+.preview-sizes button:hover { background: #2d3528; color: #f1eee6; }
+.preview-sizes button[aria-pressed='true'] { background: #f7b775; color: #251b10; font-weight: 650; }
+.preview-sizes button:focus-visible { outline: 2px solid #a0ceae; outline-offset: 2px; }
+.preview-stage { min-height: 0; min-width: 0; margin: 10px; display: flex; justify-content: center; }
+.preview-viewport { height: 100%; overflow: hidden; outline: 1px solid #434b3d; border-radius: 7px; }
+.preview-viewport iframe { display: block; border: 0; transform-origin: top left; }
+.preview-status { padding: 12px; color: #b4b9aa; }

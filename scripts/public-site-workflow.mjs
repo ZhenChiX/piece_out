@@ -81,12 +81,39 @@ async function editLocalContent(browser, origin, files, fixture) {
     }, Object.fromEntries(Object.entries(files).map(([path, bytes]) => [path, [...bytes]])));
     await page.getByRole('button', { name: 'Work with Local Repository' }).click();
     await page.getByRole('row', { name: /Homepage/ }).click();
-    await page.getByRole('textbox', { name: 'Headline', exact: true }).fill(fixture.headline);
+    const controls = page.frameLocator('iframe.preview');
+    const site = controls.frameLocator('iframe[title="PieceOut homepage preview"]');
+    const headline = page.getByRole('textbox', { name: 'Headline', exact: true });
+    const originalImage = site.locator('.editor-preview img[src^="blob:"]');
+    await originalImage.waitFor();
+    const originalUrl = await originalImage.getAttribute('src');
+    await headline.fill('Draft <strong>& edit</strong>');
+    await site.getByRole('heading', { name: 'Draft <strong>& edit</strong>', exact: true }).waitFor();
+    assert.equal(await site.locator('h1 strong').count(), 0);
+    await headline.fill(fixture.headline);
     const imageField = page.getByRole('group', { name: /Hero screenshot/ });
     await imageField.locator('input[type="file"]').first()
       .setInputFiles({ name: fixture.filename, mimeType: 'image/png', buffer: fixture.bytes });
     await imageField.getByText(fixture.filename, { exact: false }).first().waitFor();
-    await screenshot(page, 'cms-home-edit.png');
+    const draftImage = site.locator(`.editor-preview img[src^="blob:"]:not([src="${originalUrl}"])`);
+    await draftImage.evaluate((image) => image.decode());
+    await site.getByRole('heading', { name: fixture.headline, exact: true }).waitFor();
+    assert.equal(await site.locator('.header-action').getAttribute('href'), null);
+
+    const measure = () => site.locator('.hero').evaluate((hero) => ({
+      width: innerWidth,
+      columns: getComputedStyle(hero).gridTemplateColumns.split(' ').length,
+      fits: document.documentElement.scrollWidth <= innerWidth,
+    }));
+    assert.deepEqual(await measure(), { width: 1280, columns: 2, fits: true });
+    await screenshot(page, 'cms-preview-desktop.png');
+    await controls.getByRole('button', { name: 'Mobile', exact: true }).click();
+    await controls.getByRole('button', { name: 'Mobile', exact: true, pressed: true }).waitFor();
+    assert.deepEqual(await measure(), { width: 390, columns: 1, fits: true });
+    await screenshot(page, 'cms-preview-mobile.png');
+    const faqAnswer = site.locator('#faq details').last();
+    await faqAnswer.locator('summary').click();
+    assert.equal(await faqAnswer.getAttribute('open'), '');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
 
     const readDraft = async ({ headline, imageName }) => {
@@ -106,12 +133,28 @@ async function editLocalContent(browser, origin, files, fixture) {
       }
     };
     const query = { headline: fixture.headline, imageName: fixture.filename };
+    let saved;
     for (let attempt = 0; attempt < 50; attempt++) {
-      const saved = await page.evaluate(readDraft, query);
-      if (saved) return saved;
+      saved = await page.evaluate(readDraft, query);
+      if (saved) break;
       await setTimeout(100);
     }
-    assert.fail('The CMS did not write the headline and image. ' + await page.locator('body').innerText());
+    assert.ok(saved, 'The CMS must save both the headline and the image.');
+
+    // Opening another entry reloads the saved siblings while the selected section stays live.
+    const question = 'How can I open a saved model?';
+    await page.getByRole('row', { name: /FAQ/ }).click();
+    await page.getByRole('textbox', { name: 'Question', exact: true }).first().fill(question);
+    await site.locator('#faq summary').filter({ hasText: question }).waitFor();
+    await site.getByRole('heading', { name: fixture.headline, exact: true }).waitFor({ state: 'attached' });
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+    const release = 'Draft release title';
+    await page.getByRole('row', { name: /Release notes/ }).click();
+    await page.getByRole('textbox', { name: 'Title', exact: true }).first().fill(release);
+    await site.getByRole('heading', { name: release, exact: true }).waitFor();
+    await site.locator('#faq summary').filter({ hasText: question }).waitFor({ state: 'attached' });
+    return saved;
   } finally {
     await page.close();
   }
@@ -162,7 +205,7 @@ export async function publicSiteWorkflow(browser, origin) {
       await page.close();
     }
     assert.deepEqual(await readFile(homeFile), files[homeFile]);
-    console.log('CMS headline and image save, draft build, read-only branch admin, and editor smoke passed.');
+    console.log('CMS desktop and mobile previews, live copy and image edits, save, draft build, and editor smoke passed.');
   } finally {
     await server?.close();
     await rm(draftRoot, { recursive: true, force: true });

@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
-import { readSiteContent, renderHome } from './scripts/site-content.mjs';
+import { readSiteContent } from './scripts/site-content.mjs';
+import { renderHome } from './src/site/home.ts';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const entry = (file) => fileURLToPath(new URL(file, import.meta.url));
@@ -33,8 +34,11 @@ export default defineConfig(({ command, isPreview, mode }) => {
     base: './',
     plugins: [react(), {
       name: 'pieceout-public-content',
-      transformIndexHtml: (html, { filename }) => filename === entry('index.html')
-        ? renderHome(html, readSiteContent(root)) : html,
+      transformIndexHtml(html, { filename }) {
+        if (filename !== entry('index.html')) return html;
+        const { documents, heroImage } = readSiteContent(root);
+        return renderHome(html, documents, heroImage);
+      },
     }],
     define: {
       __CMS_PREVIEW__: JSON.stringify(Boolean(process.env.CF_PAGES_BRANCH && process.env.CF_PAGES_BRANCH !== 'main')),

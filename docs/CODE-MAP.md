@@ -31,7 +31,7 @@ piece_out/
 ├── src/
 │   ├── main.tsx              Mounts the React editor
 │   ├── style.css             Workspace layout, colors, and control states
-│   ├── site/                 Homepage styling and Sveltia CMS form configuration
+│   ├── site/                 Shared homepage rendering and Sveltia CMS preview
 │   ├── ui/
 │   │   ├── App.tsx           Editor controls, scene transactions, and downloads
 │   │   ├── InspectorFields.tsx  Commit numeric XYZ and region edits on Enter or blur
@@ -88,7 +88,7 @@ piece_out/
 
 | Change | Start here | Verify |
 | --- | --- | --- |
-| Edit public copy, images, FAQ, or release notes | Use `/admin/` or edit `content/` and `public/site-media/`. For layout use `index.html` and `src/site/public.css`. For form schema use `src/site/admin.ts` and update `scripts/site-content.mjs` together. | Build the site and run `npm run test:site`. Check the homepage and `/app/` on the branch preview. |
+| Edit public copy, images, FAQ, or release notes | Use `/admin/` or edit `content/` and `public/site-media/`. The public build and CMS preview share `index.html`, `src/site/public.css`, and `src/site/home.ts`. `src/site/admin.ts` owns the form and `scripts/site-content.mjs` validates publishable files. | Run `npm run build` and `npm run test:site`. Check both CMS preview widths, then open the homepage and editor on the branch preview. |
 | Add or change an import or output format | `modelFiles.ts` routes input and retains provenance. Format modules parse or serialize, `mesh.worker.ts` owns export dispatch, and `App.tsx` exposes the choices. | Round-trip named geometry, world placement, units, malformed inputs, and size limits. |
 | Change face placement or orientation | `placementPlanes.ts` estimates selectable planes from full-detail asset buffers. `placementPreview.ts` resolves hover and click to one plane. `placement.ts` computes the pose and plate contact in mm. | Check flat and curved placement, exported minimum Z, and undo. |
 | Change caps, allowable mesh defects, or cut tolerance | `kernel.ts` validates closed partitions. `openCut.ts` finds connected components on the detach side, scopes their seams, and validates both caps. `repair.ts` handles defect diagnostics and local fixes. | Inspect exported topology, winding, bounds, and volume with independent fixtures. |

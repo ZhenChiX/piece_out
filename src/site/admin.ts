@@ -1,13 +1,14 @@
 import type { CmsConfig, Field } from '@sveltia/cms';
+import { workflowStepCount } from './home';
 
 declare const __CMS_PREVIEW__: boolean;
 
 const text = (name: string, label: string): Field => ({ name, label, widget: 'text' });
 const string = (name: string, label: string): Field => ({ name, label, widget: 'string' });
+const siteCollection = 'public_site';
 
 /** Public content is stored in three independent files so drafts can be reviewed separately. */
-function editorConfig(authOrigin: string): CmsConfig {
-  const site = new URL('../', window.location.href).href;
+function editorConfig(site: URL, authOrigin: string): CmsConfig {
   return {
     load_config_file: false,
     backend: {
@@ -18,13 +19,14 @@ function editorConfig(authOrigin: string): CmsConfig {
       ...(authOrigin ? { base_url: authOrigin, site_domain: window.location.hostname } : {}),
     },
     publish_mode: 'editorial_workflow',
-    site_url: site,
-    display_url: site,
+    site_url: site.href,
+    display_url: site.href,
+    logo: { src: new URL('pieceout-mark.svg', site).href },
     media_folder: 'public/site-media',
     public_folder: '/site-media',
     media_libraries: { all: { max_file_size: 25 * 1024 ** 2, slugify_filename: true } },
     collections: [{
-      name: 'public_site',
+      name: siteCollection,
       label: 'Public site',
       editor: { preview: true },
       files: [
@@ -33,7 +35,7 @@ function editorConfig(authOrigin: string): CmsConfig {
           { name: 'image', label: 'Hero screenshot', widget: 'image', choose_url: false, accept: '.png,.jpg,.jpeg,.webp,.avif',
             hint: 'Choose a PNG, JPEG, WebP, or AVIF under 25 MiB. Use a filename such as cutter-workflow.jpg.' },
           string('imageAlt', 'Screenshot alt text'), string('imageCaption', 'Screenshot caption'),
-          { name: 'workflow', label: 'Workflow steps', widget: 'list', min: 3, max: 3, summary: '{{fields.title}}',
+          { name: 'workflow', label: 'Workflow steps', widget: 'list', min: workflowStepCount, max: workflowStepCount, summary: '{{fields.title}}',
             fields: [string('title', 'Title'), text('description', 'Description')] },
           { name: 'resources', label: 'Resource links', widget: 'list', min: 1, summary: '{{fields.label}}',
             fields: [string('label', 'Label'), { ...string('url', 'HTTPS URL'), pattern: ['^https://', 'Start the link with https://.'] }] },
@@ -62,8 +64,12 @@ async function openAdmin() {
   }
   try {
     // The CMS is only downloaded on this route. Public and editor entries stay independent.
-    const { default: CMS } = await import('@sveltia/cms');
-    await CMS.init({ config: editorConfig(import.meta.env.VITE_CMS_AUTH_ORIGIN?.trim() ?? '') });
+    const [{ default: CMS }, { registerSitePreviews }] = await Promise.all([
+      import('@sveltia/cms'), import('./admin-preview'),
+    ]);
+    const site = new URL('../', window.location.href);
+    registerSitePreviews(site, siteCollection);
+    await CMS.init({ config: editorConfig(site, import.meta.env.VITE_CMS_AUTH_ORIGIN?.trim() ?? '') });
     document.getElementById('admin-entry')?.remove();
   } catch (error) {
     console.error(error);

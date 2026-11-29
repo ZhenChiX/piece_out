@@ -18,7 +18,7 @@ const dist = resolve('dist');
 const mime = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm',
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.avif': 'image/avif',
-  '.woff2': 'font/woff2',
+  '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
 };
 const sizes = {
   '2m': { file: 'fixtures/2m.stl', triangles: 1_997_568 },
