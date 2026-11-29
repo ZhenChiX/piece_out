@@ -28,7 +28,7 @@ test('round connector exports closed meshes sharing the original mating coordina
   const plane = { axis: 'Z', offset: 0 };
   let outputs;
   try {
-    outputs = connectCutPair(kernel, closedPair(box, plane), plane, defaultConnector);
+    outputs = connectCutPair(kernel, closedPair(box, plane), plane, { ...defaultConnector, pegSide: 'negative' });
     const [socket, peg] = outputs;
     assert.equal(peg.boundingBox().max[2], defaultConnector.depth);
     assert.equal(socket.boundingBox().min[2], 0);
@@ -123,3 +123,23 @@ test('a Local connector stays on the detached Y seam when the other component cr
     [...halves, source, left, right, box].forEach((body) => body.delete());
   }
 });
+
+for (const shape of ['square', 'tapered']) {
+  test(shape + ' connector gives both sides closed and clearance-matched geometry', () => {
+    const box = kernel.Manifold.cube([20, 20, 20], true);
+    const plane = { axis: 'Z', offset: 0 };
+    let outputs;
+    try {
+      outputs = connectCutPair(kernel, closedPair(box, plane), plane, { ...defaultConnector, shape });
+      const [peg, socket] = outputs;
+      assert.equal(peg.boundingBox().min[2], -3);
+      assert.ok(peg.volume() > 4000 && socket.volume() < 4000);
+      const intersection = peg.intersect(socket);
+      try { assert.equal(intersection.volume(), 0); } finally { intersection.delete(); }
+      for (const body of outputs) createSolid(kernel, stlMesh(body)).body.delete();
+    } finally {
+      outputs?.forEach((body) => body.delete());
+      box.delete();
+    }
+  });
+}

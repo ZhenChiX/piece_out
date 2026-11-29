@@ -3,8 +3,8 @@ import { Icon } from './Icon.tsx';
 
 const steps = [
   { icon: 'model', title: 'Open and place', text: 'Open an STL or 3MF. Select a model and use Place face (F) or Drop to plate (P).' },
-  { icon: 'cut', title: 'Cut if needed', text: 'Use Global to split through the model. Use Local to enclose the seam of the piece you want to detach.' },
-  { icon: 'support', title: 'Prepare supports', text: 'Open Support and choose a nozzle. Shift+click to select multiple models, then preview and review the contact counts before applying.' },
+  { icon: 'cut', title: 'Cut if needed', text: 'Press K in Cutter to draw a Global split or a Local cut around the seam you want to detach.' },
+  { icon: 'support', title: 'Prepare supports', text: 'Open Support and choose a nozzle and support preset. Shift+click to select multiple models, then preview and review the contact counts before applying.' },
   { icon: 'download', title: 'Send to your slicer', text: 'Choose the format in Export parts. 3MF can group linked pairs or the whole selection. With STL, extract the ZIP and import matching files together as parts.' },
 ] as const;
 

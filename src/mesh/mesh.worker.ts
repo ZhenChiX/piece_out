@@ -83,7 +83,7 @@ async function fromKernel(body: Manifold, name: string, caps: CapPlane[]): Promi
 }
 
 /** Keep each output independently editable. A surface cut requires one explicit target. */
-async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plane, allowOpen: boolean) {
+async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plane, allowOpen: boolean, stage: (label: string, fraction: number) => void) {
   const original = await decode(target.source);
   const hasPose = target.rotation.some(Boolean) || target.translation.some(Boolean);
   const matrix = hasPose ? rotationMatrix(original.bounds, target.rotation, target.translation) : null;
@@ -99,7 +99,7 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     solid = createSolid(kernel, mesh);
   } catch (error) {
     if (!allowOpen || !(error instanceof MeshTopologyError)) throw error;
-    reply({ kind: 'progress', label: 'Checking winding, seams and small openings…' });
+    stage('Checking winding, seams and small openings…', 0.25);
     mesh = repairMesh(kernel, original).mesh;
     if (!mesh.indices.length) throw new Error('The mesh has no usable faces after cleanup.');
     try {
@@ -107,12 +107,12 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     } catch (afterRepair) {
       if (!(afterRepair instanceof MeshTopologyError)) throw afterRepair;
       if (matrix) transformPositions(mesh.positions, matrix);
-      reply({ kind: 'progress', label: 'Checking and capping the cut seam…' });
+      stage('Checking and capping the cut seam…', 0.55);
       const started = performance.now();
       const split = splitOpenWithPrecisionRetry(kernel, mesh, plane);
       if (!split) return null;
       const cutMs = performance.now() - started;
-      reply({ kind: 'progress', label: 'Preparing both cut pieces…' });
+      stage('Preparing both cut pieces…', 0.8);
       const exportStarted = performance.now();
       const pieces = [];
       for (const [i, surface] of [split.positive, split.negative].entries()) {
@@ -139,14 +139,14 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     const source = { body, bounds: body.boundingBox(), volume: solid.volume };
     const [low, high] = projectedRange(source.bounds, normal);
     if (!plane.region && (plane.offset <= low || plane.offset >= high)) return null;
-    reply({ kind: 'progress', label: 'Splitting and capping full mesh…' });
+    stage('Splitting and capping full mesh…', 0.55);
     const started = performance.now();
     halves = plane.region
       ? splitLocal(kernel, source, { ...plane, region: plane.region })
       : splitIntersected(source, plane);
     if (!halves) return null;
     const cutMs = performance.now() - started;
-    reply({ kind: 'progress', label: 'Preparing both STL downloads…' });
+    stage('Preparing both STL downloads…', 0.8);
     const exportStarted = performance.now();
     const positive = await fromKernel(halves[0], `${name}-positive.stl`, caps);
     const negative = await fromKernel(halves[1], `${name}-negative.stl`, caps);
@@ -184,7 +184,7 @@ async function posedMesh(target: Target): Promise<ParsedStl> {
 /** Compare a bounded set of actual routes, then keep each chosen pose and tree as a scene obstacle. */
 async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise<void> {
   validateSupportSettings(data.settings);
-  reply({ kind: 'progress', label: data.autoPlace ? 'Comparing plate orientations…' : 'Reading full-resolution geometry…' });
+  reply({ kind: 'progress', label: data.autoPlace ? 'Comparing plate orientations…' : 'Reading full-resolution geometry…', fraction: 0.03 });
   const { indexSupportSurface, surfacesTooClose, supportCollisionFromSurfaces } = await import('./supportCollision.ts');
   const { buildSupportSolid, compareSupportPlans, planSupports, SupportGeometryError } = await import('./supports.ts');
   const rankPoses = data.autoPlace ? (await import('./supportPlacement.ts')).supportPoseCandidates : undefined;
@@ -228,7 +228,7 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
   const spacingError = (a: string, b: string) =>
     new Error('“' + a + '” and “' + b + '” overlap or are too close. Move the models apart and preview supports again.');
   if (!data.autoPlace) {
-    reply({ kind: 'progress', label: 'Checking space between models and existing supports…' });
+    reply({ kind: 'progress', label: 'Checking space between models and existing supports…', fraction: 0.08 });
     for (const [i, target] of targets.entries()) {
       const others = targets.slice(i + 1).map(({ name, current }) => ({ name, surface: current.surface }));
       for (const other of [...others, ...neighbors]) {
@@ -240,11 +240,16 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
   for (const [i, target] of targets.entries()) {
     const obstacles = [...targets.filter((other) => other !== target)
       .map(({ name, current }) => ({ name, surface: current.surface })), ...neighbors];
-    reply({ kind: 'progress', label: (data.autoPlace ? 'Comparing support routes for part ' : 'Routing supports for part ') +
-      (i + 1) + ' of ' + targets.length + '…' });
+    const stage = (label: string, fraction: number) => reply({
+      kind: 'progress', label, fraction: 0.1 + 0.9 * (i + fraction) / targets.length,
+    });
+    const routing = (data.autoPlace ? 'Comparing support routes for part ' : 'Routing supports for part ') +
+      (i + 1) + ' of ' + targets.length + '…';
+    stage(routing, 0);
     let best: { placed: typeof target.current; plan: ReturnType<typeof planSupports> } | undefined;
     let rejected: Error | undefined;
-    for (const pose of target.poses) {
+    for (const [index, pose] of target.poses.entries()) {
+      if (index) stage(routing, 0.7 * index / target.poses.length);
       const placed = pose === target.current.pose ? target.current : mount(target.source, target.closed, pose, true);
       const problem = plateProblem(placed, target.name);
       if (problem) { rejected = new Error(problem); continue; }
@@ -261,6 +266,7 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
     target.current = best.placed;
     const { pose, mesh } = best.placed;
     const { plan } = best;
+    stage('Building the support preview for part ' + (i + 1) + ' of ' + targets.length + '…', 0.8);
 
     // Replay the original checked routes once if consolidated geometry fails. Then try
     // the largest subsets first and mark every contact whose tree is omitted.
@@ -400,12 +406,16 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       if (data.allowOpen && data.targets.length !== 1) {
         throw new Error('Choose one part for an open-mesh cut.');
       }
-      reply({ kind: 'progress', label: 'Preparing selected geometry…' });
+      reply({ kind: 'progress', label: 'Preparing selected geometry…', fraction: 0.05 });
       const results: SplitResult[] = [];
       let plane = data.plane;
       let cutMs = 0, exportMs = 0, resultBytes = 0;
-      for (const target of data.targets) {
-        const split = await splitTarget(kernel, target, data.plane, Boolean(data.allowOpen));
+      for (const [index, target] of data.targets.entries()) {
+        const stage = (label: string, fraction: number) => reply({
+          kind: 'progress', label, fraction: 0.05 + 0.95 * (index + fraction) / data.targets.length,
+        });
+        stage('Reading geometry for part ' + (index + 1) + ' of ' + data.targets.length + '…', 0);
+        const split = await splitTarget(kernel, target, data.plane, Boolean(data.allowOpen), stage);
         if (!split) continue;
         resultBytes += split.result.pieces.reduce((size, asset) => size + assetBytes(asset), 0);
         if (resultBytes > SCENE_BYTES) throw new Error('The combined cut outputs exceed the scene memory budget.');

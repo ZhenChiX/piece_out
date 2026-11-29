@@ -10,11 +10,18 @@ export async function connectorWorkflow(page) {
   });
   await page.getByText('Closed mesh · ready to cut', { exact: true }).waitFor();
   await button('Edit cutting plane').click();
+  await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
   await button('Z').click();
   await button('Split model').click();
 
   const drawer = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: 'Cut connector' }) });
   await drawer.locator('summary').click();
+  const shape = drawer.getByLabel('Connector shape', { exact: true });
+  assert.equal(await shape.inputValue(), 'flat');
+  assert.equal(await button('Preview connector').count(), 0);
+  await shape.selectOption('square');
+  assert.equal(await drawer.getByLabel('Protruding side', { exact: true }).inputValue(), 'positive');
+  await drawer.getByLabel('Protruding side', { exact: true }).selectOption('negative');
   const offset = drawer.getByLabel('Offset U (mm)', { exact: true });
   await offset.fill('19');
   await offset.press('Enter');
@@ -28,6 +35,7 @@ export async function connectorWorkflow(page) {
   await button('Apply connector').waitFor();
   await button('Discard connector').click();
   assert.equal(await button('Undo').getAttribute('title'), undoTitle);
+  await shape.selectOption('tapered');
   await button('Preview connector').click();
   await button('Apply connector').click();
   await drawer.getByText(/already has a connector/).waitFor();

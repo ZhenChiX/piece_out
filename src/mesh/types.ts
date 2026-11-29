@@ -9,7 +9,7 @@ export type CapPlane = { normal: Vec3; offset: number };
 export type CutRegion = { u: number; v: number; width: number; height: number; side: 'positive' | 'negative' };
 /** Dimensions and offsets on a mating cut face are in millimeters. Clearance is per side. */
 export type ConnectorSettings = { diameter: number; depth: number; clearance: number; u: number; v: number;
-  pegSide: 'positive' | 'negative' };
+  shape: 'round' | 'square' | 'tapered'; pegSide: 'positive' | 'negative' };
 /** Offset is dot(normal, point) in world mm. Rotation is XYZ degrees from the axis preset.
  * A global handle may be moved tangentially. A local rectangle supplies its own U/V center. */
 export type Plane = { axis: Axis; offset: number; rotation?: Vec3; center?: [number, number]; region?: CutRegion };
@@ -102,7 +102,7 @@ export type Job =
   | { kind: 'export'; targets: Target[]; format?: ExportFormat; layout?: ThreeMfLayout; stlZip?: boolean };
 
 export type WorkerReply =
-  | { kind: 'progress'; label: string }
+  | { kind: 'progress'; label: string; fraction?: number }
   | { kind: 'opened'; assets: MeshAsset[]; replaceId?: string; notice?: string }
   | { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number }
   | { kind: 'connected'; pieces: [MeshAsset, MeshAsset] }

@@ -178,6 +178,7 @@ async function smoke(browser, origin) {
     assert.equal(await page.getByRole('list', { name: 'Scene parts' }).getByRole('button').getAttribute('aria-pressed'), 'false');
     await canvas.click({ position: { x: canvasBounds.width / 2, y: canvasBounds.height / 2 } });
     await page.getByRole('button', { name: 'Cutter', exact: true }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await shortcuts.getByText('Free rotate plane').waitFor();
     assert.equal(await shortcuts.getByText('Toggle part selection').count(), 0);
     await page.getByRole('button', { name: 'Split model' }).click();
@@ -210,6 +211,7 @@ async function smoke(browser, origin) {
     await page.getByRole('button', { name: 'Reopen current file with these units' }).click();
     await page.getByText('40 × 40 × 40 mm', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Cutter', exact: true }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await page.getByRole('button', { name: 'Local', exact: true }).click();
     await resizeLocalPlane(page);
     await page.getByRole('button', { name: 'Global', exact: true }).click();
@@ -243,6 +245,7 @@ async function smoke(browser, origin) {
     assert.equal(await parts.getByRole('listitem').count(), 2);
     await parts.getByRole('button', { name: /^cube-positive\.stl/ }).click();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await page.getByRole('button', { name: 'Z', exact: true }).click();
     await page.getByRole('button', { name: 'Local', exact: true }).click();
     await page.getByRole('spinbutton', { name: 'Width X (mm)' }).fill('2');
@@ -277,6 +280,7 @@ async function smoke(browser, origin) {
     assert.ok(await page.getByRole('button', { name: 'Download 3MF' }).isDisabled());
     await page.getByLabel('Export format').selectOption('stl');
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     assert.ok(await page.getByRole('button', { name: 'Local', exact: true }).isEnabled());
     assert.ok(await page.getByRole('button', { name: 'Cut open mesh' }).isEnabled());
     assert.equal(await page.getByTestId('download-positive').count(), 0);
@@ -324,6 +328,7 @@ async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
     }
     const importTiming = await page.getByTestId('import-timing').textContent();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await page.getByRole('button', { name: preset, exact: true }).click();
 
     const offset = page.getByRole('spinbutton', { name: 'Position (mm)' });
@@ -366,10 +371,14 @@ async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
     if (name === '2m' && run === 1) {
       await page.getByRole('list', { name: 'Scene parts' }).getByRole('button', { name: /^2m-positive\.stl/ }).click();
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+      await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
       await offset.fill('2.5');
       await split.click();
       await page.getByRole('status').getByText('Splitting and capping full mesh…').waitFor();
+      const progress = page.getByRole('progressbar', { name: 'Mesh job progress' });
+      assert.ok(Number(await progress.getAttribute('value')) > 0);
       await page.getByRole('button', { name: 'Cancel job' }).click();
+      assert.equal(await progress.count(), 0);
       await page.getByText(/job canceled/i).waitFor();
       await page.getByRole('button', { name: 'Show export options' }).click();
       await page.getByTestId('download-positive').waitFor();
@@ -474,6 +483,7 @@ try {
       assert.ok(await page.locator('.inspector-scroll').evaluate((dock) => dock.scrollHeight <= dock.clientHeight + 1),
         'the standard expanded Model panels fit at 1280 × 720');
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+      await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
       await page.getByRole('button', { name: 'Local', exact: true }).click();
       assert.ok(await page.evaluate(() => devicePixelRatio === 1.5 && document.documentElement.scrollHeight <= innerHeight &&
         document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight));

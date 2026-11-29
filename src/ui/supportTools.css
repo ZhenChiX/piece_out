@@ -43,3 +43,13 @@
 }
 
 .support-settings-group .tool-note { margin: 3px 0 0; }
+
+.support-range { min-width: 0; }
+.support-range .range { display: block; width: 100%; margin: 4px 0 0; }
+.support-range-labels {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}

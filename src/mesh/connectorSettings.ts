@@ -7,7 +7,12 @@ export const connectorFields = {
   u: { label: 'Offset U (mm)', min: -1000, max: 1000, step: 0.1 },
   v: { label: 'Offset V (mm)', min: -1000, max: 1000, step: 0.1 },
 };
-export const defaultConnector: ConnectorSettings = { diameter: 3, depth: 3, clearance: 0.2, u: 0, v: 0, pegSide: 'negative' };
+export const connectorShapes = [
+  { id: 'round', label: 'Round peg', help: 'Circular profile with straight sides.' },
+  { id: 'square', label: 'Square key', help: 'Square profile that keys the parts against rotation.' },
+  { id: 'tapered', label: 'Tapered peg', help: 'Narrower tip to guide insertion into the socket.' },
+] as const;
+export const defaultConnector: ConnectorSettings = { shape: 'round', diameter: 3, depth: 3, clearance: 0.2, u: 0, v: 0, pegSide: 'positive' };
 
 export function connectorProblem(settings: ConnectorSettings): string | undefined {
   for (const key of Object.keys(connectorFields) as (keyof typeof connectorFields)[]) {

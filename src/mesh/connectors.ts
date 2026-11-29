@@ -7,6 +7,7 @@ import type { CapPlane, ConnectorSettings, Plane, Vec3 } from './types.ts';
 
 const SIDES = 32;
 const WALL_MM = 0.8;
+const TAPER_TIP = 0.7;
 type Footprint = { minU: number; maxU: number; minV: number; maxV: number };
 
 /** Measure the seam from cap triangles, using the same world frame as the cutter. */
@@ -48,7 +49,8 @@ export function connectCutPair(kernel: ManifoldToplevel, pair: [ParsedStl, Parse
   const maxV = Math.min(a.maxV, b.maxV, region ? region.v + region.height / 2 : Infinity);
   const u = (minU + maxU) / 2 + settings.u, v = (minV + maxV) / 2 + settings.v;
   const radius = settings.diameter / 2, socketRadius = radius + settings.clearance;
-  const wallRadius = socketRadius + WALL_MM;
+  // A circular probe encloses the entire socket, including corners of the square key.
+  const wallRadius = socketRadius * (settings.shape === 'square' ? Math.SQRT2 : 1) + WALL_MM;
   if (!(u - wallRadius >= minU && u + wallRadius <= maxU && v - wallRadius >= minV && v + wallRadius <= maxV)) {
     throw new Error('The connector needs more room on the cut face. Reduce its diameter or change the U/V offsets.');
   }
@@ -61,9 +63,13 @@ export function connectCutPair(kernel: ManifoldToplevel, pair: [ParsedStl, Parse
   const socketDepth = settings.depth + settings.clearance;
   const tools: Manifold[] = [];
 
-  function cylinder(r: number, from: number, to: number): Manifold {
-    const local = kernel.Manifold.cylinder(to - from, r, r, SIDES);
-    const base = center.map((value, i) => value + directionNormal[i] * from) as Vec3;
+  function feature(r: number, from: number, to: number, shape: ConnectorSettings['shape'], tip = r): Manifold {
+    const height = to - from;
+    const local = shape === 'square'
+      ? kernel.Manifold.cube([2 * r, 2 * r, height])
+      : kernel.Manifold.cylinder(height, r, tip, SIDES);
+    const base = center.map((value, i) => value + directionNormal[i] * from
+      - (shape === 'square' ? r * (frame.u[i] + directionV[i]) : 0)) as Vec3;
     try {
       const placed = local.transform([...frame.u, 0, ...directionV, 0, ...directionNormal, 0, ...base, 1]);
       tools.push(placed);
@@ -90,12 +96,15 @@ export function connectCutPair(kernel: ManifoldToplevel, pair: [ParsedStl, Parse
       return body;
     });
     const socketPart = solids[socketIndex], pegPart = solids[1 - socketIndex];
-    if (!fits(pegPart, cylinder(wallRadius, -embed - WALL_MM, -epsilon)) ||
-        !fits(socketPart, cylinder(wallRadius, epsilon, socketDepth + WALL_MM))) {
+    if (!fits(pegPart, feature(wallRadius, -embed - WALL_MM, -epsilon, 'round')) ||
+        !fits(socketPart, feature(wallRadius, epsilon, socketDepth + WALL_MM, 'round'))) {
       throw new Error('The connector would break through the model or leave a thin wall. Shorten it, narrow it, or change its offsets.');
     }
-    const peg = cylinder(radius, -embed, settings.depth);
-    const bore = cylinder(socketRadius, -epsilon, socketDepth);
+    // A tapered peg is widest at its buried base. The bore keeps that full width at
+    // the opening and the requested radial clearance at its narrower end.
+    const tip = settings.shape === 'tapered' ? radius * TAPER_TIP : radius;
+    const peg = feature(radius, -embed, settings.depth, settings.shape, tip);
+    const bore = feature(socketRadius, -epsilon, socketDepth, settings.shape, tip + settings.clearance);
     const enlarged = pegPart.add(peg);
     try {
       const recessed = socketPart.subtract(bore);

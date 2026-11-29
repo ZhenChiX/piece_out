@@ -3,8 +3,8 @@ import type { CSSProperties, DragEvent } from 'react';
 import { LARGE_STL_BYTES, MAX_COORDINATE_MM, MAX_OUTPUT_TRIANGLES, stlBytes } from '../mesh/stl.ts';
 import { MAX_MODEL_FILE_BYTES, MODEL_FILE_LIMIT } from '../mesh/budget.ts';
 import { placePlane, planeCenter, planeFrame, projectedRange } from '../mesh/plane.ts';
-import { SUPPORT_PRESETS, validateSupportSettings } from '../mesh/supportSettings.ts';
-import type { SupportNozzle, SupportSettings } from '../mesh/supportSettings.ts';
+import { supportProfileSettings, validateSupportSettings } from '../mesh/supportSettings.ts';
+import type { SupportNozzle, SupportProfile, SupportSettings } from '../mesh/supportSettings.ts';
 import { centerOf, rotationMatrix, transformPoint } from '../mesh/transform.ts';
 import { RegionFields, VectorFields } from './InspectorFields.tsx';
 import type { CutStroke, Pose, Tool } from './viewportTools.ts';
@@ -124,6 +124,7 @@ export function App() {
   const [dockWidth, setDockWidth] = useState<number | undefined>();
   const dock = useRef<HTMLElement>(null);
   const dockContent = useRef<HTMLDivElement>(null);
+  const [planePlaced, setPlanePlaced] = useState(false);
   const [showPlane, setShowPlane] = useState(true);
   const [frame, setFrame] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -132,7 +133,7 @@ export function App() {
   const [showOverhangs, setShowOverhangs] = useState(true);
   const [supportPlacement, setSupportPlacement] = useState<SupportPlacement>('automatic');
   const [supportNozzle, setSupportNozzle] = useState<SupportNozzle>('0.4');
-  const [supportOverrides, setSupportOverrides] = useState<Partial<Record<SupportNozzle, SupportSettings>>>({});
+  const [supportChoices, setSupportChoices] = useState<Partial<Record<SupportNozzle, { profile: SupportProfile; custom?: SupportSettings }>>>({});
   const [overhangStats, setOverhangStats] = useState<OverhangStats | null>(null);
   const [supportProposal, setSupportProposal] = useState<SupportProposal | null>(null);
   const { parts, selection, cut } = history.present;
@@ -160,7 +161,9 @@ export function App() {
   const support = mode === 'support';
   const supportTargets = support ? selected.filter((part) => !part.supportFor) : [];
   const supportTarget = supportTargets.length === 1 ? supportTargets[0] : null;
-  const supportSettings = supportOverrides[supportNozzle] ?? SUPPORT_PRESETS[supportNozzle].settings;
+  const supportChoice = supportChoices[supportNozzle];
+  const supportProfile = supportChoice?.profile ?? 'balanced';
+  const supportSettings = supportChoice?.custom ?? supportProfileSettings(supportNozzle, supportProfile);
   const overhangAngle = supportSettings.overhangAngle;
   const supportReview = support && supportTargets.length ? supportProposal : null;
   const supportSettingsProblem = useMemo(() => {
@@ -177,7 +180,7 @@ export function App() {
   const cutter = mode === 'cutter' && selected.length > 0 && !activeRepair;
   const busy = Boolean(jobs.progress);
   const editingLocked = busy || Boolean(supportReview || connector);
-  const cutReady = !busy && tool !== 'draw' && (plane.region ? canLocal : solids.length > 0 || Boolean(openTarget)) &&
+  const cutReady = planePlaced && !busy && tool !== 'draw' && (plane.region ? canLocal : solids.length > 0 || Boolean(openTarget)) &&
     plane.offset > low && plane.offset < high &&
     (!plane.region || [plane.region.u, plane.region.v, plane.region.width, plane.region.height].every(Number.isFinite) &&
       plane.region.width > 0 && plane.region.height > 0);
@@ -313,7 +316,10 @@ export function App() {
     setSupportProposal(null);
     setPickingFace(false);
     setMode(next);
-    if (next === 'cutter') setShowPlane(true);
+    if (next === 'cutter' && mode !== 'cutter') {
+      setPlanePlaced(false);
+      setShowPlane(true);
+    }
     setTool('move');
   }
   function toggleCutter(): void { switchMode(cutter ? 'model' : 'cutter'); }
@@ -327,7 +333,7 @@ export function App() {
 
   /** Keep a placed handle when switching between the infinite plane and Local rectangle. */
   function setCutScope(local: boolean): void {
-    if (!cutter || busy || local && !canLocal) return;
+    if (!cutter || busy || (!planePlaced && tool !== 'draw') || local && !canLocal) return;
     if (!local && tool === 'size') setTool('move');
     if (local && !plane.region) setPlane(localPlane());
     if (!local && plane.region) setPlane({ ...plane, center: [plane.region.u, plane.region.v], region: undefined });
@@ -337,7 +343,10 @@ export function App() {
   function chooseTool(next: Tool): void {
     if (editingLocked || !selected.length || next === 'size' && (!cutter || !canLocal) || next === 'draw' && (!cutter || !active)) return;
     setPickingFace(false);
-    if (cutter) setShowPlane(true);
+    if (cutter && next !== 'draw') {
+      setPlanePlaced(true);
+      setShowPlane(true);
+    }
     if (next === 'size' && !plane.region) setPlane(localPlane());
     setTool(next);
   }
@@ -352,6 +361,7 @@ export function App() {
     jobs.start({ kind: 'guide', target: targetOf(active), ...stroke,
       localSide: plane.region?.side, surfaceCut: Boolean(openTarget) }, (reply) => {
       if (reply.kind !== 'guided') return;
+      setPlanePlaced(true);
       setPlane(reply.plane);
       setTool('move');
       setShowPlane(true);
@@ -472,6 +482,7 @@ export function App() {
     if (direction === 'undo' && (previous.action === 'global cut' || previous.action === 'local cut') && previous.cut) {
       setPlane(previous.cut.plane);
       setMode('cutter');
+      setPlanePlaced(true);
       setShowPlane(true);
       return;
     }
@@ -668,7 +679,7 @@ export function App() {
   const note = supportReview ? 'Orbit to inspect the support preview' : pickingFace ? 'Hover a plane · Click to place it on the build plate' : !selected.length
     ? 'Drag to orbit · Click a part to select' : !cutter
       ? 'Drag selected parts · Shift+click to toggle' : tool === 'draw'
-      ? `Draw a ${cutScope} cut · Esc cancels drawing` : tool === 'size'
+      ? `Draw a ${cutScope} cut · Esc cancels drawing` : !planePlaced ? 'Draw cut (K) or place a plane manually' : tool === 'size'
         ? 'Drag to scale · Pull a corner to resize' : tool === 'move'
           ? 'Drag to move plane · Shift+drag to rotate' : 'Drag to rotate plane · Use a ring for one axis';
   const cutHint = tool === 'draw' ? 'Draw across the intended separation to preview the cut.' : openTarget
@@ -678,7 +689,7 @@ export function App() {
     : !solids.length ? 'Select one open part for a surface cut, or repair the selection in Model.'
     : invalidCount
       ? invalidCount + (invalidCount === 1 ? ' selected part needs repair and will be skipped.' : ' selected parts need repair and will be skipped.')
-      : !cutReady ? 'Place the plane inside the selection and give the region positive dimensions.' : '';
+      : planePlaced && !cutReady ? 'Place the plane inside the selection and give the region positive dimensions.' : '';
   const supportAction = supportReview && !supportReview.autoPlaced && !supportReview.hasTrees
     ? <button type="button" className="button secondary" onClick={discardSupports}>Close preview</button>
     : supportReview ? <div className="repair-actions">
@@ -754,7 +765,7 @@ export function App() {
               </div>
             </div>
             <Viewport parts={shownParts} selection={connector?.ids ?? selection} quality={quality} cutter={cutter} tool={tool} snap={snap}
-              locked={editingLocked || Boolean(activeRepair)} plane={cutter && showPlane && tool !== 'draw' ? plane : null}
+              locked={editingLocked || Boolean(activeRepair)} plane={cutter && planePlaced && showPlane && tool !== 'draw' ? plane : null}
               overhang={support && showOverhangs && !pickingFace && !activeRepair ? overhangAngle : null}
               supportResults={supportReview?.results}
               frame={frame} cutterBounds={bounds} pickingFace={pickingFace} onFace={placeParts} onSelect={select} onPose={(poses) => applyPoses(poses, tool === 'rotate' ? 'rotate parts' : 'move parts')}
@@ -762,7 +773,7 @@ export function App() {
             {selected.length > 0 && !activeRepair && !supportReview && !connector && <div className="tool-palette" role="group" aria-label="Mouse tool">
               {(['move', 'rotate', ...(cutter ? ['size', 'draw'] as const : [])] as const).map((item) => {
                 const { label, key } = toolControls[item];
-                return <button type="button" key={item} aria-label={label} aria-pressed={tool === item && !pickingFace}
+                return <button type="button" key={item} aria-label={label} aria-pressed={tool === item && !pickingFace && (!cutter || planePlaced || item === 'draw')}
                   {...hint((item === 'move' ? (cutter ? 'Drag to move the cutting plane.' : 'Drag to move selected parts.')
                     : item === 'rotate' ? (cutter ? 'Drag to tilt the cutting plane.' : 'Drag to rotate selected parts.')
                     : item === 'size' ? 'Drag to resize the Local rectangle.' : `Draw over the selected model to preview a ${cutScope} cut.`)
@@ -792,7 +803,8 @@ export function App() {
               {activeRepair && <p className="viewport-notice">Repair preview</p>}
               {connector && <p className="viewport-notice">Connector preview</p>}
               {supportReview && <p className="viewport-notice">{supportReview.autoPlaced && !supportReview.hasTrees ? 'Placement preview' : 'Support preview'}</p>}
-              {jobs.progress && <div className="job-progress"><p role="status">{jobs.progress}</p>
+              {jobs.progress && <div className="job-progress"><p role="status">{jobs.progress.label}</p>
+                <progress aria-label="Mesh job progress" max={1} value={jobs.progress.fraction} />
                 <button type="button" className="text-button" onClick={jobs.cancel} {...hint('Stop the current job and keep the last applied scene.')}>Cancel job</button></div>}
               {jobs.notice && <p className={`notice ${jobs.notice.kind}`} role={jobs.notice.kind === 'error' ? 'alert' : 'status'}>{jobs.notice.text}</p>}
             </div>}
@@ -820,7 +832,7 @@ export function App() {
             }} />
           <aside ref={dock} className="sidebar" aria-label="Mesh tools">
             <div ref={dockContent} className="inspector-scroll">
-            {support && <SupportTools placement={supportPlacement} nozzle={supportNozzle} settings={supportSettings} disabled={editingLocked}
+            {support && <SupportTools placement={supportPlacement} nozzle={supportNozzle} profile={supportProfile} customized={Boolean(supportChoice?.custom)} settings={supportSettings} disabled={editingLocked}
               targetCount={supportTargets.length} hasDefects={supportTargets.some((part) => Boolean(part.asset.inspection.problem))}
               settingsProblem={supportSettingsProblem} showOverhangs={showOverhangs}
               measurement={overhangStats} draft={supportReview?.stats ?? null} results={supportReview?.results ?? []}
@@ -835,8 +847,12 @@ export function App() {
                 setSupportNozzle(nozzle);
                 discardSupports();
               }}
+              onProfile={(profile) => {
+                setSupportChoices((choices) => ({ ...choices, [supportNozzle]: { profile } }));
+                discardSupports();
+              }}
               onChange={(settings) => {
-                setSupportOverrides((overrides) => ({ ...overrides, [supportNozzle]: settings }));
+                setSupportChoices((choices) => ({ ...choices, [supportNozzle]: { profile: supportProfile, custom: settings } }));
                 discardSupports();
               }}
               onHighlight={setShowOverhangs} onMeasure={inspectOverhangs} />}
@@ -955,6 +971,10 @@ export function App() {
             </details>}
             {cutter && <details className="tool-panel collapsible-panel cutter-panel" open>
               <summary className="panel-title"><Icon name="cut" /> Cutting plane <small>{openTarget ? 'Surface cut' : solids.length + (solids.length === 1 ? ' target' : ' targets')}</small></summary>
+              {!planePlaced && tool !== 'draw' ? <>
+                <p className="tool-note">{active ? 'Press K or choose Draw cut, then drag across the model.' : 'Select one part to draw a cut, or place a plane for this selection.'}</p>
+                <button type="button" className="button secondary" disabled={busy} onClick={() => chooseTool('move')}>Place plane manually</button>
+              </> : <>
               <div className="segmented axis-buttons cut-modes" role="group" aria-label="Cut scope">
                 <button type="button" disabled={busy} aria-pressed={!plane.region}
                   {...hint('Extend the plane through every targeted part.')} onClick={() => setCutScope(false)}>Global</button>
@@ -964,7 +984,7 @@ export function App() {
               <p className="tool-note scope-note">{tool === 'draw'
                 ? plane.region ? 'The stroke fits the rectangle around the nearest intact seam.' : 'The stroke places a plane through the model.'
                 : plane.region ? 'Enclose a complete seam with the four corner handles.' : 'The plane extends through every targeted part.'}</p>
-              {showPlane && tool !== 'draw' && <p className="overlay-key" aria-label="Cut preview colors">
+              {planePlaced && showPlane && tool !== 'draw' && <p className="overlay-key" aria-label="Cut preview colors">
                 <span><i style={{ background: previewColors.positive }} /> Positive</span>
                 <span><i style={{ background: previewColors.negative }} /> Negative</span>
                 <span><i style={{ background: previewColors.seam }} /> Seam</span>
@@ -995,6 +1015,7 @@ export function App() {
                 disabled={busy} onChange={(event) => setShowPlane(event.target.checked)} /> Show plane</label>
                 <label className="plane-visibility"><input type="checkbox" {...hint('Snap viewport moves to 1 mm and rotations to 15 degrees.')} checked={snap} disabled={busy}
                   onChange={(event) => setSnap(event.target.checked)} /> Snap 1 mm / 15°</label></div>
+              </>}
               </>}
             </details>}
             {cutPair && !support && !activeRepair && <ConnectorTools key={cut?.outputs.join(':')}

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { connectorFields, connectorProblem, defaultConnector } from '../mesh/connectorSettings.ts';
+import { connectorFields, connectorProblem, connectorShapes, defaultConnector } from '../mesh/connectorSettings.ts';
 import type { ConnectorSettings } from '../mesh/types.ts';
 import { hint } from './ControlTooltip.tsx';
 import { NumberField } from './InspectorFields.tsx';
@@ -11,20 +11,33 @@ export function ConnectorTools({ blocked, busy, reviewing, onPreview, onApply, o
   blocked?: string; busy: boolean; reviewing: boolean;
   onPreview: (settings: ConnectorSettings) => void; onApply: () => void; onDiscard: () => void;
 }) {
+  const [shape, setShape] = useState<'flat' | ConnectorSettings['shape']>('flat');
   const [settings, setSettings] = useState(defaultConnector);
   const error = connectorProblem(settings);
   const locked = Boolean(blocked || busy || reviewing);
   return <details className="tool-panel collapsible-panel">
-    <summary className="panel-title">Cut connector <small>Round peg</small></summary>
+    <summary className="panel-title">Cut connector <small>{shape === 'flat' ? 'Flat' : connectorShapes.find(({ id }) => id === shape)?.label}</small></summary>
     {blocked ? <p className="tool-note">{blocked}</p> : <>
+      <label className="field">Connector shape
+        <select aria-label="Connector shape" disabled={locked} value={shape} onChange={(event) => {
+          const next = event.currentTarget.value as typeof shape;
+          setShape(next);
+          if (next !== 'flat') setSettings({ ...settings, shape: next });
+        }} {...hint(shape === 'flat' ? 'Keep both cut faces flat.' : connectorShapes.find(({ id }) => id === shape)?.help)}>
+          <option value="flat">Flat · no connector</option>
+          {connectorShapes.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </label>
+      {shape !== 'flat' && <>
       <div className="grid-fields two">
-        <label className="field">Peg side
-          <select disabled={locked} value={settings.pegSide} {...hint('The other side receives the matching socket.')}
+        <label className="field">Protruding side
+          <select aria-label="Protruding side" disabled={locked} value={settings.pegSide} {...hint('The other side receives the matching socket.')}
             onChange={(event) => setSettings({ ...settings, pegSide: event.target.value as ConnectorSettings['pegSide'] })}>
-            <option value="negative">Negative</option><option value="positive">Positive</option>
+            <option value="positive">Positive · protrusion</option><option value="negative">Negative · protrusion</option>
           </select>
         </label>
-        {fields.map((field) => <NumberField key={field} {...connectorFields[field]} disabled={locked} value={settings[field]}
+        {fields.map((field) => <NumberField key={field} {...connectorFields[field]}
+          label={field === 'diameter' && shape === 'square' ? 'Key width (mm)' : connectorFields[field].label} disabled={locked} value={settings[field]}
           help={field === 'u' || field === 'v' ? 'Move along the cut face from its center.' : undefined}
           onChange={(value) => setSettings({ ...settings, [field]: value })} />)}
       </div>
@@ -38,6 +51,7 @@ export function ConnectorTools({ blocked, busy, reviewing, onPreview, onApply, o
       </> : <button type="button" className="button primary" disabled={locked || Boolean(error)} onClick={() => onPreview(settings)}>
         Preview connector
       </button>}
+      </>}
     </>}
   </details>;
 }

@@ -13,7 +13,7 @@ All four cut exports had consistent winding, two faces per edge, and zero degene
 
 ## Hybrid support
 
-Reopen each cut piece, enter its XYZ rotation under **Transform**, and choose **Drop to plate**. In **Support → Manual**, keep the 45° overhang angle, set contact spacing to 2.6 mm, and keep the default 0.35 mm XY clearance, 40° and 14 mm branch limits, and 30° and 2.6 mm needle limits.
+Reopen each cut piece, enter its XYZ rotation under **Transform**, and choose **Drop to plate**. In **Support → Manual**, use the recorded trial settings of 45° overhang, 2.6 mm contact spacing, 0.35 mm XY clearance, 40° and 14 mm branch limits, and 30° and 2.6 mm needle limits.
 
 | Settings in mm | 0.2 mm nozzle trial | 0.4 mm nozzle trial |
 | --- | ---: | ---: |

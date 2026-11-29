@@ -6,11 +6,11 @@ export const DEFAULT_SUPPORT_SETTINGS = {
   clearance: 0.35,
   trunkDiameter: 3.2,
   branchDiameter: 2,
-  branchAngle: 40,
+  branchAngle: 38,
   branchLength: 14,
   needleBase: 1.15,
   needleTip: 0.6,
-  needleAngle: 30,
+  needleAngle: 28,
   needleLength: 2.6,
 };
 
@@ -32,7 +32,7 @@ export const SUPPORT_PRESETS: Record<SupportNozzle, {
     layerHeight: 0.08,
     settings: {
       ...DEFAULT_SUPPORT_SETTINGS,
-      spacing: 2.6, zGap: 0.08, clearance: 0.25, trunkDiameter: 2.4,
+      overhangAngle: 42, branchAngle: 35, needleAngle: 26, spacing: 2.6, zGap: 0.08, clearance: 0.25, trunkDiameter: 2.4,
       branchDiameter: 1.6, branchLength: 12, needleBase: 0.9, needleTip: 0.44, needleLength: 2,
     },
     steps: {
@@ -70,4 +70,39 @@ export function validateSupportSettings(settings: SupportSettings): void {
       settings.branchDiameter > settings.trunkDiameter) {
     throw new Error('Diameters must taper from trunk to branch to needle base to tip.');
   }
+}
+
+export const SUPPORT_PROFILES = [
+  { id: 'light', label: 'Light', help: 'Use fewer contacts and slimmer supports for easier cleanup.' },
+  { id: 'balanced', label: 'Balanced', help: 'Start here for a mix of detail, coverage and stem size.' },
+  { id: 'strong', label: 'Strong', help: 'Sample more overhangs and give the trunk and tips more material.' },
+] as const;
+export type SupportProfile = typeof SUPPORT_PROFILES[number]['id'];
+
+const profileOverrides: Record<SupportNozzle, Record<'light' | 'strong', Partial<SupportSettings>>> = {
+  '0.2': {
+    light: { overhangAngle: 36, spacing: 3.4, trunkDiameter: 2, branchDiameter: 1.25, needleBase: 0.75 },
+    strong: { overhangAngle: 48, spacing: 2.1, trunkDiameter: 3.2, branchDiameter: 1.85, needleBase: 1.05, needleTip: 0.55 },
+  },
+  '0.4': {
+    light: { overhangAngle: 38, spacing: 4.5, trunkDiameter: 2.6, branchDiameter: 1.6, needleBase: 0.95 },
+    strong: { overhangAngle: 50, spacing: 2.8, trunkDiameter: 4.2, branchDiameter: 2.45, needleBase: 1.4, needleTip: 0.8 },
+  },
+};
+
+/** Geometry starting points. Preserve each nozzle's reference Z gap and lean limits. */
+export function supportProfileSettings(nozzle: SupportNozzle, profile: SupportProfile): SupportSettings {
+  const settings = SUPPORT_PRESETS[nozzle].settings;
+  return profile === 'balanced' ? settings : { ...settings, ...profileOverrides[nozzle][profile] };
+}
+
+const diameterOrder = ['trunkDiameter', 'branchDiameter', 'needleBase', 'needleTip'] as const;
+
+/** Bound editor inputs by worker limits and neighboring diameters so a taper stays valid. */
+export function supportInputBounds(settings: SupportSettings, field: keyof SupportSettings): [number, number] {
+  const { min, max } = supportFields[field];
+  const index = diameterOrder.findIndex((key) => key === field);
+  const narrower = index < 0 ? undefined : diameterOrder[index + 1];
+  const wider = index > 0 ? diameterOrder[index - 1] : undefined;
+  return [narrower ? Math.max(min, settings[narrower]) : min, wider ? Math.min(max, settings[wider]) : max];
 }

@@ -35,6 +35,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await row(/^sample-pawn\.stl/).waitFor();
   await row(/^seam\.stl/).click({ modifiers: ['Shift'] });
   await button('Cutter').click();
+  await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
   await page.getByText('1 selected part needs repair and will be skipped.').waitFor();
   await button('Split model').click();
   await row(/^sample-pawn-positive\.stl/).waitFor();
@@ -82,6 +83,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await page.waitForFunction(() => document.querySelector('[aria-label="Undo"]').title === 'Undo drop to plate');
 
   await button('Cutter').click();
+  await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
   await button('Z').click();
   await button('Split model').click();
   await page.getByTestId('download-positive').waitFor();
@@ -170,6 +172,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await open(page, 'open-cube.stl', makeFixture({ omitLast: true }));
   await page.getByText(/3 open edges/).waitFor();
   await button('Cutter').click();
+  await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
   await button('X').click();
   await button('Cut open mesh').click();
   await page.getByRole('alert').getByText(/cut seam is open/).waitFor();
@@ -203,6 +206,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await sealed.getByText('Closed mesh · ready to cut').waitFor();
   await button('Apply repair').click();
   await button('Edit cutting plane').click();
+  await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
   await button('Z').click();
   await button('Split model').click();
   await page.getByTestId('download-positive').waitFor();
@@ -216,6 +220,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await button('Seal openings').click();
   await page.getByRole('alert').getByText(/No sealable openings/).waitFor();
   await button('Cutter').click();
+  await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
   await button('Z').click();
   await page.getByRole('spinbutton', { name: 'Position (mm)' }).fill('6');
   await button('Cut open mesh').click();
@@ -260,6 +265,7 @@ export async function denseRepair(page) {
     const repair = performance.now() - repairStarted;
     await page.getByRole('button', { name: 'Apply repair' }).click();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await page.getByRole('button', { name: 'Split model' }).click();
     await page.getByTestId('download-positive').waitFor();
     console.log('PASS dense seam ' + bytes.readUInt32LE(80) + ' triangles · import ' + (read / 1000).toFixed(2) +
