@@ -1,4 +1,4 @@
-import type { SupportSettings } from './supportSettings.ts';
+import type { SupportConfiguration } from './supportSettings.ts';
 
 /** Mesh geometry and cuts use millimeters. Scene rotations use degrees. */
 export type Vec3 = [number, number, number];
@@ -96,7 +96,7 @@ export type Job =
   | { kind: 'connector'; plane: Plane; pair: [Target, Target]; settings: ConnectorSettings }
   | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[]; localSide?: CutRegion['side']; surfaceCut: boolean }
   | { kind: 'overhang'; target: Target; angle: number }
-  | { kind: 'support'; targets: SupportTarget[]; obstacles: SupportTarget[]; settings: SupportSettings; autoPlace: boolean }
+  | ({ kind: 'support'; targets: SupportTarget[]; obstacles: SupportTarget[]; autoPlace: boolean } & SupportConfiguration)
   | { kind: 'repair'; target: Target; seal?: boolean }
   | { kind: 'place'; targets: Target[]; face?: FaceAnchor }
   | { kind: 'export'; targets: Target[]; format?: ExportFormat; layout?: ThreeMfLayout; stlZip?: boolean };

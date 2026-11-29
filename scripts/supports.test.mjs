@@ -3,11 +3,12 @@ import test from 'node:test';
 import { loadKernel, createSolid } from '../src/mesh/kernel.ts';
 import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
 import { sampleStl } from '../src/mesh/sample.ts';
-import { DEFAULT_SUPPORT_SETTINGS, SUPPORT_NOZZLES, SUPPORT_PRESETS, SUPPORT_PROFILES, supportProfileSettings, validateSupportSettings } from '../src/mesh/supportSettings.ts';
+import { DEFAULT_SUPPORT_SETTINGS, SUPPORT_NOZZLES, SUPPORT_PRESETS, SUPPORT_PROFILES, organicProfileSettings, supportProfileSettings, validateSupportSettings } from '../src/mesh/supportSettings.ts';
 import { indexSupportSurface, supportCollision, surfacesTooClose } from '../src/mesh/supportCollision.ts';
 import { stemProfile } from '../src/mesh/supportGeometry.ts';
 import { supportPoseCandidates } from '../src/mesh/supportPlacement.ts';
 import { MAX_SUPPORT_CONTACTS, supportContacts } from '../src/mesh/supportContacts.ts';
+import { planOrganicSupports } from '../src/mesh/organicSupports.ts';
 import { planSupports, buildSupportSolid, compareSupportPlans } from '../src/mesh/supports.ts';
 import { rotationMatrix, transformPoint } from '../src/mesh/transform.ts';
 
@@ -282,4 +283,88 @@ test('orientation scoring prefers zero supports and then the lighter tree at equ
   assert.equal(tall.stats.blocked, 0);
   assert.ok(missed.stats.blocked > 0);
   assert.deepEqual([tall, missed, short, bare].sort(compareSupportPlans), [bare, short, tall, missed]);
+});
+
+
+test('organic branches join plate roots and end at the requested gap on both nozzle presets', () => {
+  const mesh = box([12, 12, 3], [-6, -6, 18]);
+  for (const nozzle of SUPPORT_NOZZLES) {
+    const settings = organicProfileSettings(nozzle, 'balanced');
+    const plan = planOrganicSupports(mesh, [], settings);
+    const separate = planOrganicSupports(mesh, [], { ...settings, mergeDistance: 0 });
+    assert.equal(plan.stats.blocked, 0);
+    assert.equal(plan.stats.supported, separate.stats.supported);
+    assert.equal(separate.stats.roots, separate.stats.supported);
+    assert.ok(plan.stats.roots < separate.stats.roots);
+    assert.ok(plan.spans.every((span) => 'rings' in span));
+    const maxLean = Math.tan(settings.branchAngle * Math.PI / 180);
+    for (const { rings } of plan.spans) {
+      for (let i = 1; i < rings.length; i++) {
+        const delta = rings[i].center.clone().sub(rings[i - 1].center);
+        assert.ok(delta.z > 0 && Math.hypot(delta.x, delta.y) <= maxLean * delta.z + 1e-6);
+      }
+    }
+    const body = buildSupportSolid(kernel, plan.spans);
+    try {
+      assert.equal(body.boundingBox().min[2], 0);
+      assert.ok(Math.abs(body.boundingBox().max[2] - (18 - settings.zGap)) < 1e-5);
+      const geometry = body.getMesh();
+      const stl = writeBinaryStl({ positions: geometry.vertProperties, indices: geometry.triVerts }, geometry.numProp);
+      createSolid(kernel, readBinaryStl(stl, 1)).body.delete();
+      const components = body.decompose();
+      try {
+        assert.ok(components.every((component) => component.boundingBox().min[2] === 0));
+      } finally {
+        components.forEach((component) => component.delete());
+      }
+    } finally {
+      body.delete();
+    }
+  }
+});
+
+test('organic trees route around a shelf and report blocked contacts when lean is zero', () => {
+  const mesh = box([5, 5, 2], [-2.5, -2.5, 36]);
+  const shelf = box([26, 24, 4], [-13, -12, 9]);
+  const settings = organicProfileSettings('0.4', 'balanced');
+  const plan = planOrganicSupports(mesh, [shelf], settings);
+  assert.ok(plan.stats.supported > 0);
+  const blocked = planOrganicSupports(mesh, [shelf], { ...settings, branchAngle: 0 });
+  assert.equal(blocked.stats.supported, 0);
+  assert.equal(blocked.missed.length, blocked.stats.candidates);
+  const body = buildSupportSolid(kernel, plan.spans);
+  const obstacle = createSolid(kernel, shelf).body;
+  const intersection = kernel.Manifold.intersection([body, obstacle]);
+  try {
+    assert.ok(intersection.isEmpty());
+  } finally {
+    intersection.delete();
+    obstacle.delete();
+    body.delete();
+  }
+  assert.throws(() => planOrganicSupports(mesh, [], { ...settings, contactDiameter: 5 }), /fit within/);
+});
+
+test('organic caps preserve the gap across sloped contacts', () => {
+  const mesh = box([12, 12, 3], [-6, -6, 18]);
+  for (let i = 0; i < mesh.positions.length; i += 3) mesh.positions[i + 2] += 0.5 * mesh.positions[i];
+  const settings = { ...organicProfileSettings('0.4', 'balanced'), mergeDistance: 0 };
+  const plan = planOrganicSupports(mesh, [], settings);
+  assert.ok(plan.stats.supported >= 4);
+  const interior = plan.trees.filter(({ contacts: [[x, y]] }) => Math.abs(x) < 4 && Math.abs(y) < 4);
+  assert.ok(interior.length > 0);
+  for (const { spans, contacts: [[, , z]] } of interior) {
+    const cap = spans[0].rings.at(-1);
+    assert.ok(cap.center.z <= z - settings.zGap - cap.radius * 0.5);
+  }
+  const body = buildSupportSolid(kernel, plan.spans);
+  const model = createSolid(kernel, mesh).body;
+  const intersection = kernel.Manifold.intersection([body, model]);
+  try {
+    assert.ok(intersection.isEmpty());
+  } finally {
+    intersection.delete();
+    model.delete();
+    body.delete();
+  }
 });

@@ -50,15 +50,15 @@ The scene list grows with its parts. On desktop, the dock scrolls only when the 
 
 ## Hybrid support preview
 
-Open **Support**, choose **0.2 mm** or **0.4 mm** for your nozzle, and select the models to prepare. Use Shift+click to add or remove a model. **Auto prepare** shortlists plate poses using outside faces, overhang area, and height above the plate. It routes up to four poses per model. A pose that needs zero contacts wins first. For the rest, it compares sampled coverage and then estimated support volume. It keeps the best tested pose. **Manual** routes at the current pose.
+Open **Support**, choose **Hybrid** or **Organic**, then choose **0.2 mm** or **0.4 mm** for your nozzle. Use Shift+click to add or remove a model. **Auto prepare** shortlists plate poses using outside faces, overhang area, and height above the plate. It routes up to four poses per model. A pose that needs zero contacts wins first. For the rest, it compares sampled coverage and then estimated support volume. It keeps the best tested pose. **Manual** routes at the current pose.
 
 Orange marks downward-facing candidate surfaces, green shows supports, and red dots show unreached sample contacts on the model. Orbit to see the underside. The report lists reached and unreached contacts, coverage percentage, stem count, and fused mesh volume in mm³. Large overhangs use wider contact spacing to fit the preview budget, and the report shows the resulting spacing. **Contacts by model** gives the counts for each model in a batch. **Apply supports** applies the trees and poses as one undo step. For a pose-only result, choose **Apply placement**. For a manual review with zero routes, choose **Close preview**.
 
 Use **Place face**, **Drop to plate**, or **Transform** to adjust a manual pose. **Advanced settings** keeps contact and clearance, trunk and branches, and tapered needle controls visible together. The reference cards show line width and layer height. Readouts express the current top gap in reference layers and tip diameter in nominal line widths. **Reset support settings** restores the active preset for the selected nozzle. Tooltips explain the controls on hover and keyboard focus.
 
-**Light** uses wider contact spacing and slimmer trunks for easier cleanup. **Balanced** is the default. **Strong** uses closer spacing, thicker trunks, and wider tips. Each nozzle remembers its own preset and edits until reload. Advanced sliders show suggested ranges. Number fields can go outside those ranges within the geometry limits and keep diameters in taper order.
+**Light** uses wider contact spacing and slimmer trunks for easier cleanup. **Balanced** is the default. **Strong** uses closer spacing, thicker trunks, and wider tips. Each style and nozzle remembers its own preset and edits until reload. Advanced sliders show suggested ranges. Number fields can go outside those ranges within the geometry limits and keep diameters in taper order.
 
-| Balanced dimensions in mm | 0.2 mm nozzle | 0.4 mm nozzle |
+| Hybrid Balanced dimensions in mm | 0.2 mm nozzle | 0.4 mm nozzle |
 | --- | ---: | ---: |
 | Reference line width / layer height | 0.22 / 0.08 | 0.42 / 0.20 |
 | Contact spacing / top Z gap | 2.60 / 0.08 | 3.50 / 0.20 |
@@ -70,6 +70,16 @@ Use **Place face**, **Drop to plate**, or **Transform** to adjust a manual pose.
 Balanced uses a 42° overhang threshold with 35° branch lean and 26° needle lean for the 0.2 mm nozzle. For the 0.4 mm nozzle the angles are 45°, 38°, and 28°. The overhang threshold is measured from the plate and lean is measured from vertical. The finer preset uses more upright routes to reduce lateral movement per layer. The pinned OrcaSlicer A1 mini reference profiles confirm 0.22 mm lines at 0.08 mm layers and 0.42 mm lines at 0.20 mm layers. Both top gaps equal one reference layer. The fine tip spans two reference lines and the standard tip spans about 1.43. Check that the actual slicer profile still puts extrusion paths into the tips and preserves the intended gap. Print trials will validate adhesion, strength, and removal. [Nozzle and layer measurements](NEXT-FEATURES.md#nozzle-and-layer-measurements) · [Hollow stem and needle design research](HOLLOW-STEM-RESEARCH.md)
 
 The worker checks each selected model against the other posed models and existing trees. It routes sequentially so earlier trees also become obstacles for later models. An overlap or a gap below the configured clearance stops the preview and names the conflicting parts. Move them apart and retry. Applying a new preview replaces the previous generated supports for its selected models. Editing a supported model's shape or pose removes its linked support. Undo restores the earlier model and tree.
+
+### Organic branches
+
+Organic grows curved branches with round, flat ends directly below the model. **Contact diameter** controls the width of those ends. **Trunk diameter** controls the starting stem width. **Max branch angle** limits lean from vertical. **Merge reach** limits how far the router looks for a shared fork or branch. Set it to zero for individual stems. Balanced starts at a 0.85 mm contact diameter and 6 mm merge reach for a 0.2 mm nozzle, and 1.25 mm and 8 mm for a 0.4 mm nozzle.
+
+The router tries lower forks for nearby contacts and uses the BVH to check the entire curved branch before accepting it. Wider caps on a slope sit below the lowest nearby surface across their footprint. Blocked paths get a bounded detour search before the remaining contacts appear in red. PieceOut uses an independent TypeScript mesh router inspired by PrusaSlicer's and CuraEngine's descending branches. It exports solid lofts for the slicer to process as separate geometry. [PrusaSlicer Organic source](https://github.com/prusa3d/PrusaSlicer/blob/f1776c0a6347bb84986d10eac8db1021f5bd8548/src/libslic3r/Support/OrganicSupport.cpp) · [OrcaSlicer Organic routing](https://github.com/OrcaSlicer/OrcaSlicer/blob/6dae9c26cf7fcf42e13280d2b297e98860c5ea04/src/libslic3r/Support/TreeSupport3D.cpp#L1616-L1633)
+
+On the unrotated, 3,638-triangle Rook fixture, 0.4 mm Balanced reached 22 of 70 sampled contacts in each style. Organic used 10 roots and 969.03 mm³ of fused mesh volume. Hybrid used 13 roots and 1,151.45 mm³. Both binary STL round trips were closed and had zero intersection volume with the model. This was a fixed-pose geometry check using Node 24.22.3 and Manifold WASM on AMD EPYC 9V74. Layer paths and print strength still need physical validation. [Rook fixture](samples/MINIATURE-TRIAL.md)
+
+On the 1,997,568-triangle synthetic sphere, Chromium 156.0.8078.79 with SwiftShader and Fast viewport detail canceled Organic Auto prepare, preserved the committed scene, and reached 92 of 96 sampled contacts on retry. The 0.4 mm Balanced preview took 5.79 seconds on AMD EPYC 9V74. Its support STL touched the build plate and contained 34,096 facets with no zero-area facets.
 
 ### Send model and supports to the slicer
 

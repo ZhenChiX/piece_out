@@ -2,6 +2,12 @@ import { overhangThreshold } from './overhang.ts';
 import { facetNormal } from './stl.ts';
 import type { IndexedMesh, Vec3 } from './types.ts';
 
+export function checkSupportPlate(mesh: IndexedMesh): void {
+  for (let i = 2; i < mesh.positions.length; i += 3) {
+    if (mesh.positions[i] < -0.001) throw new Error('Drop the part to the plate before generating supports.');
+  }
+}
+
 export const MAX_SUPPORT_CONTACTS = 384;
 
 /** A wide underside gets a coarser sampling pitch when its requested grid exceeds the routing budget. */

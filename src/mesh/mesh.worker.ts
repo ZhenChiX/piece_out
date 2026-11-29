@@ -15,7 +15,7 @@ import { sampleStl } from './sample.ts';
 import { MAX_COORDINATE_MM, readBinaryStl, writeBinaryStl } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import { platePose } from './placement.ts';
-import { validateSupportSettings } from './supportSettings.ts';
+import { validateSupportConfiguration } from './supportSettings.ts';
 import { planeFrame, projectedRange, transformCap } from './plane.ts';
 import { rotationMatrix } from './transform.ts';
 import type { CapPlane, Inspection, Job, MeshAsset, PartPose, Plane, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
@@ -183,10 +183,11 @@ async function posedMesh(target: Target): Promise<ParsedStl> {
 
 /** Compare a bounded set of actual routes, then keep each chosen pose and tree as a scene obstacle. */
 async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise<void> {
-  validateSupportSettings(data.settings);
+  validateSupportConfiguration(data);
   reply({ kind: 'progress', label: data.autoPlace ? 'Comparing plate orientations…' : 'Reading full-resolution geometry…', fraction: 0.03 });
   const { indexSupportSurface, surfacesTooClose, supportCollisionFromSurfaces } = await import('./supportCollision.ts');
   const { buildSupportSolid, compareSupportPlans, planSupports, SupportGeometryError } = await import('./supports.ts');
+  const planOrganic = data.style === 'organic' ? (await import('./organicSupports.ts')).planOrganicSupports : undefined;
   const rankPoses = data.autoPlace ? (await import('./supportPlacement.ts')).supportPoseCandidates : undefined;
   type Neighbor = { name: string; surface: ReturnType<typeof indexSupportSurface> };
   const neighbors: Neighbor[] = [];
@@ -258,7 +259,9 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
         if (conflict) { rejected = spacingError(target.name, conflict.name); continue; }
       }
       const collision = supportCollisionFromSurfaces([placed.surface, ...obstacles.map(({ surface }) => surface)]);
-      const plan = planSupports(placed.mesh, [], data.settings, collision);
+      const plan = data.style === 'organic'
+        ? planOrganic!(placed.mesh, [], data.settings, collision)
+        : planSupports(placed.mesh, [], data.settings, collision);
       if (!best || compareSupportPlans(plan, best.plan) < 0) best = { placed, plan };
       if (!plan.stats.candidates) break;
     }

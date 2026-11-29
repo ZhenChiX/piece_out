@@ -46,8 +46,8 @@ export const SUPPORT_PRESETS: Record<SupportNozzle, {
 /** The editor and worker share limits. Geometry jobs reject invalid or inverted tapers. */
 export const supportFields = {
   overhangAngle: { label: 'Overhang angle (°)', min: 0, max: 90, step: 1, help: 'Raise the threshold to include steeper downward-facing surfaces.' },
-  spacing: { label: 'Contact spacing (mm)', min: 1, max: 30, step: 0.1, help: 'Set the preferred spacing between needles. Wide overhangs may use a coarser preview grid.' },
-  zGap: { label: 'Top Z gap (mm)', min: 0.05, max: 3, step: 0.05, help: 'Set the vertical gap from the top of the needle to the sampled contact.' },
+  spacing: { label: 'Contact spacing (mm)', min: 1, max: 30, step: 0.1, help: 'Set the preferred spacing between contacts. Wide overhangs may use a coarser preview grid.' },
+  zGap: { label: 'Top Z gap (mm)', min: 0.05, max: 3, step: 0.05, help: 'Set the vertical gap between the support and the sampled surface.' },
   clearance: { label: 'Tree XY clearance (mm)', min: 0, max: 5, step: 0.05, help: 'Leave space around tree walls and between nearby parts.' },
   trunkDiameter: { label: 'Trunk diameter (mm)', min: 0.8, max: 16, step: 0.1, help: 'Set the starting stem width. Shared stems can thicken where clearance allows.' },
   branchDiameter: { label: 'Branch diameter (mm)', min: 0.6, max: 12, step: 0.1, help: 'Set the width of the limb that carries the contact tips.' },
@@ -105,4 +105,50 @@ export function supportInputBounds(settings: SupportSettings, field: keyof Suppo
   const narrower = index < 0 ? undefined : diameterOrder[index + 1];
   const wider = index > 0 ? diameterOrder[index - 1] : undefined;
   return [narrower ? Math.max(min, settings[narrower]) : min, wider ? Math.min(max, settings[wider]) : max];
+}
+
+
+export type SupportStyle = 'hybrid' | 'organic';
+export type OrganicSettings = Pick<SupportSettings,
+  'overhangAngle' | 'spacing' | 'zGap' | 'clearance' | 'trunkDiameter' | 'branchAngle'> & {
+    contactDiameter: number;
+    mergeDistance: number;
+  };
+export type SupportConfiguration = { style: 'hybrid'; settings: SupportSettings } | { style: 'organic'; settings: OrganicSettings };
+export type SupportField = { label: string; min: number; max: number; step: number; help: string };
+
+export const organicFields: Record<keyof OrganicSettings, SupportField> = {
+  overhangAngle: supportFields.overhangAngle,
+  spacing: supportFields.spacing,
+  zGap: supportFields.zGap,
+  clearance: supportFields.clearance,
+  trunkDiameter: supportFields.trunkDiameter,
+  branchAngle: supportFields.branchAngle,
+  contactDiameter: { label: 'Contact diameter (mm)', min: 0.35, max: 6, step: 0.05,
+    help: 'Set the width of the branch end just below the model.' },
+  mergeDistance: { label: 'Merge reach (mm)', min: 0, max: 25, step: 0.1,
+    help: 'Set how far apart branches can be before they need separate roots. Zero uses individual stems.' },
+};
+
+export function organicProfileSettings(nozzle: SupportNozzle, profile: SupportProfile): OrganicSettings {
+  const { overhangAngle, spacing, zGap, clearance, trunkDiameter, branchAngle } = supportProfileSettings(nozzle, profile);
+  const fine = nozzle === '0.2';
+  const contactDiameter = profile === 'strong' ? (fine ? 1.1 : 1.6) : profile === 'light' ? (fine ? 0.7 : 1) : fine ? 0.85 : 1.25;
+  return { overhangAngle, spacing, zGap, clearance, trunkDiameter, branchAngle, contactDiameter,
+    mergeDistance: fine ? 6 : 8 };
+}
+
+export function validateOrganicSettings(settings: OrganicSettings): void {
+  for (const [key, { label, min, max }] of Object.entries(organicFields)) {
+    const value = settings[key as keyof OrganicSettings];
+    if (!Number.isFinite(value) || value < min || value > max) {
+      throw new Error(label + ' must be between ' + min + ' and ' + max + '.');
+    }
+  }
+  if (settings.contactDiameter > settings.trunkDiameter) throw new Error('Contact diameter must fit within the trunk diameter.');
+}
+
+export function validateSupportConfiguration(config: SupportConfiguration): void {
+  if (config.style === 'organic') validateOrganicSettings(config.settings);
+  else validateSupportSettings(config.settings);
 }

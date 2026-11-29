@@ -10,7 +10,7 @@ import type { PartPose, Vec3 } from './types.ts';
 
 /** Shortlist poses by estimated unsupported area and height. The worker then compares actual
  * collision-checked routes. Keep the current orientation in the list, dropped to the plate. */
-export function supportPoseCandidates(mesh: ParsedStl, pose: PartPose, { overhangAngle, zGap }: SupportSettings): PartPose[] {
+export function supportPoseCandidates(mesh: ParsedStl, pose: PartPose, { overhangAngle, zGap }: Pick<SupportSettings, 'overhangAngle' | 'zGap'>): PartPose[] {
   const { bounds, positions, indices } = mesh;
   const matrix = rotationMatrix(bounds, pose.rotation, pose.translation);
   const currentDown: Vec3 = [-matrix[2], -matrix[6], -matrix[10]];

@@ -1,6 +1,6 @@
 import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import { Vector3 } from 'three';
-import { supportContacts } from './supportContacts.ts';
+import { checkSupportPlate, supportContacts } from './supportContacts.ts';
 import { spanFrame, SUPPORT_SIDES, supportCollision } from './supportCollision.ts';
 import type { SupportSpan } from './supportCollision.ts';
 import { branchProfile, frustumVolume, profileSolid, profileVolume } from './supportGeometry.ts';
@@ -33,9 +33,7 @@ function estimatedVolume(spans: SupportShape[]): number {
 export function planSupports(mesh: IndexedMesh, obstacles: IndexedMesh[], settings: SupportSettings,
   preparedCollision?: SupportCollision) {
   validateSupportSettings(settings);
-  for (let i = 2; i < mesh.positions.length; i += 3) {
-    if (mesh.positions[i] < -0.001) throw new Error('Drop the part to the plate before generating supports.');
-  }
+  checkSupportPlate(mesh);
   const { overhangAngle, zGap, clearance, trunkDiameter, branchDiameter, branchAngle, branchLength,
     needleBase, needleTip, needleAngle, needleLength } = settings;
   const { contacts, spacing } = supportContacts(mesh, overhangAngle, settings.spacing, zGap);

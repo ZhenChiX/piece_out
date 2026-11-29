@@ -9,7 +9,7 @@ import { PerspectiveCamera, Vector3 } from 'three';
 import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
 import { editorInteractions, openPanel } from './editor-interactions.mjs';
 import { batchSupportWorkflow } from './batch-support-workflow.mjs';
-import { denseSupport, prototypeWorkflow } from './prototype-workflow.mjs';
+import { denseSupport, organicSupportWorkflow, prototypeWorkflow } from './prototype-workflow.mjs';
 import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 import { publicSiteWorkflow } from './public-site-workflow.mjs';
@@ -476,6 +476,7 @@ try {
     await inWorkspace(browser, origin, '/piece_out/', connectorWorkflow);
     await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', prototypeWorkflow);
+    await inWorkspace(browser, origin, '/piece_out/', organicSupportWorkflow);
     await inWorkspace(browser, origin, '/piece_out/', batchSupportWorkflow);
     await inWorkspace(browser, origin, '/', async (page) => {
       await page.getByRole('button', { name: 'Load sample' }).click();

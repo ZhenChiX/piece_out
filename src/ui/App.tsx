@@ -3,8 +3,8 @@ import type { CSSProperties, DragEvent } from 'react';
 import { LARGE_STL_BYTES, MAX_COORDINATE_MM, MAX_OUTPUT_TRIANGLES, stlBytes } from '../mesh/stl.ts';
 import { MAX_MODEL_FILE_BYTES, MODEL_FILE_LIMIT } from '../mesh/budget.ts';
 import { placePlane, planeCenter, planeFrame, projectedRange } from '../mesh/plane.ts';
-import { supportProfileSettings, validateSupportSettings } from '../mesh/supportSettings.ts';
-import type { SupportNozzle, SupportProfile, SupportSettings } from '../mesh/supportSettings.ts';
+import { organicProfileSettings, supportProfileSettings, validateSupportConfiguration } from '../mesh/supportSettings.ts';
+import type { SupportConfiguration, SupportNozzle, SupportProfile, SupportStyle } from '../mesh/supportSettings.ts';
 import { centerOf, rotationMatrix, transformPoint } from '../mesh/transform.ts';
 import { RegionFields, VectorFields } from './InspectorFields.tsx';
 import type { CutStroke, Pose, Tool } from './viewportTools.ts';
@@ -132,8 +132,9 @@ export function App() {
   const [connector, setConnector] = useState<ConnectorProposal | null>(null);
   const [showOverhangs, setShowOverhangs] = useState(true);
   const [supportPlacement, setSupportPlacement] = useState<SupportPlacement>('automatic');
+  const [supportStyle, setSupportStyle] = useState<SupportStyle>('hybrid');
   const [supportNozzle, setSupportNozzle] = useState<SupportNozzle>('0.4');
-  const [supportChoices, setSupportChoices] = useState<Partial<Record<SupportNozzle, { profile: SupportProfile; custom?: SupportSettings }>>>({});
+  const [supportChoices, setSupportChoices] = useState<Partial<Record<`${SupportStyle}-${SupportNozzle}`, { profile: SupportProfile; custom?: SupportConfiguration }>>>({});
   const [overhangStats, setOverhangStats] = useState<OverhangStats | null>(null);
   const [supportProposal, setSupportProposal] = useState<SupportProposal | null>(null);
   const { parts, selection, cut } = history.present;
@@ -161,19 +162,25 @@ export function App() {
   const support = mode === 'support';
   const supportTargets = support ? selected.filter((part) => !part.supportFor) : [];
   const supportTarget = supportTargets.length === 1 ? supportTargets[0] : null;
-  const supportChoice = supportChoices[supportNozzle];
+  const supportKey = `${supportStyle}-${supportNozzle}` as const;
+  const supportChoice = supportChoices[supportKey];
   const supportProfile = supportChoice?.profile ?? 'balanced';
-  const supportSettings = supportChoice?.custom ?? supportProfileSettings(supportNozzle, supportProfile);
+  const supportConfig = useMemo<SupportConfiguration>(() => supportChoice?.custom ??
+    (supportStyle === 'organic'
+      ? { style: 'organic', settings: organicProfileSettings(supportNozzle, supportProfile) }
+      : { style: 'hybrid', settings: supportProfileSettings(supportNozzle, supportProfile) }),
+  [supportChoice, supportStyle, supportNozzle, supportProfile]);
+  const supportSettings = supportConfig.settings;
   const overhangAngle = supportSettings.overhangAngle;
   const supportReview = support && supportTargets.length ? supportProposal : null;
   const supportSettingsProblem = useMemo(() => {
     try {
-      validateSupportSettings(supportSettings);
+      validateSupportConfiguration(supportConfig);
       return null;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
-  }, [supportSettings]);
+  }, [supportConfig]);
   const bounds = useMemo(() => sceneBounds(solids.length ? solids : selected), [selected, solids]);
   const [low, high] = bounds ? projectedRange(bounds, planeFrame(plane).n) : [0, 0];
   const tilted = Boolean(plane.rotation?.some((angle) => Math.abs(angle) > 1e-7));
@@ -544,7 +551,7 @@ export function App() {
     const obstacles = parts.filter(({ id, supportFor }) => !ids.has(id) && !(supportFor && ids.has(supportFor)));
     const input = (part: ScenePart) => ({ ...targetOf(part), closed: part.asset.inspection.volume !== null });
     jobs.start({
-      kind: 'support', targets: supportTargets.map(input), obstacles: obstacles.map(input), settings: supportSettings, autoPlace,
+      kind: 'support', targets: supportTargets.map(input), obstacles: obstacles.map(input), autoPlace, ...supportConfig,
     }, (reply) => {
       if (reply.kind !== 'supported') return;
       const overhang: OverhangStats = { faces: 0, area: 0, surfaceArea: 0 };
@@ -578,7 +585,7 @@ export function App() {
     if (busy || (!proposal.hasTrees && !proposal.autoPlaced)) return;
     const scene = historyRef.current.present;
     const updated = withPreparedSupports(scene.parts, proposal.results);
-    if (!commit({ ...scene, parts: updated }, proposal.hasTrees ? 'apply hybrid supports' : 'apply automatic placement')) return;
+    if (!commit({ ...scene, parts: updated }, proposal.hasTrees ? 'apply ' + supportStyle + ' supports' : 'apply automatic placement')) return;
     setOverhangStats(overhangStats);
     const { supported, blocked } = proposal.stats;
     jobs.setNotice({
@@ -832,7 +839,7 @@ export function App() {
             }} />
           <aside ref={dock} className="sidebar" aria-label="Mesh tools">
             <div ref={dockContent} className="inspector-scroll">
-            {support && <SupportTools placement={supportPlacement} nozzle={supportNozzle} profile={supportProfile} customized={Boolean(supportChoice?.custom)} settings={supportSettings} disabled={editingLocked}
+            {support && <SupportTools placement={supportPlacement} nozzle={supportNozzle} profile={supportProfile} customized={Boolean(supportChoice?.custom)} config={supportConfig} disabled={editingLocked}
               targetCount={supportTargets.length} hasDefects={supportTargets.some((part) => Boolean(part.asset.inspection.problem))}
               settingsProblem={supportSettingsProblem} showOverhangs={showOverhangs}
               measurement={overhangStats} draft={supportReview?.stats ?? null} results={supportReview?.results ?? []}
@@ -842,17 +849,22 @@ export function App() {
                 setSupportPlacement(placement);
                 discardSupports();
               }}
+              onStyle={(style) => {
+                if (style === supportStyle) return;
+                setSupportStyle(style);
+                discardSupports();
+              }}
               onNozzle={(nozzle) => {
                 if (nozzle === supportNozzle) return;
                 setSupportNozzle(nozzle);
                 discardSupports();
               }}
               onProfile={(profile) => {
-                setSupportChoices((choices) => ({ ...choices, [supportNozzle]: { profile } }));
+                setSupportChoices((choices) => ({ ...choices, [supportKey]: { profile } }));
                 discardSupports();
               }}
-              onChange={(settings) => {
-                setSupportChoices((choices) => ({ ...choices, [supportNozzle]: { profile: supportProfile, custom: settings } }));
+              onChange={(config) => {
+                setSupportChoices((choices) => ({ ...choices, [supportKey]: { profile: supportProfile, custom: config } }));
                 discardSupports();
               }}
               onHighlight={setShowOverhangs} onMeasure={inspectOverhangs} />}

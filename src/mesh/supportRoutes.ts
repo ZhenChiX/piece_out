@@ -24,7 +24,7 @@ export function clearStem(base: SupportRing, trunkRadius: number, clearance: num
  * comes from Organic tree routing. Every retained band is checked in PieceOut's posed BVH.
  * https://github.com/prusa3d/PrusaSlicer/blob/f1776c0a6347bb84986d10eac8db1021f5bd8548/src/libslic3r/Support/OrganicSupport.cpp
  */
-export function detourStem(top: SupportRing, footHeight: number, settings: SupportSettings,
+export function detourStem(top: SupportRing, footHeight: number, settings: Pick<SupportSettings, 'branchAngle' | 'trunkDiameter' | 'clearance'>,
   collision: SupportCollision, budget: RouteBudget): SupportProfile | undefined {
   const drop = top.center.z - footHeight;
   if (drop <= 0.5 || !settings.branchAngle || budget.remaining <= 0) return;

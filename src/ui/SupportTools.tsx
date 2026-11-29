@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { SUPPORT_NOZZLES, SUPPORT_PRESETS, SUPPORT_PROFILES, supportFields, supportInputBounds } from '../mesh/supportSettings.ts';
-import type { SupportNozzle, SupportProfile, SupportSettings } from '../mesh/supportSettings.ts';
+import { SUPPORT_NOZZLES, SUPPORT_PRESETS, SUPPORT_PROFILES, organicFields, supportFields, supportInputBounds } from '../mesh/supportSettings.ts';
+import type { OrganicSettings, SupportConfiguration, SupportField, SupportNozzle, SupportProfile, SupportSettings, SupportStyle } from '../mesh/supportSettings.ts';
 import type { OverhangStats, SupportStats } from '../mesh/types.ts';
 import { hint } from './ControlTooltip.tsx';
 import { Icon } from './Icon.tsx';
@@ -13,7 +13,7 @@ export type SupportPlacement = 'automatic' | 'manual';
 type Props = {
   placement: SupportPlacement;
   nozzle: SupportNozzle;
-  settings: SupportSettings;
+  config: SupportConfiguration;
   profile: SupportProfile;
   customized: boolean;
   targetCount: number;
@@ -27,43 +27,49 @@ type Props = {
   action: ReactNode;
   onPlacement: (placement: SupportPlacement) => void;
   onProfile: (profile: SupportProfile) => void;
+  onStyle: (style: SupportStyle) => void;
   onNozzle: (nozzle: SupportNozzle) => void;
-  onChange: (settings: SupportSettings) => void;
+  onChange: (config: SupportConfiguration) => void;
   onHighlight: (visible: boolean) => void;
   onMeasure: () => void;
 };
 
 const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const contactGroup = { label: 'Contact and clearance', fields: ['overhangAngle', 'spacing', 'zGap', 'clearance'] } as const;
 const settingsGroups = [
-  { label: 'Contact and clearance', fields: ['overhangAngle', 'spacing', 'zGap', 'clearance'] },
+  contactGroup,
   { label: 'Trunk and branches', fields: ['trunkDiameter', 'branchDiameter', 'branchAngle', 'branchLength'] },
   { label: 'Tapered needles', fields: ['needleBase', 'needleTip', 'needleAngle', 'needleLength'] },
 ] as const;
 
-const suggested: Record<keyof SupportSettings, readonly [number, number]> = {
+const organicGroups = [
+  contactGroup,
+  { label: 'Organic branching', fields: ['trunkDiameter', 'contactDiameter', 'branchAngle', 'mergeDistance'] },
+] as const;
+type FieldKey = keyof SupportSettings | keyof OrganicSettings;
+const suggested: Record<FieldKey, readonly [number, number]> = {
   overhangAngle: [30, 60], spacing: [2, 6], zGap: [0.08, 0.4], clearance: [0.15, 0.8],
   trunkDiameter: [1.5, 6], branchDiameter: [0.8, 3.5], branchAngle: [20, 50], branchLength: [5, 22],
-  needleBase: [0.5, 1.8], needleTip: [0.3, 1], needleAngle: [15, 40], needleLength: [1, 4],
+  contactDiameter: [0.6, 2], mergeDistance: [0, 14], needleBase: [0.5, 1.8], needleTip: [0.3, 1], needleAngle: [15, 40], needleLength: [1, 4],
 };
 
-function SupportRange({ field, nozzle, settings, disabled, onChange }: {
-  field: keyof SupportSettings; nozzle: SupportNozzle; settings: SupportSettings; disabled: boolean;
-  onChange: (settings: SupportSettings) => void;
+function SupportRange({ field, details, value, limits, step, nozzle, disabled, onChange }: {
+  field: FieldKey; details: SupportField; value: number; limits: [number, number]; step: number;
+  nozzle: SupportNozzle; disabled: boolean; onChange: (value: number) => void;
 }) {
-  const { label, help, step } = supportFields[field];
-  const preset = SUPPORT_PRESETS[nozzle];
-  const [min, max] = supportInputBounds(settings, field);
+  const { label, help } = details;
+  const [min, max] = limits;
+  const layerHeight = SUPPORT_PRESETS[nozzle].layerHeight;
   const clamp = (value: number) => Math.max(min, Math.min(max, value));
-  const [low, high] = field === 'zGap' ? [preset.layerHeight, 2 * preset.layerHeight] : suggested[field];
+  const [low, high] = field === 'zGap' ? [layerHeight, 2 * layerHeight] : suggested[field];
   const sliderMin = clamp(low), sliderMax = clamp(high);
-  const value = settings[field];
-  const change = (entered: number) => onChange({ ...settings, [field]: clamp(entered) });
+  const change = (entered: number) => onChange(clamp(entered));
   return <div className="support-range">
-    <NumberField label={label} min={min} max={max} step={preset.steps[field] ?? step} disabled={disabled} value={value}
+    <NumberField label={label} min={min} max={max} step={step} disabled={disabled} value={value}
       help={help + ' Slider ' + sliderMin + '–' + sliderMax + '. Number entry ' + min + '–' + max + '.'} onChange={change} />
     {sliderMin < sliderMax && <>
       <input type="range" className="range" aria-label={label + ' suggested range'} min={sliderMin} max={sliderMax}
-        step={preset.steps[field] ?? step} value={Math.max(sliderMin, Math.min(sliderMax, value))} disabled={disabled}
+        step={step} value={Math.max(sliderMin, Math.min(sliderMax, value))} disabled={disabled}
         {...hint(help)} onChange={(event) => change(event.target.valueAsNumber)} />
       <div className="support-range-labels"><span>{sliderMin}</span><span>{sliderMax}</span></div>
     </>}
@@ -72,15 +78,25 @@ function SupportRange({ field, nozzle, settings, disabled, onChange }: {
 
 /** Until applied, the worker result belongs to a preview and leaves scene history untouched. */
 export function SupportTools({
-  placement, nozzle, settings, profile, customized, disabled, targetCount, hasDefects, settingsProblem, showOverhangs, measurement, draft, results, action,
-  onPlacement, onNozzle, onProfile, onChange, onHighlight, onMeasure,
+  placement, nozzle, config, profile, customized, disabled, targetCount, hasDefects, settingsProblem, showOverhangs, measurement, draft, results, action,
+  onPlacement, onStyle, onNozzle, onProfile, onChange, onHighlight, onMeasure,
 }: Props) {
   const automatic = placement === 'automatic';
+  const { settings, style } = config;
   const preset = SUPPORT_PRESETS[nozzle];
   const actions = action && <div className="inspector-action support-action">{action}</div>;
   return <>
     <section className="tool-panel support-tools" aria-labelledby="support-heading">
       <h2 id="support-heading"><Icon name="support" /> Support preparation</h2>
+      <div className="support-choice">
+        <span id="support-style-label" className="field-label">Style</span>
+        <div className="segmented axis-buttons" role="group" aria-labelledby="support-style-label">
+          <button type="button" disabled={disabled} aria-pressed={style === 'hybrid'}
+            {...hint('Route tree trunks with separate tapered contact needles.')} onClick={() => onStyle('hybrid')}>Hybrid</button>
+          <button type="button" disabled={disabled} aria-pressed={style === 'organic'}
+            {...hint('Grow curved, shared branches that end directly below the model.')} onClick={() => onStyle('organic')}>Organic</button>
+        </div>
+      </div>
       <div className="support-choice">
         <span id="support-nozzle-label" className="field-label">Nozzle</span>
         <div className="segmented axis-buttons" role="group" aria-labelledby="support-nozzle-label">
@@ -160,12 +176,26 @@ export function SupportTools({
         <div><dt>Reference layer height</dt><dd>{preset.layerHeight} mm</dd></div>
       </dl>
       <p className="tool-note">Sliders show suggested ranges. Type a value for wider limits.</p>
-      {settingsGroups.map(({ label, fields }, i) => <fieldset className="support-settings-group" key={label}>
+      {config.style === 'hybrid' ? settingsGroups.map(({ label, fields }, i) => <fieldset className="support-settings-group" key={label}>
         <legend>{label}</legend>
-        <div className="grid-fields two support-settings-grid">{fields.map((key) => <SupportRange key={nozzle + key}
-          field={key} nozzle={nozzle} disabled={disabled} settings={settings} onChange={onChange} />)}</div>
+        <div className="grid-fields two support-settings-grid">{fields.map((field) => <SupportRange key={nozzle + field}
+          field={field} details={supportFields[field]} limits={supportInputBounds(config.settings, field)}
+          step={preset.steps[field] ?? supportFields[field].step} value={config.settings[field]} nozzle={nozzle} disabled={disabled}
+          onChange={(value) => onChange({ style: 'hybrid', settings: { ...config.settings, [field]: value } })} />)}</div>
         {i === 0 && <p className="tool-note">Top gap is {format.format(settings.zGap / preset.layerHeight)} reference layers.</p>}
-        {i === 2 && <p className="tool-note">Tip is {format.format(settings.needleTip / preset.lineWidth)} reference line widths across. Check the tip paths and gap in your slicer.</p>}
+        {i === 2 && <p className="tool-note">Tip is {format.format(config.settings.needleTip / preset.lineWidth)} reference line widths across. Check the tip paths and gap in your slicer.</p>}
+      </fieldset>) : organicGroups.map(({ label, fields }, i) => <fieldset className="support-settings-group" key={label}>
+        <legend>{label}</legend>
+        <div className="grid-fields two support-settings-grid">{fields.map((field) => {
+          const details = organicFields[field];
+          const min = field === 'trunkDiameter' ? Math.max(details.min, config.settings.contactDiameter) : details.min;
+          const max = field === 'contactDiameter' ? Math.min(details.max, config.settings.trunkDiameter) : details.max;
+          return <SupportRange key={nozzle + field} field={field} details={details} limits={[min, max]}
+            step={field === 'contactDiameter' || field === 'mergeDistance' ? details.step : preset.steps[field] ?? details.step}
+            value={config.settings[field]} nozzle={nozzle} disabled={disabled}
+            onChange={(value) => onChange({ style: 'organic', settings: { ...config.settings, [field]: value } })} />;
+        })}</div>
+        {i === 0 && <p className="tool-note">Top gap is {format.format(settings.zGap / preset.layerHeight)} reference layers.</p>}
       </fieldset>)}
       <div className="support-reset"><button type="button" className="text-button" disabled={disabled}
         {...hint('Restore the selected support preset for this nozzle.')}

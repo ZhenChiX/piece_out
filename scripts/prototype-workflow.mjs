@@ -4,6 +4,8 @@ import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { makeFixture, makeOpenProngsFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { readThreeMf } from '../src/mesh/threeMf.ts';
+import { writeBinaryStl } from '../src/mesh/stl.ts';
 import { openPanel } from './editor-interactions.mjs';
 
 /** Run guided cutting, Support, and partial cleanup through the production editor. */
@@ -321,6 +323,57 @@ export async function prototypeWorkflow(page) {
   await button('Undo').click();
   await page.getByText(/1 zero-area face · 4 open edges/).waitFor();
   console.log('PASS adaptive and blocked support previews, presets, support exports, guided cuts and open cleanup');
+}
+
+/** Verify Organic settings isolation and the model-to-slicer path on the repo miniature. */
+export async function organicSupportWorkflow(page) {
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const rows = page.getByRole('list', { name: 'Scene parts' }).getByRole('listitem');
+  await page.getByLabel('Model file', { exact: true }).setInputFiles('docs/samples/rook-orc.stl');
+  await page.getByText('Closed mesh · ready to cut').waitFor();
+  await button('Support').click();
+  assert.equal(await button('Hybrid').getAttribute('aria-pressed'), 'true');
+  await button('Organic').click();
+  await openPanel(page, 'Advanced settings');
+  const merge = page.getByRole('spinbutton', { name: 'Merge reach (mm)', exact: true });
+  await merge.fill('7');
+  await merge.press('Enter');
+  await button('Hybrid').click();
+  await page.getByRole('spinbutton', { name: 'Needle tip diameter (mm)', exact: true }).waitFor();
+  assert.equal(await merge.count(), 0);
+  await button('Organic').click();
+  assert.equal(await merge.inputValue(), '7');
+  await button('Auto prepare').click();
+  const report = page.getByLabel('Support preview result');
+  const reached = report.getByText(/^[1-9]\d* \/ \d+ contacts reached$/);
+  await reached.waitFor();
+  const coverage = await reached.textContent();
+  await button('Apply supports').click();
+  assert.equal(await rows.count(), 2);
+  assert.equal(await button('Undo').getAttribute('title'), 'Undo apply organic supports');
+
+  await button('Show export options').click();
+  async function download(control) {
+    const pending = page.waitForEvent('download');
+    await control.click();
+    const file = await pending;
+    try { return await readFile(await file.path()); } finally { await file.delete(); }
+  }
+  const support = inspectStl(await download(page.getByTestId('download-support')));
+  const model = inspectStl(await download(page.getByTestId('download-source')));
+  assert.equal(support.min[2], 0);
+  assert.ok(support.volume > 0 && support.degenerateFacets === 0);
+  await page.getByLabel('Export format', { exact: true }).selectOption('3mf');
+  const packed = await download(button('Download 3MF'));
+  const parts = [...readThreeMf(packed).parts];
+  assert.equal(parts.length, 2);
+  for (const { name, mesh } of parts) {
+    const roundTrip = inspectStl(Buffer.from(writeBinaryStl(mesh, 3)));
+    assert.deepEqual(roundTrip, name.endsWith('-supports') ? support : model);
+  }
+  await button('Undo').click();
+  assert.equal(await rows.count(), 1);
+  console.log('PASS Rook Organic settings, automatic placement, ' + coverage + ', aligned STL and 3MF, and undo');
 }
 
 /** Cancel actual routing work on the dense fixture and verify that an immediate retry succeeds. */
