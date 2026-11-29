@@ -8,7 +8,7 @@ import { inspectStl } from './stl-evidence.mjs';
 
 import { planeFrame, planeCenter, placePlane, projectedRange, transformCap } from '../src/mesh/plane.ts';
 import { splitOpenSurface, splitOpenWithPrecisionRetry } from '../src/mesh/openCut.ts';
-import { suggestCutRegion } from '../src/mesh/cutGuide.ts';
+import { suggestCutRegion, suggestGlobalCut } from '../src/mesh/cutGuide.ts';
 import { measureOverhangs } from '../src/mesh/overhang.ts';
 import { platePose } from '../src/mesh/placement.ts';
 import { placementPlanes, supportPoint } from '../src/mesh/placementPlanes.ts';
@@ -542,8 +542,19 @@ test('drawn cut guide fits the closest intact contour and declines a nearer brok
   assert.equal(region.u, 4);
   assert.equal(region.v, 4);
   assert.ok(region.width > 4 && region.width < 5 && region.height > 6 && region.height < 7);
+  assert.equal(suggestCutRegion(mesh, plane, [[3, 1, 6], [5, 1, 6]], 'negative').side, 'negative');
   assert.throws(() => suggestCutRegion(mesh, plane, [[14, 3, 6], [14, 5, 6]]), /open seam/);
   assert.throws(() => suggestCutRegion(mesh, plane, [[40, 40, 6], [42, 40, 6]]), /near the stroke/);
+});
+
+test('Global draw keeps a full plane and checks the entire cross-section for open meshes', () => {
+  const plane = { axis: 'Z', offset: 6 };
+  const closed = parse(makeFixture());
+  assert.deepEqual(suggestGlobalCut(closed, plane, false), { ...plane, region: undefined });
+  assert.throws(() => suggestGlobalCut(closed, { ...plane, offset: 20 }, false), /draw across its interior/i);
+  assert.throws(() => suggestGlobalCut(parse(makeOpenProngsFixture()), plane, true), /Global plane meets an open seam/);
+  assert.deepEqual(suggestGlobalCut(parse(makeFixture({ omitLast: true })), { axis: 'Z', offset: 0 }, true),
+    { axis: 'Z', offset: 0, region: undefined });
 });
 
 test('overhang measurement excludes the plate and uses inclination from horizontal', () => {

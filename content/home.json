@@ -1,21 +1,21 @@
 {
-  "headline": "Make the model ready to print.",
-  "description": "Inspect, orient, and cut detailed STL and 3MF models. Prepare hybrid supports and export aligned parts to your slicer.",
+  "headline": "Print prep for miniatures",
+  "description": "Prepare STL and 3MF models for FDM printing. Preview cuts and tree supports, then send the aligned parts to your slicer.",
   "image": "/site-media/rook-cutter.jpg",
-  "imageAlt": "PieceOut's cutter showing a plane through the Rook miniature, with gold and blue regions on either side.",
-  "imageCaption": "Rook miniature in the PieceOut cutter",
+  "imageAlt": "The Rook miniature in PieceOut with the two sides of a cut shown in gold and blue.",
+  "imageCaption": "Review both sides of a cut before splitting the Rook miniature.",
   "workflow": [
     {
-      "title": "Inspect and orient",
-      "description": "Open an STL or 3MF, check its mesh, and place a face on the build plate. Use repair previews to review fixes before applying them."
+      "title": "Inspect and place",
+      "description": "Open a model or try the built-in sample. Check the mesh for defects and use Place face to set an outside face on the build plate."
     },
     {
-      "title": "Separate the pieces",
-      "description": "Use a Global plane or a bounded Local cut. Draw over the model to fit the cut to a nearby seam."
+      "title": "Split the model",
+      "description": "Use a Global cut across the selected parts or a Local cut to detach a region. Check the seam in the viewport before applying the cut."
     },
     {
-      "title": "Support and export",
-      "description": "Inspect overhangs and preview trees with tapered needle tips. Export aligned model and support parts in 3MF or separate STLs."
+      "title": "Review supports and export",
+      "description": "Preview trees with tapered needle tips and check the red marks for missed contacts. Export aligned parts as one 3MF or separate STLs."
     }
   ],
   "resources": [

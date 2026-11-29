@@ -2,19 +2,35 @@
   "items": [
     {
       "question": "Where are my models processed?",
-      "answer": "PieceOut reads and edits model files on your device. STL and 3MF geometry stays in the browser, including during cutting and support generation."
+      "answer": "PieceOut reads and edits STL and 3MF files in your browser. Your meshes stay on your device during cutting and support generation."
     },
     {
       "question": "Which files can I open?",
-      "answer": "Open binary or ASCII STL and supported 3MF packages up to 300 MB per file. Choose millimeters or inches for STL. A 3MF supplies its own units."
+      "answer": "Open binary or ASCII STL and supported 3MF packages up to 300 MB per file. Choose millimeters or inches for STL. PieceOut reads the units stored in a 3MF."
     },
     {
-      "question": "How does PieceOut fit into my slicer workflow?",
-      "answer": "Prepare geometry in PieceOut, then open the export in your slicer to choose print settings and inspect its layers. A 3MF can carry separately selectable model and support meshes in the same assembly."
+      "question": "When should I use a Local cut?",
+      "answer": "Choose Local to detach a region, such as an arm beside a torso. Choose Global to cut through the selection. With one model selected, press K and draw across it to preview either scope. Review the highlighted seam before splitting."
     },
     {
-      "question": "What browser works best?",
-      "answer": "Use desktop Chrome or Edge with WebGL 2. You can open the built-in sample to try the workflow before importing your own model."
+      "question": "Can I make the cut pieces fit together?",
+      "answer": "After a cut produces two closed pieces, open Cut connector before moving them. Preview a round peg and matching socket, then adjust the fit clearance to suit your printer."
+    },
+    {
+      "question": "What do the red marks on the support preview mean?",
+      "answer": "Each red mark shows a sampled overhang contact the preview missed. Try another orientation or adjust the geometry in Advanced settings. Inspect the affected layers in your slicer to decide where you need extra support."
+    },
+    {
+      "question": "Should I export 3MF or STL?",
+      "answer": "Choose 3MF for one file with named meshes. Group each model with its support or keep the whole selection together in one assembly. Choose STL for individual downloads or an aligned ZIP. Load matching STLs together as parts of one object and keep their original placement."
+    },
+    {
+      "question": "Where do I choose layer height and materials?",
+      "answer": "Set the printer profile, layer height, and materials in your slicer. Choose the model and support meshes to adjust the part-level settings your slicer offers. Use the layer preview to check support gaps and tip coverage."
+    },
+    {
+      "question": "How do I try PieceOut?",
+      "answer": "Open the editor in desktop Chrome or Edge with WebGL 2. Choose Load sample to try the tools, or Open model to bring in your own file."
     }
   ]
 }

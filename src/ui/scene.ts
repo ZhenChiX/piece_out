@@ -4,7 +4,7 @@ import { rotatedBounds } from '../mesh/transform.ts';
 import { planeFrame, projectedRange } from '../mesh/plane.ts';
 import type { Axis, Bounds, CutRegion, MeshAsset, Plane, ScenePart, Target, Vec3 } from '../mesh/types.ts';
 
-export type CutSummary = { plane: Plane; cutMs: number; exportMs: number; outputs: string[] };
+export type CutSummary = { plane: Plane; cutMs: number; exportMs: number; outputs: string[]; connectorApplied?: boolean };
 export type Scene = { parts: ScenePart[]; selection: string[]; action?: string; cut?: CutSummary };
 export type History = { past: Scene[]; present: Scene; future: Scene[]; evicted: boolean };
 
@@ -74,7 +74,7 @@ export function targetOf(part: ScenePart): Target {
 
 /** Keep per-part filenames distinct even when the same model was imported more
  * than once. The suffix is stable across selection changes in the current scene. */
-export function exportableParts(parts: ScenePart[], selection: string[]): ScenePart[] {
+export function exportableParts(parts: ScenePart[], selection: string[], includeDefects = false): ScenePart[] {
   const names = new Set<string>();
   const chosen = new Set(selection);
   const exported = parts.flatMap((part) => {
@@ -86,7 +86,7 @@ export function exportableParts(parts: ScenePart[], selection: string[]): SceneP
     }
     names.add(name.toLowerCase());
     const included = chosen.has(part.id) || (part.supportFor && chosen.has(part.supportFor));
-    const eligible = part.asset.inspection.volume !== null || part.asset.source.openCut;
+    const eligible = includeDefects || part.asset.inspection.volume !== null || part.asset.source.openCut;
     return included && eligible ? [{ ...part, name }] : [];
   });
   const owners = new Set(exported.map(({ id }) => id));

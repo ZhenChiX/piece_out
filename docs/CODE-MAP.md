@@ -34,6 +34,8 @@ piece_out/
 │   ├── site/                 Shared homepage rendering and Sveltia CMS preview
 │   ├── ui/
 │   │   ├── App.tsx           Editor controls, scene transactions, and downloads
+│   │   ├── ConnectorTools.tsx  Peg and socket dimensions and preview controls
+│   │   ├── ExportTools.tsx   Format, assembly grouping, and download controls
 │   │   ├── InspectorFields.tsx  Commit numeric XYZ and region edits on Enter or blur
 │   │   ├── Icon.tsx          Shared interface icons
 │   │   ├── Shortcuts.tsx     Active tool shortcuts and mouse and keyboard glyphs
@@ -59,7 +61,11 @@ piece_out/
 │       ├── kernel.ts        Manifold adapter and split validity checks
 │       ├── plane.ts         Shared preset basis, rotation, projections, and signed plane offsets
 │       ├── localCut.ts      Scoped caps and connected-half selection
-│       ├── cutGuide.ts      Cross-section matching and Local footprint from a viewport stroke
+│       ├── cutGuide.ts      Scope-aware plane guidance and Local footprint from a viewport stroke
+│       ├── connectors.ts    Closed peg and socket geometry, wall clearance and interference checks
+│       ├── connectorSettings.ts  Connector dimensions and shared validation
+│       ├── exportLayout.ts  Shared assembly grouping for the export dock and 3MF writer
+│       ├── stlArchive.ts    ZIP packaging for aligned STL downloads
 │       ├── openCut.ts       Global and Local surface clipping, seam selection, and cap validation
 │       ├── repair.ts        Edge diagnostics, winding, seam stitching and local hole patches
 │       ├── overhang.ts      Posed geometric normals and overhang area above the plate
@@ -69,6 +75,7 @@ piece_out/
 │       ├── supportCollision.ts  BVH checks for swept limbs, stems, feet, and needles
 │       ├── supportGeometry.ts   Horizontal ring profiles and watertight lofts for the tree
 │       ├── supportRoutes.ts     Collision-checked, layered detours to the plate
+│       ├── supportMerge.ts      Shared trunks that preserve routed upper branches
 │       ├── supports.ts          Plate-root routing, branch reuse, and output mesh construction
 │       ├── preview.ts       Exact display geometry and lightweight view buffers
 │       ├── sample.ts        Built-in lathed STL fixture

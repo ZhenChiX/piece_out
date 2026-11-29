@@ -86,6 +86,56 @@ test('a wide overhang coarsens the requested grid and still samples both sides',
   assert.ok(contacts.every(([, , z]) => z === 17));
 });
 
+test('parallel tall routes consolidate below their needle tips when the shared foot clears the scene', () => {
+  const left = box([2, 2, 3], [-7.5, -1, 42]);
+  const right = box([2, 2, 3], [5.5, -1, 42]);
+  const mesh = {
+    positions: Float32Array.from([...left.positions, ...right.positions]),
+    indices: Uint32Array.from([...left.indices, ...right.indices.map((index) => index + left.positions.length / 3)]),
+  };
+  const separate = [left, right].map((target) => planSupports(target, [], DEFAULT_SUPPORT_SETTINGS));
+  const merged = planSupports(mesh, [], DEFAULT_SUPPORT_SETTINGS);
+  assert.equal(separate.reduce((count, plan) => count + plan.stats.roots, 0), 2);
+  assert.equal(merged.stats.roots, 1);
+  assert.equal(merged.stats.supported, 4);
+  assert.deepEqual(merged.spans.filter((span) => 'end' in span).map(({ end }) => end.toArray()).sort(),
+    separate.flatMap(({ spans }) => spans.filter((span) => 'end' in span).map(({ end }) => end.toArray())).sort());
+  const trunk = merged.spans.find((span) => 'rings' in span && span.rings[0].center.z === 0);
+  assert.ok(trunk.rings[0].radius > separate[0].spans[0].rings[0].radius);
+
+  const checked = merged.originalTrees;
+  assert.equal(checked?.length, 2, 'Retain the two checked routes for replay');
+  assert.deepEqual(new Set(checked.flatMap(({ contacts }) => contacts)), new Set(merged.trees[0].contacts));
+  assert.deepEqual(new Set(checked.flatMap(({ spans }) => spans.filter((span) => 'end' in span))),
+    new Set(merged.spans.filter((span) => 'end' in span)));
+
+  const support = buildSupportSolid(kernel, merged.spans);
+  const unmerged = buildSupportSolid(kernel, checked.flatMap(({ spans }) => spans));
+  const target = createSolid(kernel, readBinaryStl(writeBinaryStl(mesh, 3), 1)).body;
+  const overlap = kernel.Manifold.intersection([target, support]);
+  try {
+    assert.ok(overlap.isEmpty());
+    assert.ok(support.volume() < unmerged.volume() * 0.9);
+    assert.equal(support.boundingBox().min[2], 0);
+    for (const body of [support, unmerged]) {
+      const { vertProperties, triVerts, numProp } = body.getMesh();
+      const restored = readBinaryStl(writeBinaryStl({ positions: vertProperties, indices: triVerts }, numProp), 1);
+      createSolid(kernel, restored).body.delete();
+    }
+  } finally {
+    overlap.delete();
+    target.delete();
+    support.delete();
+    unmerged.delete();
+  }
+
+  const barrier = box([6, 6, 25], [-3, -3, 0]);
+  const blockedMerge = planSupports(mesh, [barrier], DEFAULT_SUPPORT_SETTINGS);
+  assert.equal(blockedMerge.stats.supported, 4);
+  assert.equal(blockedMerge.stats.roots, 2, 'Keep both valid roots when the shared foot is blocked');
+  assert.equal(blockedMerge.originalTrees, undefined);
+});
+
 test('a routed stem bends outside an intervening shelf and clears it at export precision', () => {
   const mesh = box([5, 5, 2], [-2.5, -2.5, 36]);
   const shelf = box([26, 24, 4], [-13, -12, 9]);

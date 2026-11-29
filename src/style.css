@@ -397,6 +397,9 @@ details[open] > .panel-title::after { transform: translateY(-2px) rotate(45deg);
 .support-breakdown span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .support-breakdown strong { flex: none; color: var(--green); }
 .paired-support { border-left-color: var(--green); }
+.export-contents { display: grid; gap: 6px; margin: 8px 0; padding: 0; list-style: none; font-size: 12px; }
+.export-contents > li { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
+.export-contents ul { margin: 3px 0 0; padding-left: 16px; color: var(--muted); }
 
 @media (max-width: 760px) {
   .workflow-guide { top: 52px; max-height: calc(100dvh - 64px); }

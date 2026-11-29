@@ -1,0 +1,45 @@
+.support-report .support-preview-stats, .support-reference {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+
+.support-reference {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 3px 0 10px;
+}
+
+.support-preview-stats > div, .support-reference > div {
+  padding: 6px 7px;
+  border-radius: 4px;
+  background: rgba(9, 16, 12, 0.42);
+}
+
+.support-preview-stats dt, .support-reference dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.support-preview-stats dd, .support-reference dd {
+  margin: 3px 0 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.support-settings-group {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  min-inline-size: 0;
+  margin: 0 0 9px;
+  padding: 4px 8px 7px;
+}
+
+.support-settings-group legend {
+  padding: 0 4px;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.support-settings-group .tool-note { margin: 3px 0 0; }

@@ -7,6 +7,9 @@ export type Bounds = { min: Vec3; max: Vec3 };
 /** A known flat cut surface in the immutable asset coordinate system. */
 export type CapPlane = { normal: Vec3; offset: number };
 export type CutRegion = { u: number; v: number; width: number; height: number; side: 'positive' | 'negative' };
+/** Dimensions and offsets on a mating cut face are in millimeters. Clearance is per side. */
+export type ConnectorSettings = { diameter: number; depth: number; clearance: number; u: number; v: number;
+  pegSide: 'positive' | 'negative' };
 /** Offset is dot(normal, point) in world mm. Rotation is XYZ degrees from the axis preset.
  * A global handle may be moved tangentially. A local rectangle supplies its own U/V center. */
 export type Plane = { axis: Axis; offset: number; rotation?: Vec3; center?: [number, number]; region?: CutRegion };
@@ -21,6 +24,7 @@ export const planeAxes = { X: [1, 2], Y: [0, 2], Z: [0, 1] } as const;
 
 export type ImportFormat = 'Binary STL' | 'ASCII STL' | '3MF';
 export type ExportFormat = 'stl' | '3mf';
+export type ThreeMfLayout = 'pairs' | 'assembly';
 
 /** Keep the original format, filename, and unit assumption next to each canonical part. */
 export type ImportedModel = {
@@ -89,17 +93,19 @@ export type Job =
   | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
   | { kind: 'sample' }
   | { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen?: boolean }
-  | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[] }
+  | { kind: 'connector'; plane: Plane; pair: [Target, Target]; settings: ConnectorSettings }
+  | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[]; localSide?: CutRegion['side']; surfaceCut: boolean }
   | { kind: 'overhang'; target: Target; angle: number }
   | { kind: 'support'; targets: SupportTarget[]; obstacles: SupportTarget[]; settings: SupportSettings; autoPlace: boolean }
   | { kind: 'repair'; target: Target; seal?: boolean }
   | { kind: 'place'; targets: Target[]; face?: FaceAnchor }
-  | { kind: 'export'; targets: Target[]; format?: ExportFormat };
+  | { kind: 'export'; targets: Target[]; format?: ExportFormat; layout?: ThreeMfLayout; stlZip?: boolean };
 
 export type WorkerReply =
   | { kind: 'progress'; label: string }
   | { kind: 'opened'; assets: MeshAsset[]; replaceId?: string; notice?: string }
   | { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number }
+  | { kind: 'connected'; pieces: [MeshAsset, MeshAsset] }
   | { kind: 'guided'; plane: Plane }
   | { kind: 'overhang'; stats: OverhangStats }
   | { kind: 'supported'; results: SupportResult[]; autoPlaced: boolean }

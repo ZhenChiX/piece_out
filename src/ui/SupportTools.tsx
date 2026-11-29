@@ -6,6 +6,7 @@ import { hint } from './ControlTooltip.tsx';
 import { Icon } from './Icon.tsx';
 import { NumberField } from './InspectorFields.tsx';
 import { previewColors } from './surfaceOverlay.ts';
+import './supportTools.css';
 
 export type SupportPlacement = 'automatic' | 'manual';
 
@@ -30,9 +31,10 @@ type Props = {
 };
 
 const format = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-const fields = [
-  'spacing', 'zGap', 'clearance', 'trunkDiameter', 'branchDiameter', 'branchAngle', 'branchLength',
-  'needleBase', 'needleTip', 'needleAngle', 'needleLength',
+const settingsGroups = [
+  { label: 'Contact and clearance', fields: ['spacing', 'zGap', 'clearance'] },
+  { label: 'Trunk and branches', fields: ['trunkDiameter', 'branchDiameter', 'branchAngle', 'branchLength'] },
+  { label: 'Tapered needles', fields: ['needleBase', 'needleTip', 'needleAngle', 'needleLength'] },
 ] as const;
 
 /** Until applied, the worker result belongs to a preview and leaves scene history untouched. */
@@ -95,11 +97,11 @@ export function SupportTools({
           <strong>{draft.candidates ? draft.supported + ' / ' + draft.candidates + ' contacts reached' : 'No contacts at this angle and gap'}</strong>
           {draft.candidates > 0 && <span>{format.format(100 * draft.supported / draft.candidates)}%</span>}
         </div>
-        {draft.candidates > 0 && <div className="support-result-counts">
-          <span className={draft.blocked ? 'support-missed' : undefined}>{draft.blocked} unreached</span>
-          <span>{draft.roots} {draft.roots === 1 ? 'stem' : 'stems'}</span>
-          <span>{format.format(draft.volume)} mm³</span>
-        </div>}
+        {draft.candidates > 0 && <dl className="support-result-counts support-preview-stats">
+          <div className={draft.blocked ? 'support-missed' : undefined}><dt>Unreached</dt><dd>{draft.blocked}</dd></div>
+          <div><dt>Plate stems</dt><dd>{draft.roots}</dd></div>
+          <div><dt>Mesh volume</dt><dd>{format.format(draft.volume)} mm³</dd></div>
+        </dl>}
         {draft.spacing > settings.spacing && <p className="tool-note">Preview spacing up to {format.format(draft.spacing)} mm.</p>}
       </div>}
       {draft && actions}
@@ -112,15 +114,23 @@ export function SupportTools({
     </section>
     <details className="tool-panel collapsible-panel support-advanced">
       <summary className="panel-title">Advanced settings</summary>
-      <p className="tool-note">Preset reference uses {preset.lineWidth} mm lines and {preset.layerHeight} mm layers. Set the print profile in your slicer.</p>
-      <label className="field support-angle">Overhang angle from plate <output>{settings.overhangAngle}°</output>
-        <input className="range" type="range" min={0} max={90} value={settings.overhangAngle} disabled={disabled}
-          aria-label="Overhang angle" {...hint(supportFields.overhangAngle.help)}
-          onChange={(event) => onChange({ ...settings, overhangAngle: event.target.valueAsNumber })} />
-      </label>
-      <div className="grid-fields two support-settings-grid">{fields.map((key) => <NumberField key={nozzle + key} {...supportFields[key]}
+      <dl className="support-reference" aria-label="Nozzle preset reference">
+        <div><dt>Reference line width</dt><dd>{preset.lineWidth} mm</dd></div>
+        <div><dt>Reference layer height</dt><dd>{preset.layerHeight} mm</dd></div>
+      </dl>
+      {settingsGroups.map(({ label, fields }, i) => <fieldset className="support-settings-group" key={label}>
+        <legend>{label}</legend>
+        {i === 0 && <label className="field support-angle">Overhang angle from plate <output>{settings.overhangAngle}°</output>
+          <input className="range" type="range" min={0} max={90} value={settings.overhangAngle} disabled={disabled}
+            aria-label="Overhang angle" {...hint(supportFields.overhangAngle.help)}
+            onChange={(event) => onChange({ ...settings, overhangAngle: event.target.valueAsNumber })} />
+        </label>}
+        <div className="grid-fields two support-settings-grid">{fields.map((key) => <NumberField key={nozzle + key} {...supportFields[key]}
           step={preset.steps[key] ?? supportFields[key].step}
           disabled={disabled} value={settings[key]} onChange={(value) => onChange({ ...settings, [key]: value })} />)}</div>
+        {i === 0 && <p className="tool-note">Top gap is {format.format(settings.zGap / preset.layerHeight)} reference layers.</p>}
+        {i === 2 && <p className="tool-note">Tip is {format.format(settings.needleTip / preset.lineWidth)} reference line widths across. Check the tip paths and gap in your slicer.</p>}
+      </fieldset>)}
       <div className="support-reset"><button type="button" className="text-button" disabled={disabled}
         {...hint('Restore the geometry defaults for the selected nozzle.')}
         onClick={() => onChange(preset.settings)}>Reset support settings</button></div>

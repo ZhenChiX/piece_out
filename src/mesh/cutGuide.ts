@@ -11,16 +11,20 @@ function distanceToSegment([x, y]: Point, [ax, ay]: Point, [bx, by]: Point): num
   return (x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2;
 }
 
-/** Fit a Local rectangle around the closest closed cross-section to the visible stroke hits.
- * All vertices and stroke samples are posed in world millimeters. The cut worker still
- * checks component connectivity, winding, intersections, and both cap boundaries. */
-export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: Vec3[]): CutRegion {
-  const { positions, indices } = mesh;
-  const { n, u, v } = planeFrame(plane);
+function sectionDistances({ positions }: IndexedMesh, plane: Plane, n: Vec3): Float64Array {
+  if (!Number.isFinite(plane.offset) || !n.every(Number.isFinite)) throw new Error('Draw a valid cut line.');
   const distances = new Float64Array(positions.length / 3);
   for (let i = 0; i < positions.length; i += 3) {
-    distances[i / 3] = positions[i] * n[0] + positions[i + 1] * n[1] + positions[i + 2] * n[2] - plane.offset;
+    const x = positions[i] * n[0], y = positions[i + 1] * n[1], z = positions[i + 2] * n[2];
+    const distance = x + y + z - plane.offset;
+    const rounding = (Math.abs(x) + Math.abs(y) + Math.abs(z) + Math.abs(plane.offset)) * 8 * Number.EPSILON;
+    distances[i / 3] = Math.abs(distance) <= rounding ? 0 : distance;
   }
+  return distances;
+}
+
+/** Connect each intersected face's endpoints into contours in the plane's U/V frame. */
+function sectionGraph({ positions, indices }: IndexedMesh, distances: Float64Array, u: Vec3, v: Vec3): Map<string | number, Node> {
   const nodes = new Map<string | number, Node>();
   function sectionNode(a: number, b: number): Node {
     const vertex = distances[a] === 0 ? a : distances[b] === 0 ? b : null;
@@ -50,6 +54,32 @@ export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: Vec3[]):
     p.neighbors.add(q);
     q.neighbors.add(p);
   }
+  return nodes;
+}
+
+/** Keep the drawn plane unbounded. Open-mesh Global needs every intersected contour closed. */
+export function suggestGlobalCut(mesh: IndexedMesh, plane: Plane, surfaceCut: boolean): Plane {
+  const { n, u, v } = planeFrame(plane);
+  const distances = sectionDistances(mesh, plane, n);
+  if (!distances.some((distance) => distance > 0) || !distances.some((distance) => distance < 0)) {
+    throw new Error('The drawn plane touches the outside of the model. Draw across its interior.');
+  }
+  if (surfaceCut) {
+    const nodes = sectionGraph(mesh, distances, u, v);
+    if (!nodes.size || Array.from(nodes.values()).some(({ neighbors }) => neighbors.size !== 2)) {
+      throw new Error('The Global plane meets an open seam. Draw away from the opening, use Local for an intact seam, or repair the mesh.');
+    }
+  }
+  return { ...plane, region: undefined };
+}
+
+/** Fit a Local rectangle around the closest closed cross-section to the visible stroke hits.
+ * All vertices and stroke samples are posed in world millimeters. The cut worker still
+ * checks component connectivity, winding, intersections, and both cap boundaries. */
+export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: Vec3[], side: CutRegion['side'] = plane.region?.side ?? 'positive'): CutRegion {
+  const { n, u, v } = planeFrame(plane);
+  const distances = sectionDistances(mesh, plane, n);
+  const nodes = sectionGraph(mesh, distances, u, v);
   const stroke = hits.map((point): Point => [dot(point, u), dot(point, v)]);
   const from = stroke[0], to = stroke[stroke.length - 1];
   if (!from || !to) throw new Error('Draw across a visible area of the selected part.');
@@ -84,6 +114,5 @@ export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: Vec3[]):
     bottom = Math.min(bottom, y); top = Math.max(top, y);
   }
   return { u: (left + right) / 2, v: (bottom + top) / 2,
-    width: Math.max(0.001, (right - left) * 1.06), height: Math.max(0.001, (top - bottom) * 1.06),
-    side: plane.region?.side ?? 'positive' };
+    width: Math.max(0.001, (right - left) * 1.06), height: Math.max(0.001, (top - bottom) * 1.06), side };
 }

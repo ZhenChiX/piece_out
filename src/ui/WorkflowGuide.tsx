@@ -5,7 +5,7 @@ const steps = [
   { icon: 'model', title: 'Open and place', text: 'Open an STL or 3MF. Select a model and use Place face (F) or Drop to plate (P).' },
   { icon: 'cut', title: 'Cut if needed', text: 'Use Global to split through the model. Use Local to enclose the seam of the piece you want to detach.' },
   { icon: 'support', title: 'Prepare supports', text: 'Open Support and choose a nozzle. Shift+click to select multiple models, then preview and review the contact counts before applying.' },
-  { icon: 'download', title: 'Send to your slicer', text: 'Choose 3MF to keep each model and its support as editable parts of one object. With STL, load the matching files together as parts and retain their positions.' },
+  { icon: 'download', title: 'Send to your slicer', text: 'Choose the format in Export parts. 3MF can group linked pairs or the whole selection. With STL, extract the ZIP and import matching files together as parts.' },
 ] as const;
 
 /** The native popover handles focus, Escape and outside clicks without locking the editor. */

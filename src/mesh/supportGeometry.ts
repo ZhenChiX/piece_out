@@ -6,6 +6,20 @@ export type SupportRing = { center: Vector3; radius: number };
 export type SupportProfile = { rings: SupportRing[] };
 export const PROFILE_SIDES = 16;
 
+/** A round loft's swept volume in mm³, before subtracting overlap at junctions. */
+export function frustumVolume(height: number, a: number, b: number): number {
+  return Math.PI * height * (a * a + a * b + b * b) / 3;
+}
+
+export function profileVolume({ rings }: SupportProfile): number {
+  let volume = 0;
+  for (let i = 1; i < rings.length; i++) {
+    const a = rings[i - 1], b = rings[i];
+    volume += frustumVolume(b.center.z - a.center.z, a.radius, b.radius);
+  }
+  return volume;
+}
+
 /** Blend the plate flare into a tapered stem. Short stems receive proportionately smaller feet.
  * Reference for a gradual plate flare: Bambu Studio's Organic support foot sections.
  * https://github.com/bambulab/BambuStudio/blob/23a33758933e712c6041e1f8f135f7d6b50004aa/src/libslic3r/Support/TreeSupport3D.cpp#L5151-L5167

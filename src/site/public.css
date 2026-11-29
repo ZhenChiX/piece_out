@@ -60,8 +60,7 @@ h1, h2, h3, p, figure { margin: 0; }
     linear-gradient(145deg, #171c15, #151813 63%, #131711);
 }
 .hero { display: grid; grid-template-columns: .89fr 1.23fr; align-items: center; gap: clamp(24px, 4vw, 58px); padding-block: 76px 70px; }
-.category { color: var(--green); font-size: 13px; font-weight: 640; }
-.hero h1 { margin: 13px 0 18px; font-size: clamp(42px, 5.4vw, 78px); line-height: 1.01; font-weight: 735; letter-spacing: -.065em; text-wrap: balance; }
+.hero h1 { margin: 0 0 18px; font-size: clamp(42px, 5.4vw, 78px); line-height: 1.01; font-weight: 735; letter-spacing: -.065em; text-wrap: balance; }
 .hero-description { max-width: 41ch; font-size: clamp(16px, 1.45vw, 19px); line-height: 1.55; color: var(--muted); }
 .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 22px; margin-top: 28px; }
 .local-note { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; margin-top: 20px; }

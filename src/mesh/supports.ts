@@ -3,8 +3,10 @@ import { Vector3 } from 'three';
 import { supportContacts } from './supportContacts.ts';
 import { spanFrame, SUPPORT_SIDES, supportCollision } from './supportCollision.ts';
 import type { SupportSpan } from './supportCollision.ts';
-import { branchProfile, profileSolid } from './supportGeometry.ts';
+import { branchProfile, frustumVolume, profileSolid, profileVolume } from './supportGeometry.ts';
 import type { SupportProfile } from './supportGeometry.ts';
+import { mergeSupportRoots } from './supportMerge.ts';
+import type { RoutedSupportTree } from './supportMerge.ts';
 import { clearStem, detourStem } from './supportRoutes.ts';
 import type { SupportCollision } from './supportRoutes.ts';
 import { validateSupportSettings } from './supportSettings.ts';
@@ -12,7 +14,7 @@ import type { SupportSettings } from './supportSettings.ts';
 import type { IndexedMesh, SupportStats, Vec3 } from './types.ts';
 
 type SupportShape = SupportSpan | SupportProfile;
-type Tree = { trunk: SupportProfile; branches: SupportProfile[]; needles: SupportSpan[]; contacts: Vec3[]; growth: number };
+type Tree = RoutedSupportTree & { growth: number };
 export type SupportTree = { spans: SupportShape[]; contacts: Vec3[] };
 const OVERLAP = 0.08;
 const FOOT_HEIGHT = 0.8;
@@ -22,19 +24,8 @@ export class SupportGeometryError extends Error {}
 /** Volume of the planning sections in mm³. Shared junction overlap is counted here.
  * The worker reports the fused mesh volume separately. */
 function estimatedVolume(spans: SupportShape[]): number {
-  const frustum = (height: number, a: number, b: number) => Math.PI * height * (a * a + a * b + b * b) / 3;
-  let volume = 0;
-  for (const span of spans) {
-    if ('rings' in span) {
-      for (let i = 1; i < span.rings.length; i++) {
-        const a = span.rings[i - 1], b = span.rings[i];
-        volume += frustum(b.center.z - a.center.z, a.radius, b.radius);
-      }
-    } else {
-      volume += frustum(span.start.distanceTo(span.end), span.low, span.high);
-    }
-  }
-  return volume;
+  return spans.reduce((volume, span) => volume + ('rings' in span ? profileVolume(span) :
+    frustumVolume(span.start.distanceTo(span.end), span.low, span.high)), 0);
 }
 
 /** Fit plate-grounded limbs and tapered needles in world millimeters. Share paths before
@@ -90,7 +81,7 @@ export function planSupports(mesh: IndexedMesh, obstacles: IndexedMesh[], settin
   }
 
   function addRoot(point: Vec3, trunk: SupportProfile, needle: SupportSpan) {
-    roots.push({ trunk, branches: [], needles: [needle], contacts: [point], growth: 0 });
+    roots.push({ trunk, branches: [], needles: [needle], contacts: [point], growth: 0, load: 1 });
     return true;
   }
 
@@ -219,11 +210,17 @@ export function planSupports(mesh: IndexedMesh, obstacles: IndexedMesh[], settin
   for (const point of deferred) {
     if (!share(point) && !detour(point)) missed.push(point);
   }
-  const trees: SupportTree[] = roots.map(({ trunk, branches, needles, contacts }) => ({ spans: [trunk, ...branches, ...needles], contacts }));
+  const forest = mergeSupportRoots(roots, settings, collision);
+  const toTrees = (routes: RoutedSupportTree[]): SupportTree[] => routes.map(({ trunk, branches, needles, contacts }) => ({
+    spans: [trunk, ...branches, ...needles], contacts,
+  }));
+  const trees = toTrees(forest);
+  // Keep checked shapes for a single replay if the new junctions fail at export precision.
+  const originalTrees = forest === roots ? undefined : toTrees(roots);
   const spans = trees.flatMap(({ spans }) => spans);
   const stats: SupportStats = { candidates: contacts.length, supported: contacts.length - missed.length,
     blocked: missed.length, roots: trees.length, spacing, volume: 0 };
-  return { spans, trees, stats, missed, estimatedVolume: estimatedVolume(spans) };
+  return { spans, trees, originalTrees, stats, missed, estimatedVolume: estimatedVolume(spans) };
 }
 
 export type SupportPlan = ReturnType<typeof planSupports>;

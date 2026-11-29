@@ -189,7 +189,7 @@ export async function prototypeWorkflow(page) {
   await report.getByText(/Preview spacing up to/).waitFor();
   const [routed, sampled] = (await reached.innerText()).match(/\d+/g).map(Number);
   assert.ok(routed > 0 && routed < sampled && sampled <= 384);
-  await report.getByText(`${sampled - routed} unreached`, { exact: true }).waitFor();
+  assert.equal(await report.getByText('Unreached', { exact: true }).locator('..').locator('dd').textContent(), String(sampled - routed));
   await page.getByText('Unreached contact', { exact: true }).waitFor();
   await button('Apply supports').waitFor();
   await button('Discard preview').click();
@@ -220,9 +220,18 @@ export async function prototypeWorkflow(page) {
   await page.getByLabel('Cut preview colors').waitFor();
   await button('Local').hover();
   await tooltip.getByText(/full cut seam fits inside the rectangle/).waitFor();
+  await button('Global').click();
   await page.keyboard.press('k');
   assert.equal(await button('Draw cut').getAttribute('aria-pressed'), 'true');
   assert.ok(await button('Split model').isDisabled());
+  assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
+  await button('Rotate').click();
+  await page.getByLabel('Cut preview colors').waitFor();
+  await page.keyboard.press('k');
+  await button('Local').click();
+  assert.equal(await button('Draw cut').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
+  await button('Global').click();
 
   const box = await page.locator('canvas').boundingBox();
   const camera = new PerspectiveCamera(40, box.width / box.height);
@@ -235,14 +244,33 @@ export async function prototypeWorkflow(page) {
     const point = new Vector3(x, -20, 2).project(camera);
     return [box.x + (point.x + 1) * box.width / 2, box.y + (1 - point.y) * box.height / 2];
   }
-  await page.mouse.move(...project(-14));
-  await page.mouse.down();
-  await page.mouse.move(...project(14), { steps: 18 });
-  assert.ok((await page.locator('.cut-stroke polyline').getAttribute('points')).length > 6);
-  await page.mouse.up();
-  await page.getByRole('button', { name: 'Local', exact: true, pressed: true }).waitFor();
+  await page.mouse.click(...project(0));
+  await page.getByRole('alert').getByText(/draw a line across a visible area/i).waitFor();
+  assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
+  async function drawLine() {
+    await page.mouse.move(...project(-14));
+    await page.mouse.down();
+    await page.mouse.move(...project(14), { steps: 18 });
+    assert.ok((await page.locator('.cut-stroke polyline').getAttribute('points')).length > 6);
+    await page.mouse.up();
+    await page.getByLabel('Cut preview colors').waitFor();
+    assert.equal(await parts.getByRole('listitem').count(), 1, 'the stroke only proposes a cut');
+  }
+
+  await drawLine();
+  assert.equal(await button('Global').getAttribute('aria-pressed'), 'true');
+  assert.equal(await button('Split model').isEnabled(), true);
+  await page.keyboard.press('Control+Enter');
+  await page.getByTestId('download-positive').waitFor();
+  assert.equal(await parts.getByRole('listitem').count(), 2);
+  await button('Undo').click();
   await page.getByLabel('Cut preview colors').waitFor();
-  assert.equal(await parts.getByRole('listitem').count(), 1, 'the stroke only proposes a cut');
+
+  await button('Local').click();
+  await page.keyboard.press('k');
+  assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
+  await drawLine();
+  await page.getByRole('button', { name: 'Local', exact: true, pressed: true }).waitFor();
   await page.keyboard.press('Control+Enter');
   let volume = 0;
   for (const side of ['positive', 'negative']) {

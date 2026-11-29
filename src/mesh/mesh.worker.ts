@@ -5,9 +5,10 @@ import { createSolid, loadKernel, MeshTopologyError, splitIntersected } from './
 import { splitLocal } from './localCut.ts';
 import { importModel, modelStem, stlFile } from './modelFiles.ts';
 import { writeThreeMf } from './threeMf.ts';
+import { exportAssemblies } from './exportLayout.ts';
 import { createDetail, createPreview } from './preview.ts';
 import { splitOpenWithPrecisionRetry } from './openCut.ts';
-import { suggestCutRegion } from './cutGuide.ts';
+import { suggestCutRegion, suggestGlobalCut } from './cutGuide.ts';
 import { measureOverhangs } from './overhang.ts';
 import { meshHealth, repairMesh } from './repair.ts';
 import { sampleStl } from './sample.ts';
@@ -17,7 +18,7 @@ import { platePose } from './placement.ts';
 import { validateSupportSettings } from './supportSettings.ts';
 import { planeFrame, projectedRange, transformCap } from './plane.ts';
 import { rotationMatrix } from './transform.ts';
-import type { CapPlane, ExportFormat, Inspection, Job, MeshAsset, PartPose, Plane, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
+import type { CapPlane, Inspection, Job, MeshAsset, PartPose, Plane, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
 
 const worker = self as DedicatedWorkerGlobalScope;
 
@@ -261,9 +262,10 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
     const { pose, mesh } = best.placed;
     const { plan } = best;
 
-    // A numerical join failure can affect one tree without affecting the rest of a valid
-    // preview. Try the largest subsets first and mark every contact whose tree is omitted.
-    const pending = plan.trees.length ? [plan.trees] : [];
+    // Replay the original checked routes once if consolidated geometry fails. Then try
+    // the largest subsets first and mark every contact whose tree is omitted.
+    let candidateTrees = plan.trees;
+    const pending = candidateTrees.length ? [candidateTrees] : [];
     let kept: typeof plan.trees = [];
     let asset: MeshAsset | undefined;
     let finalSurface: Neighbor['surface'] | undefined;
@@ -291,7 +293,10 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
         finalSurface = surface;
       } catch (error) {
         if (!(error instanceof SupportGeometryError || error instanceof MeshTopologyError)) throw error;
-        if (group.length > 1) {
+        if (attempt === 0 && plan.originalTrees) {
+          candidateTrees = plan.originalTrees;
+          pending.push(candidateTrees);
+        } else if (group.length > 1) {
           const middle = Math.ceil(group.length / 2);
           pending.push(group.slice(0, middle), group.slice(middle));
           const count = (list: typeof trees) => list.reduce((sum, tree) => sum + tree.contacts.length, 0);
@@ -306,7 +311,7 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
       neighbors.push({ name, surface: finalSurface });
     }
     const accepted = new Set(kept);
-    const missed = [...plan.missed, ...plan.trees.filter((tree) => !accepted.has(tree)).flatMap(({ contacts }) => contacts)];
+    const missed = [...plan.missed, ...candidateTrees.filter((tree) => !accepted.has(tree)).flatMap(({ contacts }) => contacts)];
     const stats = { ...plan.stats, supported: plan.stats.candidates - missed.length, blocked: missed.length,
       roots: kept.length, volume: asset?.inspection.volume ?? 0 };
     results.push({ pose, stats, overhang: measureOverhangs(mesh, data.settings.overhangAngle), missed, asset });
@@ -315,7 +320,7 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
 }
 
 /** Original mm STL bytes are reusable. Scene packages stream posed parts through one writer. */
-async function exportTargets(targets: Target[], format: ExportFormat): Promise<File[]> {
+async function exportTargets({ targets, format = 'stl', layout = 'pairs', stlZip }: Extract<Job, { kind: 'export' }>): Promise<File[]> {
   if (format === 'stl') {
     const files: File[] = [];
     for (const target of targets) {
@@ -326,18 +331,14 @@ async function exportTargets(targets: Target[], format: ExportFormat): Promise<F
         files.push(stlFile(name, writeBinaryStl(await posedMesh(target))));
       }
     }
-    return files;
+    return stlZip ? [await (await import('./stlArchive.ts')).writeStlArchive(files)] : files;
   }
-  const members = new Map(targets.map((part) => [part.id, part]));
-  const grouped = new Set(targets.flatMap(({ supportFor }) => supportFor && members.has(supportFor) ? [supportFor] : []));
   async function* namedParts() {
-    for (const target of targets) {
-      const name = modelStem(target.name) || 'Part';
-      const owner = members.get(target.supportFor ?? target.id);
-      const assembly = owner && grouped.has(owner.id)
-        ? { id: owner.id, name: modelStem(owner.name) || 'Part' }
-        : undefined;
-      yield { name, mesh: await posedMesh(target), assembly };
+    for (const group of exportAssemblies(targets, layout)) {
+      const assembly = group.assembly ? { id: group.id, name: modelStem(group.name) || 'Part' } : undefined;
+      for (const target of group.parts) {
+        yield { name: modelStem(target.name) || 'Part', mesh: await posedMesh(target), assembly };
+      }
     }
   }
   const content = await writeThreeMf(namedParts());
@@ -354,9 +355,12 @@ function messageOf(error: unknown): string {
 worker.onmessage = async ({ data }: MessageEvent<Job>) => {
   try {
     if (data.kind === 'guide') {
-      reply({ kind: 'progress', label: 'Finding the section closest to the stroke…' });
-      const region = suggestCutRegion(await posedMesh(data.target), data.plane, data.hits);
-      reply({ kind: 'guided', plane: { ...data.plane, region } });
+      reply({ kind: 'progress', label: data.localSide ? 'Finding the section closest to the stroke…' : 'Checking the drawn Global plane…' });
+      const mesh = await posedMesh(data.target);
+      const plane = data.localSide
+        ? { ...data.plane, region: suggestCutRegion(mesh, data.plane, data.hits, data.localSide) }
+        : suggestGlobalCut(mesh, data.plane, data.surfaceCut);
+      reply({ kind: 'guided', plane });
       return;
     }
     if (data.kind === 'overhang') {
@@ -371,7 +375,7 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
     if (data.kind === 'export') {
       const format = data.format ?? 'stl';
       reply({ kind: 'progress', label: 'Preparing ' + format.toUpperCase() + ' download…' });
-      reply({ kind: 'exported', files: await exportTargets(data.targets, format) });
+      reply({ kind: 'exported', files: await exportTargets(data) });
       return;
     }
     if (data.kind === 'place') {
@@ -412,6 +416,32 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       }
       if (!results.length) throw new Error('Move the plane so it crosses at least one selected part.');
       reply({ kind: 'cut', results, plane, cutMs, exportMs }, results.flatMap(({ pieces }) => pieces));
+      return;
+    }
+    if (data.kind === 'connector') {
+      const { connectCutPair, matchesConnectorPlane } = await import('./connectors.ts');
+      const { pair, plane, settings } = data;
+      if (pair[0].id === pair[1].id || pair.some((part) => part.rotation.some(Boolean) || part.translation.some(Boolean) ||
+        part.source.openCut || !matchesConnectorPlane(plane, part.source.caps ?? []))) {
+        throw new Error('Use both closed pieces of the latest cut in their original cut position.');
+      }
+      reply({ kind: 'progress', label: 'Checking the peg seat and socket walls…' });
+      const meshes: [ParsedStl, ParsedStl] = [await decode(pair[0].source), await decode(pair[1].source)];
+      const bodies = connectCutPair(kernel, meshes, plane, settings);
+      try {
+        const pieces: [MeshAsset, MeshAsset] = [
+          await fromKernel(bodies[0], pair[0].name, pair[0].source.caps ?? []),
+          await fromKernel(bodies[1], pair[1].name, pair[1].source.caps ?? []),
+        ];
+        if (pieces.reduce((sum, asset) => sum + assetBytes(asset), 0) > SCENE_BYTES) {
+          throw new Error('The connector pieces exceed the scene memory budget.');
+        }
+        // Validate the actual downloadable STL precision as well as the kernel result.
+        for (const piece of pieces) createSolid(kernel, await decode(piece.source)).body.delete();
+        reply({ kind: 'connected', pieces }, pieces);
+      } finally {
+        bodies.forEach((body) => body.delete());
+      }
       return;
     }
     if (data.kind === 'repair') {

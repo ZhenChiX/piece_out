@@ -13,6 +13,7 @@ import { denseSupport, prototypeWorkflow } from './prototype-workflow.mjs';
 import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 import { publicSiteWorkflow } from './public-site-workflow.mjs';
+import { connectorWorkflow } from './connector-workflow.mjs';
 
 const dist = resolve('dist');
 const mime = {
@@ -261,6 +262,20 @@ async function smoke(browser, origin) {
 
     await file.setInputFiles({ name: 'open.stl', mimeType: 'model/stl', buffer: makeFixture({ omitLast: true }) });
     await page.getByText(/mesh must be closed/i).waitFor();
+    await page.getByRole('button', { name: 'Show export options' }).click();
+    const defects = page.getByRole('checkbox', { name: 'Include selected meshes with defects' });
+    assert.equal(await page.getByTestId('download-source').count(), 0);
+    await defects.check();
+    const pendingDefective = page.waitForEvent('download');
+    await page.getByTestId('download-source').click();
+    const defective = await pendingDefective;
+    assert.equal(defective.suggestedFilename(), 'open.stl');
+    assert.equal(inspectStl(await readFile(await defective.path()), { topology: false }).triangles, 11);
+    await defective.delete();
+    await defects.uncheck();
+    await page.getByLabel('Export format').selectOption('3mf');
+    assert.ok(await page.getByRole('button', { name: 'Download 3MF' }).isDisabled());
+    await page.getByLabel('Export format').selectOption('stl');
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
     assert.ok(await page.getByRole('button', { name: 'Local', exact: true }).isEnabled());
     assert.ok(await page.getByRole('button', { name: 'Cut open mesh' }).isEnabled());
@@ -449,6 +464,7 @@ try {
   } else {
     await smoke(browser, origin);
     await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
+    await inWorkspace(browser, origin, '/piece_out/', connectorWorkflow);
     await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', prototypeWorkflow);
     await inWorkspace(browser, origin, '/piece_out/', batchSupportWorkflow);
