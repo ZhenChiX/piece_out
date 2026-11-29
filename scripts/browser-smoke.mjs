@@ -356,7 +356,8 @@ async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
       await page.getByRole('status').getByText('Splitting and capping full mesh…').waitFor();
       await page.getByRole('button', { name: 'Cancel job' }).click();
       await page.getByText(/job canceled/i).waitFor();
-      assert.ok(await page.getByTestId('download-positive').isVisible());
+      await page.getByRole('button', { name: 'Show export options' }).click();
+      await page.getByTestId('download-positive').waitFor();
       assert.match(await page.getByTestId('cut-timing').textContent(), /1\.25 mm/);
       await split.click();
       await waitFor(page, page.getByTestId('cut-timing').filter({ hasText: /^Z = 2\.5 mm/ }));
