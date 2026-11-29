@@ -7,13 +7,18 @@ import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
-import { editorInteractions } from './editor-interactions.mjs';
+import { editorInteractions, openPanel } from './editor-interactions.mjs';
+import { batchSupportWorkflow } from './batch-support-workflow.mjs';
+import { denseSupport, prototypeWorkflow } from './prototype-workflow.mjs';
 import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { publicSiteWorkflow } from './public-site-workflow.mjs';
 
 const dist = resolve('dist');
 const mime = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.avif': 'image/avif',
+  '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
 };
 const sizes = {
   '2m': { file: 'fixtures/2m.stl', triangles: 1_997_568 },
@@ -23,6 +28,7 @@ const args = process.argv.slice(2);
 const dense = args.includes('--dense');
 const stress = args.includes('--300mb');
 const dev = args.includes('--dev');
+const site = args.includes('--site');
 const repeatsArgument = args.find((arg) => arg.startsWith('--repeats='));
 const repeats = repeatsArgument ? Number(repeatsArgument.split('=')[1]) : 1;
 assert.ok(Number.isSafeInteger(repeats) && repeats > 0, 'Expected a positive repeat count');
@@ -30,7 +36,8 @@ assert.ok(Number.isSafeInteger(repeats) && repeats > 0, 'Expected a positive rep
 /** Serve the existing production artifact under both a root and project URL. */
 async function serve(request, response) {
   const { pathname } = new URL(request.url, 'http://localhost');
-  const relative = pathname.replace(/^\/(?:piece_out\/)?/, '') || 'index.html';
+  const path = pathname.replace(/^\/(?:piece_out\/)?/, '');
+  const relative = !path || path.endsWith('/') ? path + 'index.html' : path;
   const file = resolve(dist, relative);
   if (!file.startsWith(dist + sep) || !Object.hasOwn(mime, extname(file))) {
     response.writeHead(404).end();
@@ -69,8 +76,11 @@ async function inWorkspace(browser, origin, mount, run, display = {}) {
   const page = await context.newPage();
   page.setDefaultTimeout(180_000);
   page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error' && /THREE.*shader|VALIDATE_STATUS/i.test(message.text())) pageErrors.push(message.text());
+  });
   try {
-    await page.goto(origin + mount);
+    await page.goto(origin + mount + 'app/');
     await page.getByRole('heading', { name: 'Print prep' }).waitFor();
     await page.locator('canvas').waitFor();
     await run(page, context);
@@ -138,13 +148,19 @@ async function smoke(browser, origin) {
     await shortcuts.locator('summary').click();
     await page.getByRole('button', { name: 'Load sample' }).click();
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
+    for (const title of ['Scene', 'Part inspector', 'Transform', 'Export parts']) {
+      const panel = page.locator('summary.panel-title').filter({ hasText: title }).locator('..');
+      assert.equal(await panel.getAttribute('open'), '', title + ' starts expanded');
+    }
     assert.equal(await page.getByTestId('source-triangles').textContent(), '2,432');
     await page.keyboard.press('r');
     assert.equal(await page.getByRole('button', { name: 'Rotate', exact: true }).getAttribute('aria-pressed'), 'true');
     await page.keyboard.press('g');
+    await openPanel(page, 'Transform');
     const rotateX = page.getByRole('spinbutton', { name: 'X (°)', exact: true });
     await rotateX.fill('90');
     await rotateX.press('Enter');
+    await page.getByRole('button', { name: 'Show export options' }).click();
     const pending = page.waitForEvent('download');
     await page.getByTestId('download-source').click();
     const exported = await pending;
@@ -188,6 +204,7 @@ async function smoke(browser, origin) {
     const cube = makeFixture({ units: 25.4 });
     await file.setInputFiles({ name: 'cube.stl', mimeType: 'model/stl', buffer: cube });
     await waitFor(page, page.getByText('Closed mesh · ready to cut'));
+    await page.locator('.import-options summary').click();
     await page.getByLabel('Import units').selectOption('inches');
     await page.getByRole('button', { name: 'Reopen current file with these units' }).click();
     await page.getByText('40 × 40 × 40 mm', { exact: true }).waitFor();
@@ -423,21 +440,45 @@ try {
   console.log(`Chromium ${browser.version()}`);
   if (dev) {
     await devImports(browser, origin);
+    await inWorkspace(browser, origin, '/', prototypeWorkflow);
   } else if (stress) {
     await stressUploadLimit(browser, origin);
+  } else if (site) {
+    await publicSiteWorkflow(browser, origin);
   } else {
     await smoke(browser, origin);
     await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
+    await inWorkspace(browser, origin, '/piece_out/', prototypeWorkflow);
+    await inWorkspace(browser, origin, '/piece_out/', batchSupportWorkflow);
     await inWorkspace(browser, origin, '/', async (page) => {
       await page.getByRole('button', { name: 'Load sample' }).click();
+      await page.getByText('Closed mesh · ready to cut').waitFor();
+      assert.ok(await page.locator('.inspector-scroll').evaluate((dock) => dock.scrollHeight <= dock.clientHeight + 1),
+        'the standard expanded Model panels fit at 1280 × 720');
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
       await page.getByRole('button', { name: 'Local', exact: true }).click();
       assert.ok(await page.evaluate(() => devicePixelRatio === 1.5 && document.documentElement.scrollHeight <= innerHeight &&
         document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight));
+      const shortcuts = page.locator('.shortcut-panel');
+      assert.ok(await shortcuts.evaluate((panel) => {
+        const viewport = document.querySelector('.viewport').getBoundingClientRect();
+        const bounds = panel.getBoundingClientRect();
+        return bounds.top >= viewport.top && bounds.left >= viewport.left &&
+          panel.scrollHeight <= panel.clientHeight + 1 && getComputedStyle(panel).overflowY === 'visible';
+      }), 'all Cutter shortcuts fit at 1280 × 720');
+      await page.setViewportSize({ width: 320, height: 640 });
+      assert.ok(await shortcuts.evaluate((panel) => {
+        const bounds = panel.getBoundingClientRect();
+        const viewportBottom = document.querySelector('.viewport-bottom').getBoundingClientRect();
+        return bounds.top >= viewportBottom.top && bounds.bottom <= viewportBottom.bottom &&
+          bounds.left >= 0 && bounds.right <= innerWidth &&
+          panel.scrollHeight <= panel.clientHeight + 1 && getComputedStyle(panel).overflowY === 'visible';
+      }), 'the full shortcut panel flows below the canvas in narrow windows');
     }, { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 });
 
     if (dense) {
+      await inWorkspace(browser, origin, '/piece_out/', denseSupport);
       await inWorkspace(browser, origin, '/piece_out/', denseRepair);
       await inWorkspace(browser, origin, '/piece_out/', denseThreeMf);
       for (const name of Object.keys(sizes)) {

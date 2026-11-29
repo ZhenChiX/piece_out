@@ -7,6 +7,7 @@ type Edge = { from: number; to: number; paired: boolean };
 type Edges = Map<string, Edge>;
 const seamError = 'The cut seam is open, crossed, or inconsistently wound. Move the plane away from damaged areas or seal the openings first.';
 const coincidentFace = 'The plane overlaps an existing face. Nudge it slightly to cut a distinct seam.';
+class SeamPrecisionError extends Error {}
 
 function edgeKey(from: number, to: number): string {
   return from < to ? `${from}/${to}` : `${to}/${from}`;
@@ -343,7 +344,7 @@ export function splitOpenSurface(
   const encoded = new Set<string>();
   for (const loop of loops) for (const id of loop) {
     const key = get(id).map(Math.fround).join('/');
-    if (encoded.has(key)) throw new Error('The cut joins distinct seam points at STL precision. Nudge the plane slightly.');
+    if (encoded.has(key)) throw new SeamPrecisionError('The cut joins distinct seam points at STL precision. Try moving the plane slightly.');
     encoded.add(key);
   }
   const origin = get(loops[0][0]);
@@ -363,4 +364,31 @@ export function splitOpenSurface(
   combined.set(extra, positions.length);
   return [positive, negative].map(({ indices, length }) =>
     ({ positions: combined, indices: indices.subarray(0, length) })) as [IndexedMesh, IndexedMesh];
+}
+
+/** Retry a representational collision on both sides of the requested plane. Real seam
+ * openings and partial Local selections still use the regular topology checks. */
+export function splitOpenWithPrecisionRetry(kernel: ManifoldToplevel, mesh: IndexedMesh, plane: Plane) {
+  function attempt(candidate: Plane) {
+    const pieces = splitOpenSurface(kernel, mesh, candidate);
+    return pieces && { positive: pieces[0], negative: pieces[1], plane: candidate };
+  }
+  try {
+    return attempt(plane);
+  } catch (error) {
+    if (!(error instanceof SeamPrecisionError)) throw error;
+    let scale = Math.abs(plane.offset);
+    for (const value of mesh.positions) scale = Math.max(scale, Math.abs(value));
+    const step = Math.min(0.005, Math.max(0.00001, scale * 1e-6));
+    for (const delta of [step, -step]) {
+      const candidate = { ...plane, offset: plane.offset + delta };
+      try {
+        const split = attempt(candidate);
+        if (split) return split;
+      } catch (retry) {
+        if (!(retry instanceof SeamPrecisionError) && !(retry instanceof Error && retry.message === seamError)) throw retry;
+      }
+    }
+    throw error;
+  }
 }

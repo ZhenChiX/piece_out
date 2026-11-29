@@ -1,3 +1,4 @@
+import { hint } from './ControlTooltip.tsx';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -22,14 +23,16 @@ function Shortcut({ action, children }: { action: string; children: ReactNode })
 }
 
 /** Keep navigation and history visible while switching the shortcuts for the active tool. */
-export function Shortcuts({ cutter, pickingFace, localAvailable }: {
-  cutter: boolean; pickingFace: boolean; localAvailable: boolean;
+export function Shortcuts({ mode, pickingFace, localAvailable }: {
+  mode: 'model' | 'cutter' | 'support'; pickingFace: boolean; localAvailable: boolean;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(() => window.matchMedia('(min-width: 761px) and (min-height: 481px)').matches);
+  const cutter = mode === 'cutter';
+  const support = mode === 'support';
   const command = /Mac|iPad|iPhone/.test(navigator.userAgent) ? <kbd aria-label="Command">⌘</kbd> : <kbd>Ctrl</kbd>;
   const shift = <kbd><span aria-hidden="true">⇧ </span>Shift</kbd>;
   return <details className="shortcut-menu" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary>Shortcuts</summary>
+    <summary {...hint('Show mouse and keyboard controls for the current tool.')}>Shortcuts</summary>
     <div className="shortcut-panel">
       <section>
         <h3>View</h3>
@@ -40,29 +43,39 @@ export function Shortcuts({ cutter, pickingFace, localAvailable }: {
           </Shortcut>
           <Shortcut action="Pan"><Mouse button="right" /> Drag</Shortcut>
           <Shortcut action="Zoom"><Mouse button="wheel" /> Scroll</Shortcut>
-          <Shortcut action="Frame / Solo"><kbd>F</kbd> <span>/</span> <kbd>I</kbd></Shortcut>
+          <Shortcut action="Frame / Solo"><kbd>Home</kbd> <span>/</span> <kbd>I</kbd></Shortcut>
         </dl>
       </section>
       <section>
-        <h3>{pickingFace ? 'Place face' : cutter ? 'Cutter' : 'Model'}</h3>
+        <h3>{pickingFace ? 'Place face' : cutter ? 'Cutter' : support ? 'Support' : 'Model'}</h3>
         <dl>
           {pickingFace ? <Shortcut action="Place highlighted plane"><Mouse button="left" /> Click</Shortcut> : <>
             <Shortcut action={cutter ? 'Move / Rotate plane' : 'Move / Rotate parts'}><kbd>G</kbd> <span>/</span> <kbd>R</kbd></Shortcut>
             {cutter ? <>
               <Shortcut action="Free rotate plane">{shift} <span>+</span> <Mouse button="left" /> Drag</Shortcut>
-              {localAvailable && <Shortcut action="Size local region"><kbd>S</kbd></Shortcut>}
+              {localAvailable && <Shortcut action="Global or Local / Size region"><kbd>L</kbd> <span>/</span> <kbd>S</kbd></Shortcut>}
+              <Shortcut action="Draw cut"><kbd>K</kbd></Shortcut>
+              <Shortcut action="Apply cut">{command} <span>+</span> <kbd>Enter</kbd></Shortcut>
             </> : <>
               <Shortcut action="Toggle part selection">{shift} <span>+</span> <Mouse button="left" /> Click</Shortcut>
-              <Shortcut action="Delete selected"><kbd>Delete</kbd> <span>/</span> <kbd>Backspace</kbd></Shortcut>
+              <Shortcut action="Place face / Drop to plate"><kbd>F</kbd> <span>/</span> <kbd>P</kbd></Shortcut>
+              {support ? <>
+                <Shortcut action="Highlight / Measure overhangs"><kbd>O</kbd> <span>/</span> <kbd>A</kbd></Shortcut>
+                <Shortcut action="Preview / Apply supports">{command} <span>+</span> <kbd>Enter</kbd></Shortcut>
+              </>
+                : <Shortcut action="Repair / Seal"><kbd>H</kbd> <span>/</span> {shift} <span>+</span> <kbd>H</kbd></Shortcut>}
             </>}
-            <Shortcut action={cutter ? 'Return to Model' : 'Open Cutter'}><kbd>C</kbd></Shortcut>
           </>}
         </dl>
       </section>
       <section>
         <h3>Editor</h3>
         <dl>
-          <Shortcut action="Undo / Redo">{command} <span>+</span> <kbd>Z</kbd> <span>/</span> {command} <span>+</span> {shift} <span>+</span> <kbd>Z</kbd></Shortcut>
+          <Shortcut action="Model / Cutter / Support"><kbd>M</kbd> <span>/</span> <kbd>C</kbd> <span>/</span> <kbd>T</kbd></Shortcut>
+          <Shortcut action="Open / Export options">{command} <kbd>O</kbd> <span>/</span> {command} <kbd>E</kbd></Shortcut>
+          <Shortcut action="Undo">{command} <kbd>Z</kbd></Shortcut>
+          <Shortcut action="Redo">{command} {shift} <kbd>Z</kbd></Shortcut>
+          {!cutter && <Shortcut action="Delete selected"><kbd>Delete</kbd> <span>/</span> <kbd>Backspace</kbd></Shortcut>}
           <Shortcut action="Exit tool / Cancel job"><kbd>Esc</kbd></Shortcut>
         </dl>
       </section>

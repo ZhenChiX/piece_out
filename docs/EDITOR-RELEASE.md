@@ -2,12 +2,24 @@
 
 PieceOut keeps model files and geometry processing on your device. This release covers import, inspection, bounded repair, manual placement, plane cuts, and geometry export. Use a current desktop Chrome or Edge with WebGL 2. [Local setup](LOCAL-SETUP.md)
 
+## Hybrid support prototype milestone
+
+This milestone brings detail-preserving repair, open-mesh cuts, guided Local cuts, and the hybrid support preview to `main`. On the milestone build, the support workflow prepares a single selected model, previews the plate pose and overhang contacts, and exports the model and generated support as separate meshes in scene coordinates. Support quality remains experimental.
+
+The Rook trial verified a Global cut and a Local cut with closed caps, then tested support routing on three cut pieces at two nozzle-targeted settings. The tilted torso reached 61 of 110 sampled contacts with both settings. The tilted head and ear had substantially lower coverage. Each generated support STL was closed, and a combined 3MF preserved both posed meshes. Physical print strength and reference-printer toolpaths remain unverified. [Eight trial screenshots and settings](samples/MINIATURE-TRIAL.md)
+
+## Support workspace update
+
+This release adds the **Guide**, batch support previews with scene-clearance checks, and separate model and support meshes in aligned 3MF assemblies. It brings the 0.2 mm and 0.4 mm nozzle presets to the same Support workspace as advanced settings and contextual tooltips.
+
+Nozzle, placement, and review actions now sit at the top of the dock. The common Model panels start expanded, shortcuts fit without their own scrollbar, and **Drop to plate (P)** is available on the viewport toolbar. The build, 47 unit tests, and Chromium smoke workflows passed before promotion. [Editor controls](#model-cutter-and-support)
+
 ## Import and export
 
 | Format | Open | Save |
 | --- | --- | --- |
-| STL | Binary or ASCII. Set **Import units** to millimeters or inches before opening. | Binary STL in millimeters, one file per selected eligible part. |
-| 3MF | Uses declared units and supports Core and Production Extension references to models inside the same ZIP package. Each placed mesh becomes an editable part. | One 3MF with separate named mesh objects, explicit millimeter units, and committed world placement. |
+| STL | Binary or ASCII. Open **Units** to choose millimeters or inches before importing. | Binary STL in millimeters, one file per selected eligible part. |
+| 3MF | Uses declared units and supports Core and Production Extension references to models inside the same ZIP package. Each placed mesh becomes an editable part. | One 3MF in millimeters with committed world placement. Models with linked supports are exported as assemblies of separate named mesh parts. |
 
 Choose **Open model** or drop a file on the canvas. The inspector shows the source format, source size, and triangle count. To correct the units of an STL, choose the new units and click **Reopen current file with these units**. **Add sample** loads a separate sample whenever you need it.
 
@@ -17,32 +29,68 @@ Select the parts to export. Open the export options with the download icon above
 
 STL and 3MF uploads use a 300 MB file limit, roughly six million triangles for binary STL. 3MF also has a 512 MiB package expansion limit. A combined 3MF export accepts up to five million selected triangles. Select fewer parts or export individual STLs above that count. Retained files and display buffers are limited to 512 MiB per scene and 1 GiB including undo history, which keeps the previous revision for a full-scene edit.
 
-## Model and Cutter
+## Model, Cutter, and Support
 
 | Action | Control |
 | --- | --- |
-| Navigate | In Model, left-drag empty space to orbit. Middle-drag orbits in either tab. Right-drag pans, the wheel zooms, and **F** frames the selection or scene. |
+| Navigate | In Model and Support, left-drag empty space to orbit. Middle-drag orbits in every mode. Right-drag pans, the wheel zooms, and **Home** frames the selection or scene. |
 | Select and inspect | Click a part or its row. Shift+click toggles individual parts. Selected parts have a blue rim and checked rows. **I** toggles Solo to inspect their surfaces. Click the background or use **Clear selection** to return to navigation. |
 | Move and rotate | **G** moves and **R** rotates the current target. Drag on a selected part or use its axis handles and rings. The inspector supports numeric offsets and rotations. |
-| Place on the build plate | Select one piece, choose **Place face**, and hover to highlight a translucent plane. Click to turn it downward and place the part at Z = 0. **Drop to plate** moves the selected part or group vertically while keeping its orientation. |
-| Cut | **C** opens or closes Cutter. Drag to move the plane or Shift+drag to tilt it. Choose **Global** to cut across the eligible selection. Press **S** or choose **Local** to resize the footprint on a single target. Use a corner to resize one or both directions, or use numeric fields for exact values. |
+| Place on the build plate | In Model or Support, select one piece and press **F** for **Place face**. Hover to highlight a plane, then click to turn it downward at Z = 0. Use **Drop to plate (P)** beside Move and Rotate to bring the selected part or group to the plate. |
+| Cut | **C** opens or closes Cutter. Drag to move the plane or Shift+drag to tilt it. **L** switches Global and Local. **S** resizes the Local footprint and **K** starts a draw gesture on one selected part. Use **Ctrl/Cmd+Enter** to apply a ready cut. |
+| Inspect overhangs | **T** opens Support. **O** toggles the overlay and **A** measures one selected part. The default angle is 45° from the plate. |
+| Prepare supports | In Support, choose **Auto prepare** or set up **Manual** and choose **Preview supports**. **Ctrl/Cmd+Enter** previews or applies the proposal. **Esc** discards it. |
 | Recover | **Esc** cancels a gesture or current job, exits the cutter or face tool, or clears the selection. **Ctrl/Cmd+Z** and **Ctrl/Cmd+Shift+Z** undo and redo named edits. Undoing a cut restores its plane. |
 
 **Place face** groups broad flat surfaces into single targets. For curved, recessed, or sculpted areas, choose a plane on the translucent envelope. The plane can span a gap between high points. The part rotates to the previewed normal, then touches the plate at its lowest full-resolution vertex. The envelope is a viewing aid. Placement changes the pose and can be undone.
 
-The desktop canvas and main action fit one window height. Drag the inspector divider or focus it and use the arrow keys to resize the dock. On smaller desktop layouts, scroll inside the inspector. Narrow windows stack the tools below the viewport. **Shortcuts** starts open and shows mouse buttons and keycaps for the active tool, camera, and history. Click **Shortcuts** to hide or reopen it.
+In Model, **Scene**, **Part inspector**, **Transform**, and **Export parts** start expanded when available. Click their headings to make room. **Units** opens the import settings beside the file controls. In Support, nozzle, placement, preview, and review are at the top of the dock. The export panel opens when the selection has applied supports. **Advanced settings** keeps tuning controls in a single expandable group.
+
+The scene list grows with its parts. On desktop, the dock scrolls only when the open panels exceed its height. Drag the divider or use its arrow keys to resize it. **Shortcuts** starts open in desktop windows and shows every available shortcut in columns. In narrow or short windows, the tools and the expanded shortcuts flow below the canvas.
+
+## Hybrid support preview
+
+Open **Support**, choose **0.2 mm** or **0.4 mm** for your nozzle, and select the models to prepare. Use Shift+click to add or remove a model. **Auto prepare** ranks outside flat faces and envelope planes for each model, favors plate contact and lower overhang demand, then previews its plate pose. Orange marks downward-facing surfaces that meet the overhang threshold. The panel reports their area in mm² and share of the full surface. Green shows routed supports. Review the pose and reachable contact count before applying. **Contacts by model** shows each result in a batch. **Apply supports** commits the poses and generated trees together in one undo step. When the preview has only poses, use **Apply placement**.
+
+In **Manual**, use **Place face**, **Drop to plate**, or **Transform** first. The support job keeps that pose. **Advanced settings** is available with either placement mode. It exposes the overhang angle and drawers for **Contact layout**, **Tree branches**, and **Needle tips**. Each nozzle remembers its edits until reload. **Reset support settings** restores the selected nozzle's values. Tooltips explain the controls on hover and keyboard focus.
+
+| Preset dimensions in mm | 0.2 mm nozzle | 0.4 mm nozzle |
+| --- | ---: | ---: |
+| Reference line width / layer height | 0.22 / 0.08 | 0.42 / 0.20 |
+| Contact spacing / top Z gap | 2.60 / 0.08 | 3.50 / 0.20 |
+| Tree XY clearance | 0.25 | 0.35 |
+| Stem / limb diameter | 2.40 / 1.60 | 3.20 / 2.00 |
+| Needle base / tip diameter | 0.90 / 0.44 | 1.15 / 0.60 |
+| Maximum branch / needle length | 12.00 / 2.00 | 14.00 / 2.60 |
+
+Both presets start at a 45° overhang threshold measured from the plate, with 40° maximum branch lean and 30° maximum needle lean measured from vertical. The 0.2 mm preset uses finer numeric increments. Select the actual line width and layer height in your slicer. On the built-in pawn, automatic preparation reached 20 of 20 sampled contacts with the 0.2 mm preset and 12 of 12 with the 0.4 mm preset. Chromium exported closed STL support meshes with both presets. These starting dimensions still need print trials. [Hollow stem and needle design research](HOLLOW-STEM-RESEARCH.md)
+
+The worker checks each selected model against the other posed models and existing trees. It routes sequentially so earlier trees also become obstacles for later models. An overlap or a gap below the configured clearance stops the preview and names the conflicting parts. Move them apart and retry. Applying a new preview replaces the previous generated supports for its selected models. Editing a supported model's shape or pose removes its linked support. Undo restores the earlier model and tree.
+
+### Send model and supports to the slicer
+
+Select each model to include its linked support automatically. In **Export parts**, choose an output format.
+
+- **3MF** writes one package with one assembly per supported model. A model and its tree remain separately selectable printable parts in the assembly. Their shared scene coordinates are already baked in millimeters. OrcaSlicer 2.5.2 read and re-exported three test assemblies with named model and support parts. The package includes optional part labels for OrcaSlicer and carries the same names in the Core meshes. Other 3MF importers may expose components differently. [3MF Core components](https://3mf.io/spec/core-v1-3-0/#chapter-4-object-resources)
+- **Binary STL** provides one file per mesh, with both files using the same world origin and millimeter coordinates. Load the model and support files together as parts of one object if your slicer offers that option. Independent import, auto-centering, or separate plate placement can shift the parts. Use 3MF if the STL import cannot retain alignment.
+
+Choose the material and any supported per-part print settings in the slicer. Slicers apply their own layer schedule and differ in which speed, infill, wall, and material settings they expose per part. PieceOut exports the tree as printable geometry and leaves the slicer's native support and process settings for you to configure.
+
+The prototype uses plate-grounded stems that taper from a flared foot into the main limb. Limbs curve within their lean, length, and clearance constraints. Roots in tight space get a smaller flare. The short needles preserve the configured top Z gap. The preview reports unreachable contacts. In your slicer's layer preview, inspect unsupported islands, bridges, tip extrusion, and contact gaps before printing. The default profile is a starting point for physical testing. [Hybrid routing, slicer references, and calibration](NEXT-FEATURES.md#hybrid-supports)
 
 ## Repair and cuts
 
-Select the problem part in Model and choose **Repair mesh**. The preview reports removed zero-area and duplicate faces, stitched seams, filled holes, and any remaining topology problems. **Apply repair** becomes available when the proposal passes the closed-solid check. Undo keeps the original available.
+Select the problem part in Model and choose **Repair mesh** (**H**). The preview reports removed zero-area and duplicate faces, stitched seams, filled holes, and any remaining topology problems. **Apply repair** becomes available for a closed result. **Apply cleanup** is available when at least one defect count improves and the other counts stay the same. The inspector keeps residual defects visible. Both actions are undoable.
 
-A collinear three-edge opening is a T-junction. Repair splits the adjacent face to attach its edge to the middle vertex. If the usual split edge is already occupied, repair splits through an interior point in that face. The stitch allows up to 0.005 mm of geometric deviation for near-collinear coordinates. **Repair mesh** can cap simple planar loops up to 32 edges and 2 mm across. A triangular sliver can span up to 10 mm when the patch adds at most 1 mm².
+Collinear edges can form a T-junction when a long edge meets multiple shorter edges. Repair inserts the ordered intermediate vertices into the adjacent face. If a split edge is already occupied, repair splits through an interior point in that face. The stitch allows up to 0.005 mm of geometric deviation for near-collinear coordinates. **Repair mesh** can cap simple planar loops up to 32 edges and 2 mm across. A triangular sliver can span up to 10 mm when the patch adds at most 1 mm².
 
-**Seal openings** can patch larger, nearly planar loops of up to 128 edges. It uses existing boundary vertices and leaves surrounding surface detail in place. Inspect each preview before applying it. Openings with branching boundaries or strong curvature may remain.
+Repair can patch simple folded openings with four edges. The standard pass limits folded patches to 2 mm across and less than 1 mm². **Seal openings** (**Shift+H**) extends those limits to 3 mm and less than 4 mm² and handles larger nearly planar loops of up to 128 edges. The patch uses existing boundary vertices. For an opening the editor cannot seal, use **Repair in a slicer or mesh editor** in the part inspector. Run mesh repair there, export the corrected STL or 3MF, and reopen it here.
 
 If closure fails, select one part and choose **Cutter** → **Cut open mesh**. The worker tries conservative repair first. **Global** requires a complete, consistently wound cross-section across the full plane. **Local** requires intact seams on the selected side within the rectangle. A damaged neighboring branch can stay attached with its original facets and openings. If the selected seam crosses the damage, move the plane or choose a different component. Exports mark pieces with remaining defects for slicer inspection. A mixed selection cuts its closed parts and skips invalid targets.
 
-Local cuts require the entire projected seam of the detached component inside the rectangle. Expand the region or switch sides if it only clips part of the seam. After cutting, use Solo or move a part to reveal its cap. The two cap faces initially occupy the same plane. The detailed view gives caps their own shading normals.
+Small surface-cut precision collisions retry at nearby positions within 0.005 mm. The finished cut and Undo use the accepted position, and the editor reports any shift. A broken seam still needs a different cut or repair.
+
+Use **Draw cut** (**K**) to sketch a line on a single selected part. The worker matches the stroke to the nearest cross-section and fits a Local rectangle around it. Review the gold positive side, blue negative side, and pale seam. The Local preview colors the area inside the rectangle. Move or resize it if the detached component has more than one seam. The preview clears when you leave Cutter. The two finished cap faces initially occupy the same plane. Use Solo or move a part to inspect them.
 
 ## Verify a release
 
@@ -61,6 +109,12 @@ npm run test:browser -- --300mb
 The browser runner serves the production build at both the root and the repository path. It blocks off-origin requests. Small fixtures independently check cap closure, winding, volume, units, and placement. Browser runs exercise the reported three-edge seam, mixed-selection cutting, repair undo and redo, face placement, format export and reimport, and desktop layouts through 3840 × 2160 with scaled viewport checks.
 
 An OrcaSlicer 2.5.2 project with required Production references imported both of its package-local objects. The regression suite checks internal paths, mixed winding, seam collisions, local sealing, and open-mesh cuts. The Local regression detaches one prong from a model with a nonplanar four-edge opening across the other prong's seam. It checks that the damaged prong's faces remain as authored.
+
+The Cutter and Support prototype checks cover the closest closed section, rejection of a broken neighboring seam, small folded patches, Local and Global precision retries, and both cut outputs. The browser workflow verifies a drawn Local cut, undoable partial cleanup, overhang measurement before and after placement, and clearing the cut overlay outside Cutter. It also generates supports on the built-in sample, exercises both preparation modes and the compact dock, checks undo and invalidation, and inspects the support STL and named 3MF export. A separate browser check guided and exported a Local cut on the 1,997,568-triangle synthetic sphere. The batch regression verifies overlap and clearance rejection, three models with three separate trees, batch Undo and Redo, and a 3MF with six meshes that match the posed STL exports.
+
+The original straight-branch prototype preserved the source and history after canceling an active support job on the 1,997,568-triangle synthetic sphere. With default settings and Fast viewport detail, two runs took 3.99–4.12 s from the Auto prepare click to preview and reached 24 of 96 sampled contacts. The separate support STL had 2,886 triangles and passed closed-edge and volume checks. The runs used Chromium 156.0.8078.79 at 1360 × 900 with SwiftShader on AMD EPYC 9V74, a four-core quota, and a 32 GiB container limit. On the built-in pawn, Auto prepare reached 12 of 12 sampled contacts. OrcaSlicer 2.5.2 reported both meshes in the pawn and support 3MF as manifold. Physical support strength, gaps in sliced layers, and removal remain to be validated.
+
+In the hybrid support milestone build, the flared stems reached all 12 pawn contacts from nine plate roots with the default settings. Chromium 156.0.8078.79 exported 6,264 support triangles with 714.62 mm³ of mesh volume and no zero-area facets. The previous geometry for this fixture occupied 890.13 mm³. OrcaSlicer 2.5.2 read both meshes in the updated 3MF as manifold. The dense sphere cancellation and retry check reached 24 of 96 contacts and verified the exported 5,754-triangle support mesh. These results measure geometry. Print the reference coupon to measure material use and removal.
 
 ## 300 MB gate
 

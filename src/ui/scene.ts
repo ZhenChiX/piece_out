@@ -1,4 +1,5 @@
 import { assetBytes, HISTORY_BYTES, HISTORY_STEPS, SCENE_BYTES } from '../mesh/budget.ts';
+import { modelStem } from '../mesh/modelFiles.ts';
 import { rotatedBounds } from '../mesh/transform.ts';
 import { planeFrame, projectedRange } from '../mesh/plane.ts';
 import type { Axis, Bounds, CutRegion, MeshAsset, Plane, ScenePart, Target, Vec3 } from '../mesh/types.ts';
@@ -20,6 +21,7 @@ function estimatedBytes(scenes: Scene[]): number {
 
 /** Commit atomically and evict the oldest history under either retention limit. */
 export function commitScene(history: History, proposed: Scene, action = 'edit'): History {
+  proposed = withoutStaleSupports(history.present, proposed);
   if (estimatedBytes([proposed]) > SCENE_BYTES) {
     throw new Error('Adding these meshes would exceed the scene memory budget. Remove another large model first.');
   }
@@ -30,6 +32,26 @@ export function commitScene(history: History, proposed: Scene, action = 'edit'):
     evicted = true;
   }
   return { past, present: { ...proposed, action }, future: [], evicted };
+}
+
+/** A generated support is valid only for the geometry and pose it was planned against.
+ * Remove stale linked parts in the same revision so Undo restores the whole assembly. */
+function withoutStaleSupports(previous: Scene, next: Scene): Scene {
+  const prior = new Map(previous.parts.map((part) => [part.id, part]));
+  const proposed = new Map(next.parts.map((part) => [part.id, part]));
+  const parts = next.parts.filter(({ id, supportFor }) => {
+    if (!supportFor) return true;
+    const target = proposed.get(supportFor);
+    if (!target) return false;
+    if (!prior.has(id)) return true;
+    const before = prior.get(supportFor);
+    return before?.asset === target.asset &&
+      before.rotation.every((angle, i) => angle === target.rotation[i]) &&
+      before.translation.every((offset, i) => offset === target.translation[i]);
+  });
+  if (parts.length === next.parts.length) return next;
+  const ids = new Set(parts.map(({ id }) => id));
+  return { ...next, parts, selection: next.selection.filter((id) => ids.has(id)) };
 }
 
 /** Move the current revision without copying mesh buffers. */
@@ -46,7 +68,38 @@ export function restoreScene(history: History, direction: 'undo' | 'redo'): Hist
 
 /** Convert a scene part to the worker's file-and-transform input contract. */
 export function targetOf(part: ScenePart): Target {
-  return { id: part.id, source: part.asset.source, rotation: part.rotation, translation: part.translation, name: part.name };
+  return { id: part.id, source: part.asset.source, rotation: part.rotation, translation: part.translation,
+    name: part.name, supportFor: part.supportFor };
+}
+
+/** Keep per-part filenames distinct even when the same model was imported more
+ * than once. The suffix is stable across selection changes in the current scene. */
+export function exportableParts(parts: ScenePart[], selection: string[]): ScenePart[] {
+  const names = new Set<string>();
+  const chosen = new Set(selection);
+  const exported = parts.flatMap((part) => {
+    const stem = modelStem(part.name) || 'Part';
+    let name = stem + '.stl';
+    for (let suffix = 2; names.has(name.toLowerCase()); suffix++) {
+      const ending = '-' + suffix;
+      name = stem.slice(0, 160 - ending.length) + ending + '.stl';
+    }
+    names.add(name.toLowerCase());
+    const included = chosen.has(part.id) || (part.supportFor && chosen.has(part.supportFor));
+    const eligible = part.asset.inspection.volume !== null || part.asset.source.openCut;
+    return included && eligible ? [{ ...part, name }] : [];
+  });
+  const owners = new Set(exported.map(({ id }) => id));
+  const linked = new Map<string, ScenePart[]>();
+  for (const part of exported) {
+    if (!part.supportFor || !owners.has(part.supportFor)) continue;
+    const list = linked.get(part.supportFor) ?? [];
+    list.push(part);
+    linked.set(part.supportFor, list);
+  }
+  return exported.flatMap((part) => part.supportFor && owners.has(part.supportFor)
+    ? []
+    : [part, ...(linked.get(part.id) ?? [])]);
 }
 
 /** Build a new part in its file coordinates. IDs are stable across scene history. */

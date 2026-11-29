@@ -13,16 +13,19 @@
     "preview": "vite preview",
     "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test scripts/*.test.mjs",
     "test:browser": "node scripts/browser-smoke.mjs",
+    "test:site": "node scripts/browser-smoke.mjs --site",
     "fixture": "node scripts/fixture.mjs"
   },
   "dependencies": {
+    "@sveltia/cms": "5.0.4",
     "fflate": "0.8.3",
     "manifold-3d": "3.5.5",
     "meshoptimizer": "1.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "saxes": "6.0.0",
-    "three": "0.187.0"
+    "three": "0.187.0",
+    "three-mesh-bvh": "0.10.0"
   },
   "devDependencies": {
     "@types/react": "19.3.3",

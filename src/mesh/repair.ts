@@ -177,16 +177,36 @@ function capLoop(kernel: ManifoldToplevel, positions: Float32Array, loop: number
     if (!seal && diameter > limit) return [];
   }
   const tolerance = seal ? Math.max(PLANAR_TOLERANCE, Math.min(0.1, diameter * 0.02)) : PLANAR_TOLERANCE;
-  for (let i = 0; i < points.length; i++) {
-    const point = points[i];
-    const distance = Math.abs(point.reduce((sum, value, axis) => sum + (value - first[axis]) * normal[axis], 0)) / length;
-    if (distance > tolerance) return [];
-  }
+  const planar = points.every((point) =>
+    Math.abs(point.reduce((sum, value, axis) => sum + (value - first[axis]) * normal[axis], 0)) <= tolerance * length);
   const main = normal.reduce((axis, value, i) => Math.abs(value) > Math.abs(normal[axis]) ? i : axis, 0);
   const u = (main + 1) % 3, v = (main + 2) % 3;
   const reversed = normal[main] < 0;
   const ordered = reversed ? [...points].reverse() : points;
   const projected = ordered.map((point): Point2 => [point[u] - first[u], point[v] - first[v]]);
+  if (!planar) {
+    // Two missing facets at a crease can leave a twisted quadrilateral. Keep a tight
+    // size and area bound and try both diagonals with the original directed boundary.
+    if (loop.length !== 4 || diameter > (seal ? 3 : MAX_HOLE_DIAMETER)) return [];
+    // Use the average plane here. A coordinate projection can collapse one flank of a crease.
+    const up: Vec3 = [normal[0] / length, normal[1] / length, normal[2] / length];
+    const across: Vec3 = up[0] * up[0] + up[1] * up[1] > 0.01 ? [-up[1], up[0], 0] : [0, -up[2], up[1]];
+    const along: Vec3 = [up[1] * across[2] - up[2] * across[1], up[2] * across[0] - up[0] * across[2], up[0] * across[1] - up[1] * across[0]];
+    if (!isSimpleLoop(points.map((point): Point2 => [dot(point, across), dot(point, along)]))) return [];
+    const [a, b, c, d] = loop;
+    let best: number[] = [], bestArea = seal ? 4 : 1;
+    for (const patch of [[a, b, c, a, c, d], [a, b, d, b, c, d]]) {
+      const n1 = facetNormal(positions, patch[0] * 3, patch[1] * 3, patch[2] * 3);
+      const n2 = facetNormal(positions, patch[3] * 3, patch[4] * 3, patch[5] * 3);
+      const l1 = Math.hypot(...n1), l2 = Math.hypot(...n2);
+      const area = (l1 + l2) / 2;
+      if (dot(normal, n1) > 0 && dot(normal, n2) > 0 && dot(n1, n2) >= -0.15 * l1 * l2 && area < bestArea) {
+        best = patch;
+        bestArea = area;
+      }
+    }
+    return best;
+  }
   if (!isSimpleLoop(projected)) return [];
   const triangles = kernel.triangulate([projected]);
   if (triangles.length !== loop.length - 2) return [];
@@ -194,24 +214,29 @@ function capLoop(kernel: ManifoldToplevel, positions: Float32Array, loop: number
   return triangles.flatMap(([a, b, c]) => [vertexId(a), vertexId(reversed ? c : b), vertexId(reversed ? b : c)]);
 }
 
-/** Find the long edge of a three-vertex T-junction and the vertex that must split it.
+/** Find a long T-junction edge and its ordered chain of intermediate vertices.
  * The tolerance accounts for float32 positions and limits any change to five microns. */
-function stitchEdge(positions: Float32Array, loop: number[]): { key: number; middle: number } | null {
-  if (loop.length !== 3) return null;
-  for (let i = 0; i < 3; i++) {
-    const a = loop[i] * 3, b = loop[(i + 1) % 3] * 3, c = loop[(i + 2) % 3] * 3;
+function stitchEdge(positions: Float32Array, loop: number[]): { key: number; middle: number[] } | null {
+  if (loop.length > 8) return null;
+  for (let i = 0; i < loop.length; i++) {
+    const from = loop[(i + 1) % loop.length], to = loop[i];
+    const a = from * 3, b = to * 3;
     const direction = [0, 1, 2].map((axis) => positions[b + axis] - positions[a + axis]);
-    const relative = direction.map((_, axis) => positions[c + axis] - positions[a + axis]);
     const lengthSquared = direction.reduce((sum, value) => sum + value * value, 0);
-    const projection = relative.reduce((sum, value, axis) => sum + value * direction[axis], 0) / lengthSquared;
-    if (!(projection > 0 && projection < 1)) continue;
-    const tolerance = Math.min(0.005, Math.max(0.000001, ...direction.map((_, axis) =>
-      Math.max(Math.abs(positions[a + axis]), Math.abs(positions[b + axis]), Math.abs(positions[c + axis])) * 2e-7)));
-    const distance = Math.hypot(...relative.map((value, axis) => value - projection * direction[axis]));
-    if (distance <= tolerance) {
-      // The cap boundary runs opposite the existing face, so look up the reversed edge.
-      return { key: edgeKey(loop[(i + 1) % 3], loop[i]), middle: loop[(i + 2) % 3] };
+    const middle: number[] = [];
+    let previous = 0;
+    for (let k = 2; k < loop.length; k++) {
+      const vertex = loop[(i + k) % loop.length], c = vertex * 3;
+      const relative = direction.map((_, axis) => positions[c + axis] - positions[a + axis]);
+      const projection = relative.reduce((sum, value, axis) => sum + value * direction[axis], 0) / lengthSquared;
+      if (!(projection > previous && projection < 1)) break;
+      const tolerance = Math.min(0.005, Math.max(0.000001, ...direction.map((_, axis) =>
+        Math.max(Math.abs(positions[a + axis]), Math.abs(positions[b + axis]), Math.abs(positions[c + axis])) * 2e-7)));
+      if (Math.hypot(...relative.map((value, axis) => value - projection * direction[axis])) > tolerance) break;
+      middle.push(vertex);
+      previous = projection;
     }
+    if (middle.length === loop.length - 2) return { key: edgeKey(from, to), middle };
   }
   return null;
 }
@@ -278,12 +303,13 @@ function orientFaces(mesh: ParsedStl, report: RepairReport): Uint32Array {
 
 /** Split the existing face that owns each long edge. The new triangles retain its winding.
  * Process all planned stitches in one pass through the full mesh. */
-function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: RepairReport): ParsedStl {
+function stitchFaces(mesh: ParsedStl, stitches: Map<number, number[]>, report: RepairReport): ParsedStl {
   if (!stitches.size) return mesh;
-  const output = new Uint32Array(mesh.indices.length + stitches.size * 9);
+  const chains = [...stitches.values()];
+  const output = new Uint32Array(mesh.indices.length + 3 * chains.reduce((sum, chain) => sum + chain.length + 2, 0));
   let positions = mesh.positions;
   let usedPositions = positions.length;
-  const middles = new Set(stitches.values());
+  const middles = new Set(chains.flat());
   const diagonals = new Set<number>();
   // New seam diagonals must have no original incident faces and belong to only one stitch.
   for (let i = 0; i < mesh.indices.length; i++) {
@@ -303,20 +329,20 @@ function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: Rep
     let replacement: number[][] | undefined;
     for (let edge = 0; edge < 3; edge++) {
       const from = original[edge], to = original[(edge + 1) % 3];
-      const middle = stitches.get(edgeKey(from, to));
-      if (middle === undefined) continue;
+      const chain = stitches.get(edgeKey(from, to));
+      if (!chain) continue;
       replacement ??= [original];
       const index = replacement.findIndex((face) => face.includes(from) && face.includes(to));
       if (index < 0) continue;
       const face = replacement[index];
       const other = face.find((vertex) => vertex !== from && vertex !== to)!;
-      const diagonal = edgeKey(Math.min(middle, other), Math.max(middle, other));
-      if (middle === other) continue;
+      if (chain.includes(other)) continue;
+      const diagonalsToAdd = chain.map((middle) => edgeKey(Math.min(middle, other), Math.max(middle, other)));
+      const path = [from, ...chain, to];
+      const triangles = path.slice(0, -1).map((vertex, i) => [vertex, path[i + 1], other]);
       const normal = facetNormal(positions, from * 3, to * 3, other * 3);
-      const first = facetNormal(positions, from * 3, middle * 3, other * 3);
-      const second = facetNormal(positions, middle * 3, to * 3, other * 3);
-      if (dot(normal, first) <= 0 || dot(normal, second) <= 0) continue;
-      if (diagonals.has(diagonal)) {
+      if (triangles.some(([x, y, z]) => dot(normal, facetNormal(positions, x * 3, y * 3, z * 3)) <= 0)) continue;
+      if (diagonalsToAdd.some((diagonal) => diagonals.has(diagonal))) {
         // A fan inside the original face avoids reusing an edge owned by another patch.
         if (positions === mesh.positions) {
           positions = new Float32Array(usedPositions + stitches.size * 3);
@@ -327,14 +353,14 @@ function stitchFaces(mesh: ParsedStl, stitches: Map<number, number>, report: Rep
           positions[usedPositions + axis] =
             (positions[from * 3 + axis] + positions[to * 3 + axis] + positions[other * 3 + axis]) / 3;
         }
-        const ring = [from, middle, to, other];
+        const ring = [...path, other];
         const fan = ring.map((vertex, i) => [vertex, ring[(i + 1) % ring.length], center]);
         if (fan.some(([x, y, z]) => dot(normal, facetNormal(positions, x * 3, y * 3, z * 3)) <= 0)) continue;
         replacement.splice(index, 1, ...fan);
         usedPositions += 3;
       } else {
-        replacement.splice(index, 1, [from, middle, other], [middle, to, other]);
-        diagonals.add(diagonal);
+        replacement.splice(index, 1, ...triangles);
+        diagonalsToAdd.forEach((diagonal) => diagonals.add(diagonal));
       }
       report.stitchedSeams++;
     }
@@ -365,7 +391,7 @@ export function repairMesh(kernel: ManifoldToplevel, original: ParsedStl, seal =
   const { health, edges } = diagnostics;
   if (health.boundary > 10_000) return { mesh, report };
   const caps: number[] = [];
-  const stitches = new Map<number, number>();
+  const stitches = new Map<number, number[]>();
   for (const loop of boundaryLoops(edges, seal ? MAX_SEAL_EDGES : MAX_HOLE_EDGES)) {
     const stitch = stitchEdge(mesh.positions, loop);
     if (stitch) {

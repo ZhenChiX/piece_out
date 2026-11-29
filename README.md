@@ -13,17 +13,17 @@ npm ci
 npm run dev
 ~~~
 
-Open the address Vite prints. Choose **Load sample**, press **C** to open Cutter, and drag the plane into place. Shift+drag rotates it. Choose **Split model**, then use **Export parts** to save the pieces. [Windows 11, macOS, Linux, and Docker setup](docs/LOCAL-SETUP.md)
+Open the address Vite prints and choose **Open editor**. Choose **Load sample**, press **C** to open Cutter, and drag the plane into place. Shift+drag rotates it. Choose **Split model**, then use **Export parts** to save the pieces. [Windows 11, macOS, Linux, and Docker setup](docs/LOCAL-SETUP.md)
 
 ## Prepare a model
 
-1. Open an STL or 3MF file. **Import units** applies to STL. 3MF reads its own units.
-2. In **Model**, select a part and choose **Place face**. Hover a translucent flat face or envelope plane, then click to place it on the Z = 0 build plate. **Drop to plate** moves the selection vertically.
-3. If a part reports defects, preview **Repair mesh** or use **Seal openings** for larger, nearly planar gaps. Both patch the existing surface. Review the proposed changes and apply a closed result.
-4. In **Cutter**, move or tilt the plane. Use **Local** to enclose the complete seam of a piece you want to detach. Use **Global** for a full-plane cut. If one part still has defects, **Cut open mesh** tries cleanup and can cap intact seams in either mode.
-5. Export individual binary STLs or a named 3MF build. Check any flagged pieces in your slicer before printing.
+1. Open an STL or 3MF file. **Units** sets the scale for STL files. 3MF reads its own units.
+2. In **Model**, select a part and choose **Place face**. Hover a translucent flat face or envelope plane, then click to place it on the Z = 0 build plate. **Drop to plate (P)** is beside the viewport tools and moves the selection vertically.
+3. If a part reports defects, preview **Repair mesh** or **Seal openings**. Review the new topology counts and apply a closed repair or a cleanup that reduces the reported defects.
+4. In **Cutter**, place the plane manually or press **K** and draw across the part. **Draw cut** fits the Local rectangle to the nearest intact section. Review the colored sides and highlighted seam, then apply the cut. **Global** uses the full plane. **Cut open mesh** can cap intact seams in either mode.
+5. In **Support**, choose your nozzle and use Shift+click to select multiple models. **Auto prepare** proposes plate poses and routes trees. Choose **Manual** to keep the current poses. Open **Advanced settings** to tune the selected nozzle’s geometry. Review and apply the preview, then export aligned assemblies in 3MF or individual binary STLs. [Support controls and print checks](docs/EDITOR-RELEASE.md#hybrid-support-preview)
 
-**Full** is the default viewport detail. Choose **Auto** or **Fast** for smoother navigation on large meshes. Edits and exports always use full geometry. The **Shortcuts** panel opens with the controls for the active tool. Click its label to collapse it.
+**Guide** in the header shows the workflow and the slicer handoff. **Full** is the default viewport detail. Choose **Auto** or **Fast** for smoother navigation on large meshes. Edits and exports always use full geometry. **Home** frames the selection and **I** toggles Solo. The **Shortcuts** panel displays the full list for the active tool and starts open in desktop windows.
 
 Uploads use a 300 MB file limit, roughly six million triangles for binary STL. 3MF packages also have an expansion limit. Formats, repair limits, controls, and benchmark results are in the release guide. [Editor release guide](docs/EDITOR-RELEASE.md)
 
@@ -39,6 +39,10 @@ npm run build
 npm run test:browser
 ~~~
 
-The next milestone is a manual hybrid-support pilot with editable contacts and slicer and print verification. Automatic orientation, support suggestions, and advanced mesh operations follow measured results. [Roadmap and acceptance criteria](PROJECT_SPEC.md#roadmap-and-sign-off)
+The Support prototype ships with the current editor milestone. Layer-aware analysis, editable contacts, and physical print validation are the next Support milestones. [Roadmap and acceptance criteria](PROJECT_SPEC.md#roadmap-and-sign-off)
+
+## Public site and content editing
+
+The homepage is at `/`, print prep is at `/app/`, and the Git-backed content editor is at `/admin/`. Use the content editor for homepage copy, images, FAQ, and release notes. Run `npm run test:site` after building to check the public routes and the local content workflow. [CMS setup, preview, and publishing](docs/PUBLIC-SITE-CMS.md)
 
 [Code map](docs/CODE-MAP.md) · [Repository workflow](AGENTS.md) · [Task playbook](CODEX_PLAYBOOK.md) · [Prototype benchmark history](docs/M0-PROTOTYPE.md)

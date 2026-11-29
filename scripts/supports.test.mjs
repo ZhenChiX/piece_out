@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadKernel, createSolid } from '../src/mesh/kernel.ts';
+import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
+import { sampleStl } from '../src/mesh/sample.ts';
+import { DEFAULT_SUPPORT_SETTINGS, SUPPORT_NOZZLES, SUPPORT_PRESETS, validateSupportSettings } from '../src/mesh/supportSettings.ts';
+import { indexSupportSurface, supportCollision, surfacesTooClose } from '../src/mesh/supportCollision.ts';
+import { stemProfile } from '../src/mesh/supportGeometry.ts';
+import { chooseSupportPose } from '../src/mesh/supportPlacement.ts';
+import { planSupports, buildSupportSolid } from '../src/mesh/supports.ts';
+import { rotationMatrix, transformPoint } from '../src/mesh/transform.ts';
+
+const kernel = await loadKernel();
+
+// A sparse mesh with a large flat underside exercises contact spacing independently of tessellation.
+function box(size, origin) {
+  const cube = kernel.Manifold.cube(size);
+  const shifted = cube.translate(origin);
+  try {
+    const mesh = shifted.getMesh();
+    return readBinaryStl(writeBinaryStl({ positions: mesh.vertProperties, indices: mesh.triVerts }, mesh.numProp), 1);
+  } finally {
+    shifted.delete();
+    cube.delete();
+  }
+}
+
+test('hybrid support shares roots, uses the requested gap, and exports a closed separate mesh', () => {
+  const mesh = box([12, 12, 4], [-6, -6, 14]);
+  const plan = planSupports(mesh, [], DEFAULT_SUPPORT_SETTINGS);
+  assert.ok(plan.stats.supported >= 9);
+  assert.ok(plan.stats.roots > 0 && plan.stats.roots < plan.stats.supported);
+  assert.equal(plan.stats.blocked, 0);
+  const profiles = plan.spans.filter((span) => 'rings' in span);
+  const stems = profiles.filter(({ rings }) => rings[0].center.z === 0);
+  assert.equal(stems.length, plan.stats.roots);
+  for (const { rings } of stems) {
+    assert.ok(rings.length >= 5, 'A plate root blends through intermediate sections');
+    assert.ok(rings[0].radius > DEFAULT_SUPPORT_SETTINGS.trunkDiameter / 2, 'The footprint flares beyond the stem');
+    assert.ok(rings.at(-1).radius < rings[0].radius);
+  }
+  const limbs = profiles.filter(({ rings }) => rings[0].center.z > 0);
+  let curved = false;
+  const leanLimit = Math.tan(DEFAULT_SUPPORT_SETTINGS.branchAngle * Math.PI / 180);
+  for (const { rings } of limbs) {
+    let length = 0;
+    const slopes = rings.slice(1).map(({ center }, index) => {
+      const delta = center.clone().sub(rings[index].center);
+      assert.ok(delta.z > 0);
+      length += delta.length();
+      return Math.hypot(delta.x, delta.y) / delta.z;
+    });
+    assert.ok(length <= DEFAULT_SUPPORT_SETTINGS.branchLength + 1e-6);
+    assert.ok(Math.max(...slopes) <= leanLimit + 1e-6);
+    if (Math.max(...slopes) - Math.min(...slopes) > 0.02) curved = true;
+  }
+  assert.ok(curved, 'A route with room for curvature rounds its transition from the stem');
+  const body = buildSupportSolid(kernel, plan.spans);
+  const target = createSolid(kernel, mesh).body;
+  const overlap = kernel.Manifold.intersection([body, target]);
+  try {
+    assert.equal(body.status(), 'NoError');
+    assert.ok(body.volume() > 0);
+    assert.equal(body.boundingBox().min[2], 0);
+    assert.ok(Math.abs(body.boundingBox().max[2] - (14 - DEFAULT_SUPPORT_SETTINGS.zGap)) < 0.0001);
+    assert.ok(overlap.isEmpty());
+    const geometry = body.getMesh();
+    const stl = writeBinaryStl({ positions: geometry.vertProperties, indices: geometry.triVerts }, geometry.numProp);
+    createSolid(kernel, readBinaryStl(stl, 1)).body.delete();
+  } finally {
+    overlap.delete();
+    target.delete();
+    body.delete();
+  }
+});
+
+test('a shallow overhang receives a flat-bottomed toe and keeps its vertical gap', () => {
+  const mesh = box([4, 4, 2], [-2, -2, 0.9]);
+  const plan = planSupports(mesh, [], DEFAULT_SUPPORT_SETTINGS);
+  assert.ok(plan.stats.supported > 0);
+  const body = buildSupportSolid(kernel, plan.spans);
+  try {
+    const { min, max } = body.boundingBox();
+    assert.equal(min[2], 0);
+    assert.ok(Math.abs(max[2] - (0.9 - DEFAULT_SUPPORT_SETTINGS.zGap)) < 1e-5);
+    assert.ok(body.volume() > 0);
+  } finally {
+    body.delete();
+  }
+});
+
+test('both nozzle presets route valid supports with their intended vertical gap', () => {
+  const mesh = box([8, 8, 3], [-4, -4, 12]);
+  assert.deepEqual(SUPPORT_PRESETS['0.4'].settings, DEFAULT_SUPPORT_SETTINGS);
+  for (const nozzle of SUPPORT_NOZZLES) {
+    const { settings } = SUPPORT_PRESETS[nozzle];
+    validateSupportSettings(settings);
+    const route = planSupports(mesh, [], settings);
+    assert.ok(route.stats.supported > 0);
+    const body = buildSupportSolid(kernel, route.spans);
+    try {
+      assert.ok(Math.abs(body.boundingBox().max[2] - (12 - settings.zGap)) < 1e-5);
+    } finally {
+      body.delete();
+    }
+  }
+});
+
+test('clearance checks include the extra width of a flared foot', () => {
+  const collision = supportCollision([box([0.25, 5, 1], [2.28, -2.5, 0])]);
+  const plateau = stemProfile(0, 0, 8, 1.6, 1.18, 0);
+  const flared = stemProfile(0, 0, 8, 1.6, 1.18, 1);
+  assert.equal(collision.hitsProfile(plateau, 0.1), false);
+  assert.equal(collision.hitsProfile(flared, 0.1), true);
+});
+
+test('batch spacing uses real surfaces, including crossing and containment', () => {
+  const surface = (size, origin) => indexSupportSurface(box(size, origin), true);
+  const base = surface([10, 10, 10], [0, 0, 0]);
+  assert.equal(surfacesTooClose(base, surface([2, 2, 2], [2, 2, 2]), 0.35), true);
+  assert.equal(surfacesTooClose(base, surface([2, 2, 2], [9, 9, 9]), 0), true);
+  assert.equal(surfacesTooClose(base, surface([2, 2, 2], [10.2, 0, 0]), 0.35), true);
+  assert.equal(surfacesTooClose(base, surface([2, 2, 2], [10.4, 0, 0]), 0.35), false);
+  assert.equal(surfacesTooClose(base, surface([2, 2, 2], [10.3, 10.3, 0]), 0.35), false);
+});
+
+test('the round sample remains manifold at STL precision after merging curved limbs', async () => {
+  const pawn = readBinaryStl(await sampleStl().arrayBuffer(), 1);
+  const plan = planSupports(pawn, [], DEFAULT_SUPPORT_SETTINGS);
+  assert.equal(plan.stats.supported, 12);
+  assert.ok(plan.spans.some((span) => {
+    if (!('rings' in span)) return false;
+    const foot = span.rings[0].center;
+    const upper = span.rings.at(-1).center;
+    return foot.z === 0 && Math.hypot(upper.x - foot.x, upper.y - foot.y) > 0.3;
+  }), 'A sloped limb continues directly from a flared stem');
+  const solid = buildSupportSolid(kernel, plan.spans);
+  try {
+    const { vertProperties, triVerts, numProp } = solid.getMesh();
+    const stl = writeBinaryStl({ positions: vertProperties, indices: triVerts }, numProp);
+    createSolid(kernel, readBinaryStl(stl, 1)).body.delete();
+  } finally {
+    solid.delete();
+  }
+});
+
+test('the overhang threshold, swept collision checks, and setting validation govern routing', () => {
+  const mesh = box([8, 8, 3], [-4, -4, 12]);
+  assert.equal(planSupports(mesh, [], { ...DEFAULT_SUPPORT_SETTINGS, overhangAngle: 0 }).stats.candidates, 0);
+  const obstacle = box([30, 30, 11.999], [-15, -15, -0.1]);
+  const blocked = planSupports(mesh, [obstacle], DEFAULT_SUPPORT_SETTINGS).stats;
+  assert.ok(blocked.candidates > 0);
+  assert.equal(blocked.supported, 0);
+  assert.equal(blocked.blocked, blocked.candidates);
+  const barrier = box([30, 30, 0.5], [-15, -15, 5.5]);
+  assert.equal(planSupports(mesh, [barrier], DEFAULT_SUPPORT_SETTINGS).stats.supported, 0);
+  assert.throws(() => planSupports(mesh, [], { ...DEFAULT_SUPPORT_SETTINGS, needleAngle: NaN }), /needle angle/);
+});
+
+test('automatic placement chooses a broad outside face and drops it without moving the XY offset', () => {
+  const boxMesh = box([19, 10, 6], [-9.5, -5, -3]);
+  const original = { id: 'sample', rotation: [37, 28, 11], translation: [15, -8, 22] };
+  const pose = chooseSupportPose(boxMesh, original, DEFAULT_SUPPORT_SETTINGS.overhangAngle);
+  const matrix = rotationMatrix(boxMesh.bounds, pose.rotation, pose.translation);
+  const zs = [];
+  for (let i = 0; i < boxMesh.positions.length; i += 3) {
+    zs.push(transformPoint(matrix, Array.from(boxMesh.positions.subarray(i, i + 3)))[2]);
+  }
+  assert.equal(pose.id, original.id);
+  assert.deepEqual(pose.translation.slice(0, 2), original.translation.slice(0, 2));
+  assert.ok(Math.abs(Math.min(...zs)) < 0.0001);
+  assert.ok(Math.abs(Math.max(...zs) - 6) < 0.0001);
+});

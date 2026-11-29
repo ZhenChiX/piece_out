@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "date": "2026-11-28",
+      "title": "Support workspace update",
+      "summary": "Batch support preparation, aligned exports, and a more compact print-prep workspace.",
+      "changes": [
+        "Set nozzle size and placement, then preview and apply supports from the top of the dock.",
+        "Use separate named support parts in 3MF assemblies or download matching STL files.",
+        "Drop a selection to the plate from the viewport toolbar or with P."
+      ]
+    }
+  ]
+}
