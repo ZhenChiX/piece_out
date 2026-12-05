@@ -1,13 +1,14 @@
 import type { ManifoldToplevel, Vec2 } from 'manifold-3d';
-import { containsCutSeam, cutFootprintScope, dot, planeFrame, validateCutRegion } from './plane.ts';
+import { cutFootprintScope, dot, noCutSeam, partialCutSeam, planeFrame, validateCutRegion } from './plane.ts';
 import type { CutFootprint } from './plane.ts';
-import type { CutRegion, IndexedMesh, Plane, Vec3 } from './types.ts';
+import type { CutRegion, CutSide, IndexedMesh, Plane, Vec3 } from './types.ts';
 
 type Edge = { from: number; to: number; paired: boolean };
 type Edges = Map<string, Edge>;
 const seamError = 'The cut seam is open, crossed, or inconsistently wound. Move the plane away from damaged areas or seal the openings first.';
 const coincidentFace = 'The plane overlaps an existing face. Nudge it slightly to cut a distinct seam.';
 class SeamPrecisionError extends Error {}
+class LocalSeamSelectionError extends Error {}
 
 function edgeKey(from: number, to: number): string {
   return from < to ? `${from}/${to}` : `${to}/${from}`;
@@ -112,7 +113,7 @@ function surfaceComponents(indices: Uint32Array, distances: Float64Array, side: 
 /** Collect the entire seam footprint of each component on the detach side.
  * Damage at excluded seams is kept in the original facets and need not form closed loops. */
 function selectLocalSeams(
-  mesh: IndexedMesh, distances: Float64Array, region: CutRegion, u: Vec3, v: Vec3,
+  mesh: IndexedMesh, distances: Float64Array, region: CutRegion & { side: CutSide }, u: Vec3, v: Vec3,
   intersection: (a: number, b: number) => number, point: (id: number) => Vec3,
 ) {
   validateCutRegion(region);
@@ -120,6 +121,7 @@ function selectLocalSeams(
   const { indices, positions } = mesh;
   const { inside, component, root, parents } = surfaceComponents(indices, distances, side);
   const rims = new Map<number, { edges: Edges; valid: boolean }>();
+  let coincident = false;
   const low: Vec3 = [Infinity, Infinity, Infinity], high: Vec3 = [-Infinity, -Infinity, -Infinity];
   function extendBounds(x: number, y: number, z: number): void {
     low[0] = Math.min(low[0], x); high[0] = Math.max(high[0], x);
@@ -142,7 +144,7 @@ function selectLocalSeams(
     const id = component(a, b, c);
     if (id < 0) {
       if (distances[a] === 0 && distances[b] === 0 && distances[c] === 0 &&
-          cutFootprintScope(footprint([a, b, c]), region) !== 'outside') throw new Error(coincidentFace);
+          cutFootprintScope(footprint([a, b, c]), region) !== 'outside') coincident = true;
       continue;
     }
     const polygon = clipTriangle([a, b, c], side, distances, intersection);
@@ -156,18 +158,21 @@ function selectLocalSeams(
     }
   }
   const selected = new Set<number>(), seams = new Set<string>(), touchesPlane = new Set<number>();
+  let partial = false;
   for (const [id, rim] of rims) {
     const boundary = [...rim.edges].filter(([, edge]) => !edge.paired);
     if (!boundary.length) continue;
     touchesPlane.add(id);
     const vertices = new Set(boundary.flatMap(([, { from, to }]) => [from, to]));
-    if (!containsCutSeam(footprint(vertices), region)) continue;
-    if (!rim.valid) throw new Error(seamError);
+    const scope = cutFootprintScope(footprint(vertices), region);
+    partial ||= scope === 'partial';
+    if (scope !== 'inside') continue;
+    if (!rim.valid) throw new LocalSeamSelectionError(seamError);
     selected.add(id);
     for (const [key] of boundary) seams.add(key);
     for (const vertex of vertices) extendBounds(...point(vertex));
   }
-  if (!selected.size) throw new Error('The local region contains no complete cut seam on that side. Move or enlarge it, or switch sides.');
+  if (!selected.size) throw new LocalSeamSelectionError(partial ? partialCutSeam : coincident ? coincidentFace : noCutSeam);
 
   // A closed cavity could be an independent shell entirely within the detached surface.
   // Decline that ambiguity instead of leaving a possible cavity behind with the other piece.
@@ -178,10 +183,30 @@ function selectLocalSeams(
   for (let i = 0; i < parents.length; i++) {
     if (!parents[i] || touchesPlane.has(root(i))) continue;
     if (low.every((value, axis) => value <= positions[i * 3 + axis] && positions[i * 3 + axis] <= high[axis])) {
-      throw new Error('A separate shell may be enclosed by the local piece. Move the plane to include its seam or seal the mesh first.');
+      throw new LocalSeamSelectionError('A separate shell may be enclosed by the local piece. Move the plane to include its seam or seal the mesh first.');
     }
   }
-  return { side, seams, detaches: (a: number, b: number, c: number) => selected.has(component(a, b, c)) };
+  const extent = high.reduce((volume, value, axis) => volume * (value - low[axis]), 1);
+  return { side, partial, extent, seams, detaches: (a: number, b: number, c: number) => selected.has(component(a, b, c)) };
+}
+
+/** Open pieces need not enclose a volume. Use their bounds to pick the smaller eligible side. */
+function localSeams(mesh: IndexedMesh, distances: Float64Array, region: CutRegion, u: Vec3, v: Vec3,
+  intersection: (a: number, b: number) => number, point: (id: number) => Vec3) {
+  validateCutRegion(region);
+  if (region.side !== 'auto') return selectLocalSeams(mesh, distances, { ...region, side: region.side }, u, v, intersection, point);
+  const candidates = [];
+  let failure: LocalSeamSelectionError | undefined;
+  for (const side of ['positive', 'negative'] as const) {
+    try {
+      candidates.push(selectLocalSeams(mesh, distances, { ...region, side }, u, v, intersection, point));
+    } catch (error) {
+      if (!(error instanceof LocalSeamSelectionError)) throw error;
+      if (!failure || failure.message === noCutSeam) failure = error;
+    }
+  }
+  if (!candidates.length) throw failure;
+  return candidates.sort((a, b) => a.extent - b.extent)[0];
 }
 
 /** Each unpaired edge must be present, oppositely directed, in the other half. Follow its reverse
@@ -288,7 +313,7 @@ function capLoops(kernel: ManifoldToplevel, loops: number[][], point: (id: numbe
  * components with complete seams inside the rectangle. Existing defects can remain outside it. */
 export function splitOpenSurface(
   kernel: ManifoldToplevel, mesh: IndexedMesh, plane: Plane,
-): [IndexedMesh, IndexedMesh] | null {
+): { halves: [IndexedMesh, IndexedMesh]; detached?: CutSide; partial?: boolean; seam: Float32Array } | null {
   const { positions, indices } = mesh;
   const { u, v, n } = planeFrame(plane);
   if (!Number.isFinite(plane.offset) || !n.every(Number.isFinite)) throw new Error('Set a valid cutting plane.');
@@ -319,7 +344,7 @@ export function splitOpenSurface(
     const i = (id < distances.length ? id : id - distances.length) * 3;
     return [array[i], array[i + 1], array[i + 2]];
   };
-  const local = plane.region && selectLocalSeams(mesh, distances, plane.region, u, v, intersection, get);
+  const local = plane.region && localSeams(mesh, distances, plane.region, u, v, intersection, get);
   const positive = new Half(Math.ceil(indices.length / 2)), negative = new Half(Math.ceil(indices.length / 2));
   const retained = local?.side === -1 ? positive : negative;
   for (let i = 0; i < indices.length; i += 3) {
@@ -362,8 +387,16 @@ export function splitOpenSurface(
   const combined = new Float32Array(positions.length + extra.length);
   combined.set(positions);
   combined.set(extra, positions.length);
-  return [positive, negative].map(({ indices, length }) =>
+  const halves = [positive, negative].map(({ indices, length }) =>
     ({ positions: combined, indices: indices.subarray(0, length) })) as [IndexedMesh, IndexedMesh];
+  const seam = new Float32Array(loops.reduce((size, loop) => size + loop.length * 6, 0));
+  let cursor = 0;
+  for (const loop of loops) for (let i = 0; i < loop.length; i++) {
+    seam.set(get(loop[i]), cursor);
+    seam.set(get(loop[(i + 1) % loop.length]), cursor + 3);
+    cursor += 6;
+  }
+  return { halves, seam, detached: local && (local.side < 0 ? 'negative' : 'positive'), partial: local?.partial };
 }
 
 /** Retry a representational collision on both sides of the requested plane. Real seam
@@ -371,7 +404,7 @@ export function splitOpenSurface(
 export function splitOpenWithPrecisionRetry(kernel: ManifoldToplevel, mesh: IndexedMesh, plane: Plane) {
   function attempt(candidate: Plane) {
     const pieces = splitOpenSurface(kernel, mesh, candidate);
-    return pieces && { positive: pieces[0], negative: pieces[1], plane: candidate };
+    return pieces && { ...pieces, plane: candidate };
   }
   try {
     return attempt(plane);
@@ -386,7 +419,8 @@ export function splitOpenWithPrecisionRetry(kernel: ManifoldToplevel, mesh: Inde
         const split = attempt(candidate);
         if (split) return split;
       } catch (retry) {
-        if (!(retry instanceof SeamPrecisionError) && !(retry instanceof Error && retry.message === seamError)) throw retry;
+        if (!(retry instanceof SeamPrecisionError) && !(retry instanceof LocalSeamSelectionError) &&
+            !(retry instanceof Error && (retry.message === seamError || retry.message === coincidentFace))) throw retry;
       }
     }
     throw error;

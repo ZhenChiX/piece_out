@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { cutFace, sourceFaceIds } from '../src/mesh/cutFaces.ts';
 import { connectCutPair } from '../src/mesh/connectors.ts';
 import { defaultConnector } from '../src/mesh/connectorSettings.ts';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
@@ -14,12 +15,17 @@ function stlMesh(body) {
   return readBinaryStl(writeBinaryStl({ positions: vertProperties, indices: triVerts }, numProp), 1);
 }
 
-function closedPair(source, plane) {
-  const halves = splitSolid({ body: source, bounds: source.boundingBox(), volume: source.volume() }, plane);
+function connectedPair(body, plane, settings) {
+  const source = { body, bounds: body.boundingBox(), volume: body.volume() };
+  const originals = sourceFaceIds(source);
+  const local = plane.region && splitLocal(kernel, source, plane, originals);
+  const halves = local?.halves ?? splitSolid(source, plane);
   try {
-    return halves.map(stlMesh);
+    const face = cutFace(halves[local?.detached === 'negative' ? 1 : 0], plane, originals);
+    assert.ok(face, 'The kernel generated a mating face');
+    return connectCutPair(kernel, halves, plane, face.footprint, settings);
   } finally {
-    halves.forEach((body) => body.delete());
+    halves.forEach((half) => half.delete());
   }
 }
 
@@ -28,7 +34,7 @@ test('round connector exports closed meshes sharing the original mating coordina
   const plane = { axis: 'Z', offset: 0 };
   let outputs;
   try {
-    outputs = connectCutPair(kernel, closedPair(box, plane), plane, { ...defaultConnector, pegSide: 'negative' });
+    outputs = connectedPair(box, plane, { ...defaultConnector, pegSide: 'negative' });
     const [socket, peg] = outputs;
     assert.equal(peg.boundingBox().max[2], defaultConnector.depth);
     assert.equal(socket.boundingBox().min[2], 0);
@@ -54,7 +60,7 @@ test('rotated cut and positive-side peg keep the expected insertion depth', () =
   plane.offset = dot(n, translation);
   let outputs;
   try {
-    outputs = connectCutPair(kernel, closedPair(posed, plane), plane, { ...defaultConnector, pegSide: 'positive', u: 2, v: -3 });
+    outputs = connectedPair(posed, plane, { ...defaultConnector, pegSide: 'positive', u: 2, v: -3 });
     const [peg, socket] = outputs;
     assert.ok(peg.volume() > posed.volume() / 2 && socket.volume() < posed.volume() / 2);
     const mesh = stlMesh(peg);
@@ -75,10 +81,9 @@ test('rejects a cut-edge placement, insufficient depth, and invalid clearance', 
   const box = kernel.Manifold.cube([20, 20, 4], true);
   const plane = { axis: 'Z', offset: 0 };
   try {
-    const pair = closedPair(box, plane);
-    assert.throws(() => connectCutPair(kernel, pair, plane, { ...defaultConnector, u: 8 }), /more room on the cut face/);
-    assert.throws(() => connectCutPair(kernel, pair, plane, defaultConnector), /break through/);
-    assert.throws(() => connectCutPair(kernel, pair, plane, { ...defaultConnector, clearance: NaN }), /Clearance per side/);
+    assert.throws(() => connectedPair(box, plane, { ...defaultConnector, u: 8 }), /more room on the cut face/);
+    assert.throws(() => connectedPair(box, plane, defaultConnector), /break through/);
+    assert.throws(() => connectedPair(box, plane, { ...defaultConnector, clearance: NaN }), /Clearance per side/);
   } finally {
     box.delete();
   }
@@ -90,10 +95,9 @@ test('uses the actual seam material and accepts offsets away from a central hole
   const shell = box.subtract(hole);
   const plane = { axis: 'Z', offset: 0 };
   try {
-    const pair = closedPair(shell, plane);
     const settings = { ...defaultConnector, diameter: 2 };
-    assert.throws(() => connectCutPair(kernel, pair, plane, settings), /break through/);
-    const outputs = connectCutPair(kernel, pair, plane, { ...settings, u: 7 });
+    assert.throws(() => connectedPair(shell, plane, settings), /break through/);
+    const outputs = connectedPair(shell, plane, { ...settings, u: 7 });
     try {
       for (const body of outputs) createSolid(kernel, stlMesh(body)).body.delete();
     } finally { outputs.forEach((body) => body.delete()); }
@@ -110,17 +114,16 @@ test('a Local connector stays on the detached Y seam when the other component cr
   const right = box.translate([18, 0, 0]);
   const source = left.add(right);
   const plane = { axis: 'Y', offset: 0, region: { u: -18, v: 0, width: 20, height: 20, side: 'positive' } };
-  const halves = splitLocal(kernel, { body: source, bounds: source.boundingBox(), volume: source.volume() }, plane);
   let outputs;
   try {
-    outputs = connectCutPair(kernel, halves.map(stlMesh), plane, { ...defaultConnector, pegSide: 'positive' });
+    outputs = connectedPair(source, plane, { ...defaultConnector, pegSide: 'positive' });
     assert.equal(outputs[0].boundingBox().min[1], -defaultConnector.depth);
     assert.equal(outputs[0].boundingBox().max[0], -10);
     assert.equal(outputs[1].boundingBox().max[0], 26);
     for (const body of outputs) createSolid(kernel, stlMesh(body)).body.delete();
   } finally {
     outputs?.forEach((body) => body.delete());
-    [...halves, source, left, right, box].forEach((body) => body.delete());
+    [source, left, right, box].forEach((body) => body.delete());
   }
 });
 
@@ -130,7 +133,7 @@ for (const shape of ['square', 'tapered']) {
     const plane = { axis: 'Z', offset: 0 };
     let outputs;
     try {
-      outputs = connectCutPair(kernel, closedPair(box, plane), plane, { ...defaultConnector, shape });
+      outputs = connectedPair(box, plane, { ...defaultConnector, shape });
       const [peg, socket] = outputs;
       assert.equal(peg.boundingBox().min[2], -3);
       assert.ok(peg.volume() > 4000 && socket.volume() < 4000);

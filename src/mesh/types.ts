@@ -6,7 +6,8 @@ export type Axis = 'X' | 'Y' | 'Z';
 export type Bounds = { min: Vec3; max: Vec3 };
 /** A known flat cut surface in the immutable asset coordinate system. */
 export type CapPlane = { normal: Vec3; offset: number };
-export type CutRegion = { u: number; v: number; width: number; height: number; side: 'positive' | 'negative' };
+export type CutSide = 'positive' | 'negative';
+export type CutRegion = { u: number; v: number; width: number; height: number; side: CutSide | 'auto' };
 /** Dimensions and offsets on a mating cut face are in millimeters. Clearance is per side. */
 export type ConnectorSettings = { diameter: number; depth: number; clearance: number; u: number; v: number;
   shape: 'round' | 'square' | 'tapered'; pegSide: 'positive' | 'negative' };
@@ -87,13 +88,19 @@ export type FaceAnchor = { id: string; point: Vec3; normal: Vec3 };
 export type SplitResult = {
   id: string;
   pieces: [MeshAsset, MeshAsset];
+  /** The seam outline on the flat cut in world millimeters, two endpoints per segment. */
+  seam?: Float32Array;
+  detached?: CutSide;
+  partial?: boolean;
 };
+
+export type CutJob = { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen: boolean; connector?: ConnectorSettings };
+export type CutResult = { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number; connectorIssue?: string };
 
 export type Job =
   | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
   | { kind: 'sample' }
-  | { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen?: boolean }
-  | { kind: 'connector'; plane: Plane; pair: [Target, Target]; settings: ConnectorSettings }
+  | CutJob
   | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[]; localSide?: CutRegion['side']; surfaceCut: boolean }
   | { kind: 'overhang'; target: Target; angle: number }
   | ({ kind: 'support'; targets: SupportTarget[]; obstacles: SupportTarget[]; autoPlace: boolean } & SupportConfiguration)
@@ -104,8 +111,7 @@ export type Job =
 export type WorkerReply =
   | { kind: 'progress'; label: string; fraction?: number }
   | { kind: 'opened'; assets: MeshAsset[]; replaceId?: string; notice?: string }
-  | { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number }
-  | { kind: 'connected'; pieces: [MeshAsset, MeshAsset] }
+  | CutResult
   | { kind: 'guided'; plane: Plane }
   | { kind: 'overhang'; stats: OverhangStats }
   | { kind: 'supported'; results: SupportResult[]; autoPlaced: boolean }

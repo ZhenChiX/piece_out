@@ -21,5 +21,6 @@ export function connectorProblem(settings: ConnectorSettings): string | undefine
       return label + ' must be between ' + min + ' and ' + max + '.';
     }
   }
+  if (!connectorShapes.some(({ id }) => id === settings.shape)) return 'Choose a connector shape.';
   if (settings.pegSide !== 'positive' && settings.pegSide !== 'negative') return 'Choose the part that receives the peg.';
 }

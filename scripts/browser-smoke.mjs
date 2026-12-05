@@ -282,6 +282,7 @@ async function smoke(browser, origin) {
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
     await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     assert.ok(await page.getByRole('button', { name: 'Local', exact: true }).isEnabled());
+    await page.getByLabel('Cut preview colors').waitFor();
     assert.ok(await page.getByRole('button', { name: 'Cut open mesh' }).isEnabled());
     assert.equal(await page.getByTestId('download-positive').count(), 0);
     await page.getByRole('button', { name: 'Model', exact: true }).click();
@@ -373,16 +374,17 @@ async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
       await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
       await offset.fill('2.5');
-      await split.click();
       await page.getByRole('status').getByText('Splitting and capping full mesh…').waitFor();
       const progress = page.getByRole('progressbar', { name: 'Mesh job progress' });
       assert.ok(Number(await progress.getAttribute('value')) > 0);
       await page.getByRole('button', { name: 'Cancel job' }).click();
       assert.equal(await progress.count(), 0);
-      await page.getByText(/job canceled/i).waitFor();
+      const resumePreview = page.getByRole('button', { name: 'Resume cut preview' });
+      await resumePreview.waitFor();
       await page.getByRole('button', { name: 'Show export options' }).click();
       await page.getByTestId('download-positive').waitFor();
       assert.match(await page.getByTestId('cut-timing').textContent(), /1\.25 mm/);
+      await resumePreview.click();
       await split.click();
       await waitFor(page, page.getByTestId('cut-timing').filter({ hasText: /^Z = 2\.5 mm/ }));
       console.log('PASS canceled a dense cut, retained downloads, and cut again in a new worker');

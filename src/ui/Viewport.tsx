@@ -11,6 +11,7 @@ import { planeCenter, planeFrame } from '../mesh/plane.ts';
 import { bindTools, xyzQuaternion } from './viewportTools.ts';
 import type { Pose, ToolProps } from './viewportTools.ts';
 import type { Bounds, Detail, MeshAsset, PartPose, Plane, Preview, ScenePart, Vec3 } from '../mesh/types.ts';
+import type { CutDisplay } from './cutDisplay.ts';
 import { sceneBounds } from './scene.ts';
 import { createPlacementPreview } from './placementPreview.ts';
 import { createSurfaceOverlay, installSurfaceOverlay, previewColors, updateSurfaceOverlay } from './surfaceOverlay.ts';
@@ -21,7 +22,7 @@ const FAST_ORBIT_TRIANGLES = 1_000_000;
 const NEUTRAL = 0xa5aaa5, POSITIVE = 0xc6ad91, NEGATIVE = 0x83a59b, SELECTED = 0x76bad1, HOVER = 0xffc485;
 const SUPPORT = 0x82c994;
 type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; overhang: number | null;
-  supportResults?: { pose: PartPose; missed: Vec3[] }[] };
+  cutDisplay?: CutDisplay; supportResults?: { pose: PartPose; missed: Vec3[] }[] };
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
 type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
 type ViewState = {
@@ -155,10 +156,11 @@ function highlight(state: ViewState, props: Props): void {
     if (!view) continue;
     const selected = props.selection.includes(part.id);
     const base = part.supportFor ? SUPPORT : part.side === 'positive' ? POSITIVE : part.side === 'negative' ? NEGATIVE : NEUTRAL;
-    const color = selected ? SELECTED : state.hovered === part.id ? HOVER : base;
+    const side = props.cutDisplay?.sides.get(part.id);
+    const color = side ? previewColors[side] : selected ? SELECTED : state.hovered === part.id ? HOVER : base;
     for (const draw of [view.fast, view.full]) {
-      draw.material.color.setHex(color);
-      if (draw.material.userData.rim) draw.material.userData.rim.value = selected ? 0.42 : 0;
+      draw.material.color.set(color);
+      if (draw.material.userData.rim) draw.material.userData.rim.value = selected && !side ? 0.42 : 0;
     }
   }
 }
@@ -354,6 +356,28 @@ export function Viewport(props: Props) {
 
   useEffect(() => {
     const state = graph.current;
+    const seams = props.cutDisplay?.seams;
+    if (!state || !seams?.length) return;
+    const outline = new Group();
+    const material = new LineBasicMaterial({ color: previewColors.seam, depthWrite: false, transparent: true });
+    for (const { positions, translation } of seams) {
+      const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3));
+      const line = new LineSegments(geometry, material);
+      line.position.fromArray(translation);
+      line.renderOrder = 1;
+      outline.add(line);
+    }
+    state.models.parent?.add(outline);
+    state.render();
+    return () => {
+      outline.removeFromParent();
+      for (const line of outline.children as LineSegments[]) line.geometry.dispose();
+      material.dispose();
+    };
+  }, [props.cutDisplay]);
+
+  useEffect(() => {
+    const state = graph.current;
     setPlacementLabel(null);
     if (!state || !props.pickingFace || props.locked || props.selection.length !== 1) return;
     const id = props.selection[0];
@@ -406,13 +430,11 @@ export function Viewport(props: Props) {
     if (!state) return;
     if (props.cutter || props.locked || props.pickingFace) state.hovered = null;
     highlight(state, props);
-    const solidTarget = props.parts.some((part) => props.selection.includes(part.id) && part.asset.inspection.volume !== null);
     for (const part of props.parts) {
       const view = state.parts.get(part.id);
       if (!view) continue;
       const selected = props.selection.includes(part.id);
-      const cutTarget = selected && (solidTarget ? part.asset.inspection.volume !== null : props.selection.length === 1);
-      updateSurfaceOverlay(view.overlay, cutTarget && props.cutter ? props.plane : null, selected && !part.supportFor ? props.overhang : null);
+      updateSurfaceOverlay(view.overlay, selected && !part.supportFor ? props.overhang : null);
     }
     if (state.floor?.material instanceof LineBasicMaterial) {
       // Keep the plate visible through navigation and subdued behind the cutter.
@@ -446,7 +468,7 @@ export function Viewport(props: Props) {
       }
     }
     state.render();
-  }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap, props.cutterBounds, props.pickingFace, props.overhang]);
+  }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap, props.cutterBounds, props.pickingFace, props.overhang, props.cutDisplay]);
 
   useEffect(() => {
     const state = graph.current;

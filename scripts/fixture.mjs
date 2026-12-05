@@ -131,9 +131,8 @@ export function makeStitchFixture(options) {
   return output;
 }
 
-/** A two-prong solid with two missing facets across the far prong's corner.
- * The four-edge opening is non-planar and crosses Z = 6. The near prong's seam is intact. */
-export function makeOpenProngsFixture() {
+/** A two-prong solid. The optional non-planar opening crosses the far prong's seam at Z = 6. */
+export function makeProngsFixture(open = false) {
   const coordinates = [[0, 2, 6, 14, 18, 20], [0, 1, 7, 8], [0, 4, 14]];
   const cells = [];
   for (let x = 0; x < 5; x++) for (let y = 0; y < 3; y++) cells.push([x, y, 0]);
@@ -152,7 +151,7 @@ export function makeOpenProngsFixture() {
       vertex[v] = coordinates[v][cell[v] + j];
       return vertex;
     });
-    const defective = cell[0] === 3 && cell[2] === 1 && sign > 0;
+    const defective = open && cell[0] === 3 && cell[2] === 1 && sign > 0;
     if (!defective || axis !== 0) faces.push([0, 1, 2].map((i) => corners[i]));
     if (!defective || axis !== 1) faces.push([0, 2, 3].map((i) => corners[i]));
     if (sign < 0) {
@@ -167,3 +166,5 @@ export function makeOpenProngsFixture() {
   }
   return bytes;
 }
+
+export function makeOpenProngsFixture() { return makeProngsFixture(true); }

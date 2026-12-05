@@ -76,7 +76,7 @@ export function suggestGlobalCut(mesh: IndexedMesh, plane: Plane, surfaceCut: bo
 /** Fit a Local rectangle around the closest closed cross-section to the visible stroke hits.
  * All vertices and stroke samples are posed in world millimeters. The cut worker still
  * checks component connectivity, winding, intersections, and both cap boundaries. */
-export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: Vec3[], side: CutRegion['side'] = plane.region?.side ?? 'positive'): CutRegion {
+export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: Vec3[], side: CutRegion['side'] = plane.region?.side ?? 'auto'): CutRegion {
   const { n, u, v } = planeFrame(plane);
   const distances = sectionDistances(mesh, plane, n);
   const nodes = sectionGraph(mesh, distances, u, v);

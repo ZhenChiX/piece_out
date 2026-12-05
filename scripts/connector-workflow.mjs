@@ -1,55 +1,107 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { makeFixture } from './fixture.mjs';
+import { makeFixture, makeProngsFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
+/** The draft leaves only committed scene rows visible in the inspector. */
 export async function connectorWorkflow(page) {
+  page.setDefaultTimeout(20_000);
   const button = (name) => page.getByRole('button', { name, exact: true });
-  await page.getByLabel('Model file', { exact: true }).setInputFiles({
-    name: 'connector-cube.stl', mimeType: 'model/stl', buffer: makeFixture(),
-  });
-  await page.getByText('Closed mesh · ready to cut', { exact: true }).waitFor();
-  await button('Edit cutting plane').click();
-  await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
-  await button('Z').click();
-  await button('Split model').click();
+  const rows = page.getByRole('list', { name: 'Scene parts' }).getByRole('listitem');
+  const split = button('Split model');
+  const legend = page.getByLabel('Cut preview colors', { exact: true });
+  const model = page.getByLabel('Model file', { exact: true });
+  const add = page.getByRole('checkbox', { name: 'Add connector' });
+  async function open(name, buffer, scope) {
+    await model.setInputFiles({ name, mimeType: 'model/stl', buffer });
+    await page.getByText('Closed mesh · ready to cut', { exact: true }).waitFor();
+    await button('Edit cutting plane').click();
+    await button('Place plane manually').click();
+    await button(scope).click();
+    await button('Z').click();
+  }
+  async function enter(label, value) {
+    const input = page.getByRole('spinbutton', { name: label, exact: true });
+    await input.fill(String(value));
+    await input.press('Enter');
+  }
+  async function exported(side, offset) {
+    const pending = page.waitForEvent('download');
+    await page.getByTestId('download-' + side).click();
+    const file = await pending;
+    try {
+      return inspectStl(await readFile(await file.path()), { axis: 2, offset });
+    } finally {
+      await file.delete();
+    }
+  }
 
-  const drawer = page.locator('details').filter({ has: page.locator('summary').filter({ hasText: 'Cut connector' }) });
-  await drawer.locator('summary').click();
-  const shape = drawer.getByLabel('Connector shape', { exact: true });
-  assert.equal(await shape.inputValue(), 'flat');
-  assert.equal(await button('Preview connector').count(), 0);
+  await open('prongs.stl', makeProngsFixture(), 'Local');
+  await enter('Position (mm)', 6);
+  await enter('Center X (mm)', 4);
+  await enter('Width X (mm)', 2);
+  await page.getByRole('alert').filter({ hasText: /part of a cut seam/ }).waitFor();
+  assert.equal(await legend.count(), 0);
+  assert.ok(await split.isDisabled());
+  await enter('Center X (mm)', 8.5);
+  await enter('Width X (mm)', 15);
+  await legend.getByText('Detached').waitFor();
+  await legend.getByText('Remainder').waitFor();
+  await page.getByText('Partially enclosed neighbors stay attached.').waitFor();
+  await page.getByRole('checkbox', { name: 'Separate preview pieces' }).check();
+  const canvas = await page.locator('canvas').boundingBox();
+  await page.mouse.click(canvas.x + canvas.width * 0.1, canvas.y + canvas.height * 0.4);
+  assert.ok(await legend.isVisible(), 'a click without a plane drag keeps the verified preview');
+  assert.equal(await rows.count(), 1);
+  assert.equal(await add.isChecked(), false);
+  await split.click();
+  const [edge, remainder] = [await exported('positive', 6), await exported('negative', 6)];
+  assert.deepEqual(edge.min, [2, 1, 6]);
+  assert.deepEqual(edge.max, [6, 7, 14]);
+  assert.ok(Math.abs(edge.volume - 192) < 1e-7);
+  assert.equal(remainder.max[2], 14);
+  assert.ok(Math.abs(edge.volume + remainder.volume - 1120) < 1e-7);
+  await button('Reset scene').click();
+
+  await open('connector-cube.stl', makeFixture(), 'Global');
+  await legend.waitFor();
+  assert.equal(await add.isChecked(), false);
+  assert.equal(await page.getByLabel('Connector shape', { exact: true }).count(), 0);
+  await add.check();
+  const shape = page.getByLabel('Connector shape', { exact: true });
   await shape.selectOption('square');
-  assert.equal(await drawer.getByLabel('Protruding side', { exact: true }).inputValue(), 'positive');
-  await drawer.getByLabel('Protruding side', { exact: true }).selectOption('negative');
-  const offset = drawer.getByLabel('Offset U (mm)', { exact: true });
-  await offset.fill('19');
-  await offset.press('Enter');
-  await button('Preview connector').click();
+  const pegSide = page.getByLabel('Protruding side', { exact: true });
+  assert.equal(await pegSide.inputValue(), 'positive');
+  await pegSide.selectOption('negative');
+  await enter('Offset U (mm)', 19);
   await page.getByRole('alert').filter({ hasText: /needs more room on the cut face/ }).waitFor();
-  const undoTitle = await button('Undo').getAttribute('title');
+  await legend.waitFor();
+  assert.ok(await split.isDisabled(), 'an invalid joint never commits a flat cut');
+  assert.equal(await rows.count(), 1);
+  await add.uncheck();
+  await legend.waitFor();
+  assert.ok(await split.isEnabled(), 'turning off the connector restores flat cuts');
 
-  await offset.fill('0');
-  await offset.press('Enter');
-  await button('Preview connector').click();
-  await button('Apply connector').waitFor();
-  await button('Discard connector').click();
-  assert.equal(await button('Undo').getAttribute('title'), undoTitle);
+  await add.check();
   await shape.selectOption('tapered');
-  await button('Preview connector').click();
-  await button('Apply connector').click();
-  await drawer.getByText(/already has a connector/).waitFor();
-
-  const downloadPromise = page.waitForEvent('download');
-  await page.getByTestId('download-negative').click();
-  const peg = await downloadPromise;
-  const exported = inspectStl(await readFile(await peg.path()), { axis: 2, offset: 0 });
-  assert.equal(exported.max[2], 3);
-  assert.equal(exported.degenerateFacets, 0);
-  assert.ok(exported.volume > 32_000);
-  await peg.delete();
-
+  await enter('Offset U (mm)', 0);
+  await legend.waitFor();
+  assert.ok(await split.isEnabled());
+  await page.getByRole('checkbox', { name: 'Separate preview pieces' }).uncheck();
+  assert.equal(await rows.count(), 1, 'preview never edits the scene');
+  await split.click();
+  const peg = await exported('negative', 0);
+  const socket = await exported('positive', 0);
+  assert.equal(peg.max[2], 3);
+  assert.equal(peg.degenerateFacets, 0);
+  assert.ok(peg.volume > 32_000 && socket.volume < 32_000);
+  assert.equal(await rows.count(), 2);
   await button('Undo').click();
-  await button('Preview connector').waitFor();
-  console.log('PASS cut connector collision rejection, discard, STL export, and undo');
+  assert.equal(await rows.count(), 1, 'one undo restores the uncut model');
+  assert.ok(await add.isChecked());
+  assert.equal(await shape.inputValue(), 'tapered');
+  await legend.waitFor();
+  await button('Redo').click();
+  assert.equal(await rows.count(), 2);
+  console.log('PASS exact Local preview, grazing neighbor, pre-cut connector fit, matched STL exports, and atomic undo/redo');
 }

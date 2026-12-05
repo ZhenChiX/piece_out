@@ -15,6 +15,7 @@ export type ToolProps = {
   onSelect: (id: string | null, toggle: boolean) => void;
   onPose: (poses: Pose[]) => void;
   onPlane: (plane: Plane) => void;
+  onPlaneDrag: (dragging: boolean) => void;
   onStroke: (stroke: CutStroke | null) => void;
 };
 
@@ -168,6 +169,7 @@ export function bindTools(binding: Bindings) {
     event.stopImmediatePropagation();
     const dx = event.clientX - gesture.start.x, dy = event.clientY - gesture.start.y;
     if (!gesture.moved && Math.hypot(dx, dy) < 3) return;
+    if (!gesture.moved && gesture.plane) binding.props().onPlaneDrag(true);
     gesture.moved = true;
     pointRay(event);
     const { snap, onPlane } = binding.props();
@@ -219,9 +221,11 @@ export function bindTools(binding: Bindings) {
     if (cancelled) {
       pivot.position.copy(gesture.origin);
       pivot.quaternion.copy(gesture.rotation);
-      if (gesture.plane) binding.props().onPlane(gesture.plane);
-      else binding.preview(gesture.parts);
+      if (gesture.plane) {
+        if (gesture.moved) binding.props().onPlane(gesture.plane);
+      } else binding.preview(gesture.parts);
     } else if (gesture.poses) binding.props().onPose(gesture.poses);
+    if (gesture.plane && gesture.moved) binding.props().onPlaneDrag(false);
     binding.render();
   }
 

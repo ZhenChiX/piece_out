@@ -14,7 +14,7 @@
     },
     {
       "question": "Can I make the cut pieces fit together?",
-      "answer": "After a cut produces two closed pieces, open Cut connector before moving them. Preview a round peg and matching socket, then adjust the fit clearance to suit your printer."
+      "answer": "Place a plane on one closed model in Cutter, then enable Add connector. Preview a round peg, square key, or tapered peg and the matching socket. Adjust the fit clearance to suit your printer before splitting."
     },
     {
       "question": "What do the red marks on the support preview mean?",

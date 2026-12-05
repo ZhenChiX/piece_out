@@ -62,8 +62,8 @@ export function RegionFields({ region, axis, tilted, disabled, onChange, onFit }
     <div className="region-actions"><label className="field">Detach side
       <select value={region.side} disabled={disabled} onChange={(event) =>
         onChange({ ...region, side: event.target.value as CutRegion['side'] })}
-        {...hint('Choose the highlighted side of the seam to detach in a Local cut.')}>
-        <option value="positive">Positive</option><option value="negative">Negative</option>
+        {...hint('Automatic chooses the smaller eligible piece. Pick a side to override it.')}>
+        <option value="auto">Automatic</option><option value="positive">Positive</option><option value="negative">Negative</option>
       </select>
     </label><button type="button" className="text-button" onClick={onFit} disabled={disabled}
       {...hint('Resize the Local rectangle to enclose the selected model bounds.')}>Fit region to selection</button></div>

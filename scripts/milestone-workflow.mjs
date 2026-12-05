@@ -174,8 +174,8 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await button('Cutter').click();
   await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
   await button('X').click();
-  await button('Cut open mesh').click();
   await page.getByRole('alert').getByText(/cut seam is open/).waitFor();
+  assert.ok(await button('Cut open mesh').isDisabled());
   assert.equal(await row(/^open-cube\.stl/).count(), 1);
   await button('Z').click();
   await page.getByRole('spinbutton', { name: 'Position (mm)' }).fill('1.25');
@@ -223,9 +223,9 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
   await button('Z').click();
   await page.getByRole('spinbutton', { name: 'Position (mm)' }).fill('6');
-  await button('Cut open mesh').click();
   await page.getByRole('alert').getByText(/cut seam is open/).waitFor();
-  await page.keyboard.press('s');
+  assert.ok(await button('Cut open mesh').isDisabled());
+  await button('Size').click();
   assert.equal(await button('Local').getAttribute('aria-pressed'), 'true');
   for (const [label, value] of [['Center X', '4'], ['Center Y', '4'], ['Width X', '6'], ['Height Y', '8']]) {
     const input = page.getByRole('spinbutton', { name: label + ' (mm)', exact: true });

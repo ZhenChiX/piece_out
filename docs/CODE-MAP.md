@@ -35,6 +35,8 @@ piece_out/
 │   ├── ui/
 │   │   ├── App.tsx           Editor controls, scene transactions, and downloads
 │   │   ├── ConnectorTools.tsx  Peg and socket dimensions and preview controls
+│   │   ├── cutDisplay.ts     Display poses and seam outlines for the validated cut assets
+│   │   ├── useCutPreview.ts  Debounced cut review, cancellation, and stale-result guards
 │   │   ├── ExportTools.tsx   Format, assembly grouping, and download controls
 │   │   ├── InspectorFields.tsx  Commit numeric XYZ and region edits on Enter or blur
 │   │   ├── Icon.tsx          Shared interface icons
@@ -62,6 +64,7 @@ piece_out/
 │       ├── plane.ts         Shared preset basis, rotation, projections, and signed plane offsets
 │       ├── localCut.ts      Scoped caps and connected-half selection
 │       ├── cutGuide.ts      Scope-aware plane guidance and Local footprint from a viewport stroke
+│       ├── cutFaces.ts      New cap provenance, rectangle tests, and seam outlines
 │       ├── connectors.ts    Closed peg and socket geometry, wall clearance and interference checks
 │       ├── connectorSettings.ts  Connector dimensions and shared validation
 │       ├── exportLayout.ts  Shared assembly grouping for the export dock and 3MF writer
@@ -102,7 +105,7 @@ piece_out/
 | Change face placement or orientation | `placementPlanes.ts` estimates selectable planes from full-detail asset buffers. `placementPreview.ts` resolves hover and click to one plane. `placement.ts` computes the pose and plate contact in mm. | Check flat and curved placement, exported minimum Z, and undo. |
 | Change caps, allowable mesh defects, or cut tolerance | `kernel.ts` validates closed partitions. `openCut.ts` finds connected components on the detach side, scopes their seams, and validates both caps. `repair.ts` handles defect diagnostics and local fixes. | Inspect exported topology, winding, bounds, and volume with independent fixtures. |
 | Change plane orientation or footprint | `mesh/plane.ts` defines the frame and placement. `kernel.ts` performs global splits. `localCut.ts` measures seam footprints in that frame. | Rotate and translate the prong fixture, then independently inspect exported caps and neighboring geometry. |
-| Change Draw cut or Support inspection | `viewportTools.ts` samples a gesture on the visible part. `cutGuide.ts` fits the section on the posed mesh. `surfaceOverlay.ts` shades the preview. `overhang.ts` measures the selected part above Z = 0. | Check nearby contours, a broken seam, angle and plate contact, then run the browser prototype workflow. |
+| Change Draw cut or cut preview | `viewportTools.ts` samples a gesture on the visible part. `cutGuide.ts` fits the section on the posed mesh. `localCut.ts` chooses complete seams using cap provenance from `cutFaces.ts`. `useCutPreview.ts` sends the draft to the cut worker. `cutDisplay.ts` places and colors the verified outputs before they are committed. | Check two neighboring seams, a broken seam, coincident faces, a hollow piece, connector fit, and preview invalidation after an edit. |
 | Change automatic support settings or routing | `supportSettings.ts` owns both styles' presets and limits. `supportPlacement.ts` shortlists poses and `supportContacts.ts` adapts the sample grid. `supports.ts` routes Hybrid branches and needles, ranks plans, and fuses both styles. `organicSupports.ts` routes Organic forks and fits caps below slopes. Both call `supportRoutes.ts` for detours. `mesh.worker.ts` compares poses, checks spacing, and verifies exports. `SupportTools.tsx` renders controls and coverage, and `Viewport.tsx` draws missed contact markers. | Check a zero-support pose, a wide underside, a blocked shelf, a fully obstructed part, and STL and 3MF exports. |
 | Change mouse focus, movement, or resizing | `ui/viewportTools.ts` resolves ownership and returns live poses. `Viewport.tsx` draws the handles. `App.tsx` commits scene edits. | Run the mouse-driven production tests, including Shift selection, Escape during a drag, and group export. |
 | Change preview quality or mesh memory cost | `preview.ts` owns display simplification. `stl.ts` owns parser allocations. The scene owns immutable full-resolution assets. The worker owns temporary kernel allocations. | Record timings, memory, output volume, and viewport responsiveness on both dense fixtures. |
