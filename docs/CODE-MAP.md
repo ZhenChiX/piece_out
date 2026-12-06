@@ -68,8 +68,9 @@ piece_out/
 │       ├── plane.ts         Shared preset basis, rotation, projections, and signed plane offsets
 │       ├── localCut.ts      Scoped caps and picked connected-piece selection
 │       ├── cutGuide.ts      Stroke guidance, closed contour tracking, and nearby seam search
+│       ├── sectionIndex.ts  Posed triangle index for fast contour previews
 │       ├── cutOutline.ts    Ordered seam loops and polygon offset for display
-│       ├── contour.worker.ts  Lightweight posed section preview
+│       ├── contour.worker.ts  Prepares one posed mesh index and traces the latest section
 │       ├── shapeDraft.ts    Shared outline and depth validation
 │       ├── surfacePick.worker.ts  Full-resolution visible surface hits and occlusion
 │       ├── shapeCut.ts      Bounded solid cutter and both partition outputs

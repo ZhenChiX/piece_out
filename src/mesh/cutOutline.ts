@@ -39,28 +39,39 @@ export function seamLoops(seam: Float32Array, plane: Plane): Vec2[][] {
   return loops;
 }
 
-/** The padded footprint is for the viewport. Adjusting it never changes the
- * authoritative seam or the set of components the cut worker detaches. */
-export function cutOutline(kernel: ManifoldToplevel, plane: Plane, loops: Vec2[][], margin: number): CutOutline {
+/** Convert a closed U/V path into world-space line segments in millimeters. */
+export function outlineSegments(plane: Plane, paths: Vec2[][]): Float32Array {
+  const frame = planeFrame(plane);
+  const segments = new Float32Array(paths.reduce((count, path) => count + path.length, 0) * 6);
+  let i = 0;
+  for (const path of paths) for (let j = 0; j < path.length; j++, i += 6) {
+    segments.set(pointOnPlane(frame, path[j], plane.offset), i);
+    segments.set(pointOnPlane(frame, path[(j + 1) % path.length], plane.offset), i + 3);
+  }
+  return segments;
+}
+
+/** The padded footprint is only drawn in the viewport. */
+export function contourFootprint(kernel: ManifoldToplevel, plane: Plane, loops: Vec2[][], margin: number): Omit<CutOutline, 'seam'> {
   const frame = planeFrame(plane);
   const world = (p: Vec2) => pointOnPlane(frame, p, plane.offset);
-  function edges(paths: Vec2[][]): Float32Array {
-    const segments = new Float32Array(paths.reduce((count, path) => count + path.length, 0) * 6);
-    let i = 0;
-    for (const path of paths) for (let j = 0; j < path.length; j++, i += 6) {
-      segments.set(world(path[j]), i);
-      segments.set(world(path[(j + 1) % path.length]), i + 3);
-    }
-    return segments;
-  }
   const section = kernel.CrossSection.ofPolygons(loops, 'EvenOdd');
   try {
-    const offset = section.offset(Math.min(outlineMargin.max, Math.max(outlineMargin.min, margin)), 'Round', 2, 16);
+    const padding = Math.min(outlineMargin.max, Math.max(outlineMargin.min, margin));
+    const offset = section.offset(padding, 'Round', 2, 16);
+    let simplified: typeof offset | undefined;
     try {
-      const paths = offset.toPolygons();
-      return { seam: edges(loops), edge: edges(paths),
+      // Triangulate a lighter guide footprint. The highlighted seam still uses
+      // every original point, and the cut never reads this display polygon.
+      simplified = offset.simplify(Math.min(0.01, padding / 10));
+      const paths = (simplified.numContour() === offset.numContour() ? simplified : offset).toPolygons();
+      return { edge: outlineSegments(plane, paths),
         fill: { positions: Float32Array.from(paths.flatMap((path) => path.flatMap(world))),
           indices: Uint32Array.from(kernel.triangulate(paths).flat()) } };
-    } finally { offset.delete(); }
+    } finally { simplified?.delete(); offset.delete(); }
   } finally { section.delete(); }
+}
+
+export function cutOutline(kernel: ManifoldToplevel, plane: Plane, loops: Vec2[][], margin: number): CutOutline {
+  return { seam: outlineSegments(plane, loops), ...contourFootprint(kernel, plane, loops, margin) };
 }

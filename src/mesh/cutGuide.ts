@@ -40,20 +40,28 @@ export function matchesSection({ probes, epsilon }: SectionMatch, edges: Iterabl
   return false;
 }
 
-function sectionDistances({ positions }: IndexedMesh, plane: Plane, n: Vec3): Float64Array {
+function sectionDistances({ positions, indices }: IndexedMesh, plane: Plane, n: Vec3, triangles?: number[]): Float64Array {
   if (!Number.isFinite(plane.offset) || !n.every(Number.isFinite)) throw new Error('Draw a valid cut line.');
   const distances = new Float64Array(positions.length / 3);
-  for (let i = 0; i < positions.length; i += 3) {
+  function measure(i: number): void {
     const x = positions[i] * n[0], y = positions[i + 1] * n[1], z = positions[i + 2] * n[2];
     const distance = x + y + z - plane.offset;
     const rounding = (Math.abs(x) + Math.abs(y) + Math.abs(z) + Math.abs(plane.offset)) * 8 * Number.EPSILON;
     distances[i / 3] = Math.abs(distance) <= rounding ? 0 : distance;
   }
+  if (triangles) {
+    for (const triangle of triangles) for (let corner = 0; corner < 3; corner++) {
+      measure(indices[triangle * 3 + corner] * 3);
+    }
+  } else {
+    for (let i = 0; i < positions.length; i += 3) measure(i);
+  }
   return distances;
 }
 
 /** Connect each intersected face's endpoints into contours in the plane's U/V frame. */
-function sectionGraph({ positions, indices }: IndexedMesh, distances: Float64Array, u: Vec3, v: Vec3): Map<string | number, Node> {
+function sectionGraph({ positions, indices }: IndexedMesh, distances: Float64Array, u: Vec3, v: Vec3,
+  triangles?: number[]): Map<string | number, Node> {
   const nodes = new Map<string | number, Node>();
   function sectionNode(a: number, b: number): Node {
     const vertex = distances[a] === 0 ? a : distances[b] === 0 ? b : null;
@@ -67,7 +75,9 @@ function sectionGraph({ positions, indices }: IndexedMesh, distances: Float64Arr
     }
     return node;
   }
-  for (let i = 0; i < indices.length; i += 3) {
+  const count = triangles?.length ?? indices.length / 3;
+  for (let triangle = 0; triangle < count; triangle++) {
+    const i = (triangles ? triangles[triangle] : triangle) * 3;
     const a = indices[i], b = indices[i + 1], c = indices[i + 2];
     const x = distances[a], y = distances[b], z = distances[c];
     if (x > 0 && y > 0 && z > 0 || x < 0 && y < 0 && z < 0 || x === 0 && y === 0 && z === 0) continue;
@@ -104,10 +114,10 @@ export function suggestGlobalCut(mesh: IndexedMesh, plane: Plane, surfaceCut: bo
 
 /** Trace one connected intersection in the cutter's U/V frame from posed world mm.
  * A tracked section must still cover the landmark or approach it within local slack. */
-function nearestLoop(mesh: IndexedMesh, plane: Plane, hits: Vec3[], tracking: boolean): Vec2[] {
+function nearestLoop(mesh: IndexedMesh, plane: Plane, hits: Vec3[], tracking: boolean, triangles?: number[]): Vec2[] {
   const { n, u, v } = planeFrame(plane);
-  const distances = sectionDistances(mesh, plane, n);
-  const nodes = sectionGraph(mesh, distances, u, v);
+  const distances = sectionDistances(mesh, plane, n, triangles);
+  const nodes = sectionGraph(mesh, distances, u, v, triangles);
   const stroke = hits.map((point): Vec2 => [dot(point, u), dot(point, v)]);
   const from = stroke[0], to = stroke[stroke.length - 1];
   if (!from || !to) throw new Error('Draw across a visible area of the selected part.');
@@ -187,11 +197,12 @@ export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: Vec3[],
   return region;
 }
 
-/** The inexpensive moving outline and the exact cut use the same tracked intersection. */
-export function trackedSection(mesh: IndexedMesh, plane: Plane & { region: CutRegion }): { loop: Vec2[]; match: SectionMatch } {
+/** The moving outline can pass sorted candidate triangle IDs from a spatial index.
+ * Candidates must include every face touching the plane in posed world millimeters. */
+export function trackedSection(mesh: IndexedMesh, plane: Plane & { region: CutRegion }, triangles?: number[]): { loop: Vec2[]; match: SectionMatch } {
   const snap = plane.region.snap;
   if (!snap || !snap.anchor.every(Number.isFinite) || !(snap.reach > 0 && snap.reach <= 1)) throw new Error('Pick a valid Local seam.');
-  const loop = nearestLoop(mesh, plane, [snap.anchor], true);
+  const loop = nearestLoop(mesh, plane, [snap.anchor], true, triangles);
   const probes = [0, 1 / 3, 2 / 3].map((fraction): Vec2 => {
     const i = Math.floor(loop.length * fraction);
     const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];

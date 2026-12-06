@@ -1,42 +1,58 @@
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import { trackedSection } from './cutGuide.ts';
-import { cutOutline, seamLoops } from './cutOutline.ts';
+import { contourFootprint, outlineSegments, seamLoops } from './cutOutline.ts';
 import { loadKernel } from './kernel.ts';
+import { createSectionIndex } from './sectionIndex.ts';
 import { readBinaryStl } from './stl.ts';
 import { rotationMatrix, transformPositions } from './transform.ts';
 import type { CutOutline, CutRegion, Plane, Target } from './types.ts';
 
 export type OutlineRequest = { plane: Plane & { region: CutRegion }; margin: number; seam?: Float32Array };
-export type OutlineReply = { outline?: CutOutline; issue?: string };
+export type OutlineReply = { kind: 'seam'; seam: Float32Array }
+  | { kind: 'footprint'; footprint: Omit<CutOutline, 'seam'> }
+  | { kind: 'error'; issue: string };
+export type OutlinePreview = Pick<CutOutline, 'seam'> & Partial<Omit<CutOutline, 'seam'>>;
+export type OutlineMessage = { kind: 'prepare'; target: Target } | { kind: 'outline'; request: OutlineRequest };
 const worker = self as DedicatedWorkerGlobalScope;
-let target: Target | undefined;
-let mesh: ReturnType<typeof readBinaryStl> | undefined;
+let prepared: ReturnType<typeof prepare> | undefined;
 let kernel: ReturnType<typeof loadKernel> | undefined;
+
+async function prepare(target: Target) {
+  const mesh = readBinaryStl(await target.source.file.arrayBuffer(), target.source.millimetersPerUnit);
+  if (target.rotation.some(Boolean) || target.translation.some(Boolean)) {
+    transformPositions(mesh.positions, rotationMatrix(mesh.bounds, target.rotation, target.translation));
+  }
+  const candidates = createSectionIndex(mesh);
+  return { mesh, candidates };
+}
 
 /** This worker owns one posed input for an active contour tool. Exact split and
  * export jobs use their own worker, so rotating or resizing remains responsive. */
-worker.onmessage = async ({ data }: MessageEvent<{ target?: Target; request: OutlineRequest }>) => {
+worker.onmessage = async ({ data }: MessageEvent<OutlineMessage>) => {
+  if (data.kind === 'prepare') {
+    prepared = prepare(data.target);
+    // An error is reported when an outline is requested, even if warmup failed earlier.
+    void prepared.catch(() => {});
+    return;
+  }
   try {
-    if (data.target) target = data.target;
     const { plane, margin, seam } = data.request;
     let loops;
     if (seam) loops = seamLoops(seam, plane);
     else {
-      if (!mesh) {
-        if (!target) throw new Error('Select a part to find its seam.');
-        mesh = readBinaryStl(await target.source.file.arrayBuffer(), target.source.millimetersPerUnit);
-        if (target.rotation.some(Boolean) || target.translation.some(Boolean)) {
-          transformPositions(mesh.positions, rotationMatrix(mesh.bounds, target.rotation, target.translation));
-        }
-      }
-      loops = [trackedSection(mesh, plane).loop];
+      if (!prepared) throw new Error('Select a part to find its seam.');
+      const { mesh, candidates } = await prepared;
+      loops = [trackedSection(mesh, plane, candidates(plane)).loop];
     }
     if (!loops.length) throw new Error('The cut has no closed outline to expand.');
-    const outline = cutOutline(await (kernel ??= loadKernel(wasmUrl)), plane, loops, margin);
-    worker.postMessage({ outline } satisfies OutlineReply, [
-      outline.seam.buffer, outline.edge.buffer, outline.fill.positions.buffer, outline.fill.indices.buffer,
+    // Draw the traced seam before offsetting and triangulating its padded footprint.
+    const line = outlineSegments(plane, loops);
+    worker.postMessage({ kind: 'seam', seam: line } satisfies OutlineReply, [line.buffer] as Transferable[]);
+    const footprint = contourFootprint(await (kernel ??= loadKernel(wasmUrl)), plane, loops, margin);
+    worker.postMessage({ kind: 'footprint', footprint } satisfies OutlineReply, [
+      footprint.edge.buffer, footprint.fill.positions.buffer, footprint.fill.indices.buffer,
     ] as Transferable[]);
   } catch (error) {
-    worker.postMessage({ issue: error instanceof Error ? error.message : 'The outline could not be drawn.' } satisfies OutlineReply);
+    worker.postMessage({ kind: 'error', issue: error instanceof Error ? error.message : 'The outline could not be drawn.' } satisfies OutlineReply);
   }
 };

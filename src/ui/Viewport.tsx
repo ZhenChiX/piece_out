@@ -8,13 +8,14 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { centerOf } from '../mesh/transform.ts';
 import { planeCenter, planeFrame } from '../mesh/plane.ts';
+import type { OutlinePreview } from '../mesh/contour.worker.ts';
 import { bindTools, xyzQuaternion } from './viewportTools.ts';
 import type { Pose, ToolProps } from './viewportTools.ts';
-import type { Bounds, CutOutline, Detail, MeshAsset, PartPose, Plane, Preview, ScenePart, Vec3 } from '../mesh/types.ts';
+import type { Bounds, Detail, MeshAsset, PartPose, Plane, Preview, ScenePart, Vec3 } from '../mesh/types.ts';
 import type { CutDisplay } from './cutDisplay.ts';
 import { sceneBounds } from './scene.ts';
 import { createPlacementPreview } from './placementPreview.ts';
-import { createSurfaceOverlay, installSurfaceOverlay, previewColors, updateSurfaceOverlay } from './surfaceOverlay.ts';
+import { createSurfaceOverlay, installSurfaceOverlay, previewColors, updateCutGuide, updateSurfaceOverlay } from './surfaceOverlay.ts';
 import { addConnectorMarker, addContour, addShape } from './cutAids.ts';
 import type { ConnectorMarker } from './cutAids.ts';
 
@@ -24,7 +25,8 @@ const FAST_ORBIT_TRIANGLES = 1_000_000;
 const NEUTRAL = 0xa5aaa5, POSITIVE = 0xc6ad91, NEGATIVE = 0x83a59b, SELECTED = 0x76bad1, HOVER = 0xffc485;
 const SUPPORT = 0x82c994;
 type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; overhang: number | null;
-  cutDisplay?: CutDisplay; cutOutline?: CutOutline; connectorMarker?: ConnectorMarker; pendingContour: boolean;
+  cutDisplay?: CutDisplay; cutOutline?: OutlinePreview; connectorMarker?: ConnectorMarker; pendingContour: boolean;
+  cutGuideTargets?: ReadonlySet<string>; liveCutGuide: boolean;
   supportResults?: { pose: PartPose; missed: Vec3[] }[] };
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
 type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
@@ -99,7 +101,7 @@ function createView(part: ScenePart): ViewPart {
 }
 
 /** Auto mode favors selected parts when the full scene exceeds the draw budget. */
-function applyQuality(state: ViewState, { parts, selection, quality, overhang }: Props): void {
+function applyQuality(state: ViewState, { parts, selection, quality, overhang, cutGuideTargets, liveCutGuide, plane }: Props): void {
   const orbitIsDense = state.orbiting &&
     parts.reduce((sum, part) => sum + part.asset.inspection.triangles, 0) > FAST_ORBIT_TRIANGLES;
   let trianglesLeft = FULL_PREVIEW_TRIANGLES;
@@ -108,8 +110,11 @@ function applyQuality(state: ViewState, { parts, selection, quality, overhang }:
     const view = state.parts.get(part.id);
     if (!view) continue;
     const triangles = part.asset.inspection.triangles;
-    const full = quality === 'Full' || (quality === 'Auto' && !orbitIsDense && triangles <= trianglesLeft) ||
-      (overhang !== null && selection.includes(part.id) && view.fast instanceof Points);
+    const selected = selection.includes(part.id);
+    const fastGuide = liveCutGuide && selected && triangles > FAST_ORBIT_TRIANGLES && view.fast instanceof Mesh;
+    const needsSurface = overhang !== null && selected || Boolean(plane?.region && cutGuideTargets?.has(part.id));
+    const full = !fastGuide && (quality === 'Full' || (quality === 'Auto' && !orbitIsDense && triangles <= trianglesLeft)) ||
+      (needsSurface && view.fast instanceof Points);
     view.full.visible = full;
     view.fast.visible = !full;
     if (full) trianglesLeft -= triangles;
@@ -163,7 +168,7 @@ function highlight(state: ViewState, props: Props): void {
     const color = side ? previewColors[side] : selected ? SELECTED : state.hovered === part.id ? HOVER : base;
     for (const draw of [view.fast, view.full]) {
       draw.material.color.set(color);
-      if (draw.material.userData.rim) draw.material.userData.rim.value = selected && !side ? 0.42 : 0;
+      if (draw.material.userData.rim) draw.material.userData.rim.value = selected && !side && !props.cutGuideTargets?.has(part.id) ? 0.42 : 0;
     }
   }
 }
@@ -232,10 +237,18 @@ export function Viewport(props: Props) {
     key.position.set(3, -5, 7);
     fill.position.set(-5, 5, 1);
     scene.add(new AmbientLight(0xe0e8db, 1.15), key, fill, models, plane, connectorGhost, pivot, gizmo.getHelper());
+    let renderFrame: number | null = null;
     const state: ViewState = {
       renderer, camera, controls, gizmo, pivot, models, plane, placement: null, parts: new Map(), floor: null,
       hovered: null, corners: [], orbiting: false, dragging: () => false,
-      render: () => renderer.render(scene, camera),
+      // A plane edit can update several gizmo properties together. Draw the latest state once.
+      render: () => {
+        if (graph.current !== state || renderFrame !== null) return;
+        renderFrame = requestAnimationFrame(() => {
+          renderFrame = null;
+          renderer.render(scene, camera);
+        });
+      },
     };
     graph.current = state;
     let restoreDetail: ReturnType<typeof setTimeout> | undefined;
@@ -244,11 +257,13 @@ export function Viewport(props: Props) {
       canvas: renderer.domElement, camera, orbit: controls, gizmo, pivot, props: () => latest.current,
       corners: () => state.corners, render: state.render, preview: (poses) => showPoses(state, poses),
       pick: (ray, exact) => {
+        state.models.updateMatrixWorld(true);
         ray.params.Points = { threshold: controls.target.distanceTo(camera.position) / 450 };
         const surfaces = [...state.parts.values()].map(({ full, fast }) => exact && full.visible ? full : fast);
         return ray.intersectObjects(surfaces, false)[0]?.object.parent?.userData.id ?? null;
       },
       pickStroke: (ray) => {
+        state.models.updateMatrixWorld(true);
         ray.params.Points = { threshold: controls.target.distanceTo(camera.position) / 450 };
         const hit = ray.intersectObjects([...state.parts.values()].map(({ fast }) => fast), false)[0];
         return hit && hit.object.parent?.userData.id === latest.current.selection[0] ? hit.point : null;
@@ -312,6 +327,8 @@ export function Viewport(props: Props) {
     resize.observe(element);
     frameBounds(state, null);
     return () => {
+      graph.current = null;
+      if (renderFrame !== null) cancelAnimationFrame(renderFrame);
       clearTimeout(restoreDetail);
       resize.disconnect();
       controls.dispose();
@@ -328,7 +345,6 @@ export function Viewport(props: Props) {
       clearPlane(connectorGhost);
       renderer.dispose();
       renderer.domElement.remove();
-      graph.current = null;
     };
   }, []);
 
@@ -458,6 +474,7 @@ export function Viewport(props: Props) {
       if (!view) continue;
       const selected = props.selection.includes(part.id);
       updateSurfaceOverlay(view.overlay, selected && !part.supportFor ? props.overhang : null);
+      updateCutGuide(view.overlay, props.cutGuideTargets?.has(part.id) ? props.plane : null);
     }
     if (state.floor?.material instanceof LineBasicMaterial) {
       // Keep the plate visible through navigation and subdued behind the cutter.
@@ -497,7 +514,7 @@ export function Viewport(props: Props) {
     }
     state.render();
   }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap, props.cutterBounds,
-    props.pickingFace, props.overhang, props.cutDisplay, props.cutAction, props.pendingContour]);
+    props.pickingFace, props.overhang, props.cutDisplay, props.cutAction, props.pendingContour, props.cutGuideTargets, props.liveCutGuide]);
 
   useEffect(() => {
     const state = graph.current;

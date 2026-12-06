@@ -9,13 +9,14 @@ import { inspectStl } from './stl-evidence.mjs';
 
 import { planeFrame, planeCenter, placePlane, projectedRange, transformCap } from '../src/mesh/plane.ts';
 import { splitOpenSurface, splitOpenWithPrecisionRetry } from '../src/mesh/openCut.ts';
-import { suggestCutRegion, suggestGlobalCut } from '../src/mesh/cutGuide.ts';
+import { suggestCutRegion, suggestGlobalCut, trackedSection } from '../src/mesh/cutGuide.ts';
+import { createSectionIndex } from '../src/mesh/sectionIndex.ts';
 import { measureOverhangs } from '../src/mesh/overhang.ts';
 import { platePose } from '../src/mesh/placement.ts';
 import { placementPlanes, supportPoint } from '../src/mesh/placementPlanes.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
 import { meshHealth, repairMesh } from '../src/mesh/repair.ts';
-import { rotationMatrix, transformPoint } from '../src/mesh/transform.ts';
+import { rotationMatrix, transformPoint, transformPositions } from '../src/mesh/transform.ts';
 import { commitScene, emptyScene, initialHistory, restoreScene } from '../src/ui/scene.ts';
 
 const kernel = await loadKernel();
@@ -623,6 +624,24 @@ test('drawn cut guide fits the closest intact contour and declines a nearer brok
   assert.equal(suggestCutRegion(mesh, plane, [[3, 1, 6], [5, 1, 6]], 'negative').side, 'negative');
   assert.throws(() => suggestCutRegion(mesh, plane, [[14, 3, 6], [14, 5, 6]]), /open seam/);
   assert.throws(() => suggestCutRegion(mesh, plane, [[40, 40, 6], [42, 40, 6]]), /near the stroke/);
+});
+
+test('indexed Contour previews match full scans after posing an inch-scaled mesh', () => {
+  const mesh = parse(makeFixture({ divisions: 20, curved: true, units: 25.4 }), 25.4);
+  const center = [14, -7, 11];
+  const rotation = [17, 28, 9];
+  transformPositions(mesh.positions, rotationMatrix(mesh.bounds, rotation, center));
+  const plane = placePlane({ axis: 'Z', offset: 0 }, center, rotation);
+  const region = suggestCutRegion(mesh, plane, [center], 'auto', true);
+  const findTriangles = createSectionIndex(mesh);
+  for (const shift of [0, 1.125, -3.75]) {
+    const draft = { ...plane, region, offset: plane.offset + shift };
+    const triangles = findTriangles(draft);
+    assert.ok(triangles.length > 0 && triangles.length < mesh.indices.length / 3);
+    assert.deepEqual(trackedSection(mesh, draft, triangles), trackedSection(mesh, draft));
+  }
+  const miss = { ...plane, region, offset: plane.offset + 100 };
+  assert.throws(() => trackedSection(mesh, miss, findTriangles(miss)), /picked seam ends here/);
 });
 
 test('Global draw keeps a full plane and checks the entire cross-section for open meshes', () => {

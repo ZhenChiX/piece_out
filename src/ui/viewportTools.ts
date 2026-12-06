@@ -111,6 +111,7 @@ export function bindTools(binding: Bindings) {
   function pointRay(event: PointerEvent): void {
     const box = canvas.getBoundingClientRect();
     const ndc = new Vector2(2 * (event.clientX - box.left) / box.width - 1, 1 - 2 * (event.clientY - box.top) / box.height);
+    camera.updateMatrixWorld();
     ray.setFromCamera(ndc, camera);
     // Camera clips are view-space depths. The surface worker uses distance along the ray.
     const alongView = ray.ray.direction.dot(camera.getWorldDirection(new Vector3()));
@@ -195,7 +196,10 @@ export function bindTools(binding: Bindings) {
     if (props.cutter && !plane) return;
     const freeTurn = Boolean(plane && event.shiftKey);
     const corner = plane?.region && !freeTurn ? cornerAt(event) : -1;
-    if (gizmo.object && corner < 0 && !freeTurn) gizmo.pointerHover(null);
+    if (gizmo.object && corner < 0 && !freeTurn) {
+      gizmo.getHelper().updateMatrixWorld(true);
+      gizmo.pointerHover(null);
+    }
     const handle = Boolean(gizmo.object && gizmo.axis && corner < 0 && !freeTurn);
     const hit = !plane && !handle ? binding.pick(ray, true) : null;
     if (!plane && !handle && (!hit || !props.selection.includes(hit))) return;

@@ -8,7 +8,7 @@ import { placePlane, planeCenter, planeFrame, projectedRange } from '../mesh/pla
 import { outlineProblem, removeShapePoint, shapeProblem } from '../mesh/shapeDraft.ts';
 import { organicProfileSettings, supportProfileSettings, validateSupportConfiguration } from '../mesh/supportSettings.ts';
 import type { SupportConfiguration, SupportNozzle, SupportProfile, SupportStyle } from '../mesh/supportSettings.ts';
-import { centerOf, rotationMatrix, transformPoint } from '../mesh/transform.ts';
+import { centerOf, rotatedBounds, rotationMatrix, transformPoint } from '../mesh/transform.ts';
 import { RegionFields, VectorFields } from './InspectorFields.tsx';
 import type { CutAction, CutStroke, Pose, Tool } from './viewportTools.ts';
 import type { Axis, ConnectorSettings, CutJob, ExportFormat, FaceAnchor, Job, MeshAsset, OverhangStats, PartPose, Plane, RepairReport, ScenePart, ShapeCut, SupportStats, ThreeMfLayout, Vec2, Vec3 } from '../mesh/types.ts';
@@ -205,29 +205,45 @@ export function App() {
   const connectorAllowed = Boolean(active && active.asset.inspection.volume !== null);
   const shapeReady = cutter && shapeMode && !editingLocked && connectorAllowed && shape && !shapeProblem(shape);
   const requestedConnector = addConnector && connectorAllowed ? connectorSettings : undefined;
+  const planeTargets = useMemo(() => openTarget ? [openTarget] : solids, [openTarget, solids]);
   const cutRequest = useMemo<CutJob | null>(() => planeDragging ? null : shapeReady && shape && active ? {
     kind: 'cut', plane: shape.plane, shape, targets: [targetOf(active)], allowOpen: false,
   } : planeReady ? {
-    kind: 'cut', plane, targets: (openTarget ? [openTarget] : solids).map(targetOf), allowOpen: Boolean(openTarget),
+    kind: 'cut', plane, targets: planeTargets.map(targetOf), allowOpen: Boolean(openTarget),
     connector: requestedConnector,
-  } : null, [planeReady, shapeReady, shape, active, planeDragging, plane, openTarget, solids, requestedConnector]);
+  } : null, [planeReady, shapeReady, shape, active, planeDragging, plane, openTarget, planeTargets, requestedConnector]);
   const preview = useCutPreview(cutRequest);
   const visibleParts = useMemo(() => solo && selection.length ? parts.filter(({ id, supportFor }) =>
     selection.includes(id) || Boolean(supportFor && selection.includes(supportFor))) : parts, [solo, selection, parts]);
   const surfacePick = useSurfacePick(cutter && shapeMode ? active : null, visibleParts);
   const cutIssue = preview.error ?? preview.result?.connectorIssue;
   const cutReady = Boolean(preview.result && !cutIssue);
+  // The guide follows the editable plane and never supplies pieces to Split.
+  const livePlane = planeReady && showPlane && !contourMode && !preview.result && !cutIssue && !preview.stopped ? plane : null;
+  const cutGuideTargets = useMemo(() => {
+    if (!livePlane) return undefined;
+    const { n } = planeFrame(livePlane);
+    return new Set(planeTargets.filter(({ asset, rotation, translation }) => {
+      const [min, max] = projectedRange(rotatedBounds(asset.inspection.bounds, rotation, translation), n);
+      return min < livePlane.offset && livePlane.offset < max;
+    }).map(({ id }) => id));
+  }, [livePlane, planeTargets]);
   const detached = preview.result?.results[0]?.detached;
   const cutFace = preview.result?.results[0];
   const connectorFit = preview.result?.connectorFit;
-  const contourPart = active ?? solids[0];
-  const contourVisible = cutter && contourMode && planePlaced && showPlane && tool !== 'draw' && Boolean(plane.region?.snap);
-  const contourTarget = useMemo(() => contourVisible && contourPart ? targetOf(contourPart) : null, [contourVisible, contourPart]);
+  const contourPart = cutter && contourMode ? active ?? (canLocal ? solids[0] : null) : null;
+  const contourVisible = Boolean(contourPart && planePlaced && showPlane && tool !== 'draw' && plane.region?.snap);
+  const contourTarget = useMemo(() => contourPart ? targetOf(contourPart) : null, [contourPart]);
   const contourRequest = useMemo(() => contourVisible && plane.region ? {
     plane: { ...plane, region: plane.region }, margin: contourMargin,
     seam: cutFace?.seam,
   } : null, [contourVisible, plane, contourMargin, cutFace?.seam]);
   const contour = useCutOutline(contourTarget, contourRequest);
+  const checkingContour = contourVisible && !preview.result && !cutIssue && !preview.stopped;
+  const cutGuideLabel = cutGuideTargets?.size ? plane.region ? 'Live seam guide' : 'Live plane guide'
+    : checkingContour
+      ? contour?.current ? contour.outline ? 'Tracked seam guide' : null : 'Updating tracked seam…'
+      : null;
   const spread = separateCut && bounds ? Math.max(requestedConnector?.depth ?? 0,
     Math.min(20, Math.max(...bounds.max.map((value, i) => value - bounds.min[i])) * 0.07)) + 1 : 0;
   const cutView = useMemo(() => preview.result && cutDisplay(parts, preview.result, spread), [parts, preview.result, spread]);
@@ -920,7 +936,8 @@ export function App() {
               </div>
             </div>
             <Viewport parts={shownParts} selection={viewSelection} cutDisplay={cutView} quality={quality} cutter={cutter} tool={tool} snap={snap}
-              cutOutline={contour?.outline} cutAction={cutAction} shape={cutter && shapeMode && !separateCut ? shape : null}
+              cutOutline={contour?.outline} cutGuideTargets={cutGuideTargets} liveCutGuide={Boolean(cutGuideTargets?.size || checkingContour)}
+              cutAction={cutAction} shape={cutter && shapeMode && !separateCut ? shape : null}
               connectorMarker={connectorMarker} pendingContour={contourMode && !plane.region?.snap}
               contourMargin={contourMargin} onMargin={setContourMargin} onConnector={pickConnector} onSeam={pickSeam}
               onShape={editShape} onCloseShape={closeShape} surfaceStatus={surfacePick.status} pickSurface={surfacePick.pick}
@@ -966,9 +983,10 @@ export function App() {
                   disabled={busy}>Load sample <Icon name="arrow" size={15} /></button>
               </div>
             </div>}
-            {(activeRepair || supportReview || progress || feedback) && <div className="viewport-feedback">
+            {(activeRepair || supportReview || progress || feedback || cutGuideLabel) && <div className="viewport-feedback">
               {activeRepair && <p className="viewport-notice">Repair preview</p>}
               {supportReview && <p className="viewport-notice">{supportReview.autoPlaced && !supportReview.hasTrees ? 'Placement preview' : 'Support preview'}</p>}
+              {cutGuideLabel && <p className="viewport-notice">{cutGuideLabel}</p>}
               {progress && <div className="job-progress"><p role="status">{progress.label}</p>
                 <progress aria-label="Mesh job progress" max={1} value={progress.fraction} />
                 <button type="button" className="text-button" onClick={jobs.progress ? jobs.cancel : preview.cancel}

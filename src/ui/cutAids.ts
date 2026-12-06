@@ -4,7 +4,8 @@ import {
 } from 'three';
 import { planeFrame, pointOnPlane } from '../mesh/plane.ts';
 import { outlineProblem } from '../mesh/shapeDraft.ts';
-import type { CutOutline, IndexedMesh, Plane, ShapeCut, Vec2, Vec3 } from '../mesh/types.ts';
+import type { OutlinePreview } from '../mesh/contour.worker.ts';
+import type { IndexedMesh, Plane, ShapeCut, Vec2, Vec3 } from '../mesh/types.ts';
 import { shapeHandles } from './viewportTools.ts';
 
 export type ConnectorMarker = { plane: Plane; uv: Vec2; width: number; valid: boolean | null; square: boolean };
@@ -12,7 +13,8 @@ const outlineColor = 0xa4d6ff, seamColor = 0xffedb6, nearColor = 0x9bdfff, farCo
 
 function wires(group: Group, vertices: Float32Array | number[], color: number, opacity: number): void {
   if (!vertices.length) return;
-  const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(new Float32Array(vertices), 3));
+  const positions = vertices instanceof Float32Array ? vertices : Float32Array.from(vertices);
+  const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3));
   const line = new LineSegments(geometry, new LineBasicMaterial({ color, opacity, transparent: true, depthWrite: false, depthTest: false }));
   line.renderOrder = 2;
   group.add(line);
@@ -34,9 +36,9 @@ function marker(group: Group, point: Vec3, color: number, size: number): void {
 }
 
 /** This translucent overlay uses world millimeters, just like the worker's cut. */
-export function addContour(group: Group, outline: CutOutline, showSeam: boolean): void {
-  fill(group, outline.fill, outlineColor, 0.16);
-  wires(group, outline.edge, outlineColor, 0.8);
+export function addContour(group: Group, outline: OutlinePreview, showSeam: boolean): void {
+  if (outline.fill) fill(group, outline.fill, outlineColor, 0.16);
+  if (outline.edge) wires(group, outline.edge, outlineColor, 0.8);
   if (showSeam) wires(group, outline.seam, seamColor, 0.95);
 }
 

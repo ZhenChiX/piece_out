@@ -152,6 +152,9 @@ export async function editorInteractions(page, downloadPieces) {
   await page.mouse.move(midX, midY - canvas.height * 0.07);
   await page.mouse.down();
   await page.mouse.move(midX, midY - canvas.height * 0.11, { steps: 5 });
+  await page.getByText('Live plane guide', { exact: true }).waitFor();
+  assert.ok(await button('Split model').isDisabled());
+  assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
   await page.mouse.up();
   assert.ok(Number(await page.getByLabel('Position (mm)', { exact: true }).inputValue()) > start + 1);
   assert.deepEqual((await readPlane(page)).normal, [0, 0, 1]);
