@@ -490,6 +490,15 @@ try {
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
       await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
       await page.getByRole('button', { name: 'Local', exact: true }).click();
+      await page.getByLabel('Cut preview colors').getByText('Detached').waitFor();
+      assert.ok(await page.locator('.cutter-panel').evaluate((panel) => {
+        const position = panel.querySelector('#cut-position').getBoundingClientRect();
+        const slider = panel.querySelector('[aria-label="Plane position"]').getBoundingClientRect();
+        const preview = panel.querySelector('.cut-review').getBoundingClientRect();
+        const dock = panel.closest('.inspector-scroll').getBoundingClientRect();
+        return slider.right <= position.left && slider.top > position.top && slider.bottom < position.bottom &&
+          position.bottom < preview.top && panel.getBoundingClientRect().bottom <= dock.bottom;
+      }), 'Local cutter controls and preview share the dock at 1280 × 720');
       assert.ok(await page.evaluate(() => devicePixelRatio === 1.5 && document.documentElement.scrollHeight <= innerHeight &&
         document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight));
       const shortcuts = page.locator('.shortcut-panel');
@@ -499,6 +508,13 @@ try {
         return bounds.top >= viewport.top && bounds.left >= viewport.left &&
           panel.scrollHeight <= panel.clientHeight + 1 && getComputedStyle(panel).overflowY === 'visible';
       }), 'all Cutter shortcuts fit at 1280 × 720');
+      await page.getByRole('button', { name: 'Show export options' }).click();
+      await page.getByLabel('Export format').selectOption('3mf');
+      assert.ok(await page.getByRole('button', { name: 'Download 3MF' }).evaluate((button) => {
+        const bounds = button.getBoundingClientRect();
+        const dock = button.closest('.inspector-scroll').getBoundingClientRect();
+        return bounds.top >= dock.top && bounds.bottom <= dock.bottom;
+      }), 'the 3MF download stays visible when the format adds grouping options');
       await page.setViewportSize({ width: 320, height: 640 });
       assert.ok(await shortcuts.evaluate((panel) => {
         const bounds = panel.getBoundingClientRect();

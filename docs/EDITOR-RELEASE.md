@@ -108,7 +108,7 @@ If closure fails, select one part, set its plane in **Cutter**, and choose **Cut
 
 Small surface-cut precision collisions retry at nearby positions within 0.005 mm. The finished cut and Undo use the accepted position, and the editor reports any shift. A broken seam still needs a different cut or repair.
 
-Cutter opens with a clear viewport. Choose **Plane**, **Contour**, or **Surface outline** in the right dock. The dock holds the cutting options and the upper-left palette mirrors the common shortcuts.
+Cutter opens with a clear viewport. Choose **Plane**, **Contour**, or **Surface outline** at the top of the right dock. Once the plane is placed, the dock groups the viewport tools above the axis and offset controls. Drag the position slider or type a precise offset beside it. The **Cut preview** card below these controls shows the piece colors and lets you separate them for inspection.
 
 In **Plane**, choose **Global** to cut through the whole selection or **Local** to cut within a rectangle. Both let you start with **Draw cut** (**K**) or **Place plane manually**. Move and rotate the plane with **G** and **R**. Drag a Local rectangle corner, use **S** to resize it, or open **Rectangle dimensions and orientation** for numeric values. The rectangle selects components whose complete seams fit inside it. Neighbors with partly enclosed seams stay attached.
 

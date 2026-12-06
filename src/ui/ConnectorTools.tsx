@@ -13,8 +13,8 @@ export function ConnectorTools({ blocked, disabled, enabled, settings, detached,
   onToggle: (enabled: boolean) => void; onChange: (settings: ConnectorSettings) => void;
   onPlacement: (placement: NonNullable<ConnectorSettings['placement']>) => void; onPick: () => void;
 }) {
-  const sideLabel = (side: CutSide) => (side === 'positive' ? 'Positive' : 'Negative') +
-    (detached ? detached === side ? ' · detached' : ' · remainder' : '');
+  const sideLabel = (side: CutSide) => detached ? detached === side ? 'Detached' : 'Remainder'
+    : side === 'positive' ? 'Positive' : 'Negative';
   return <section className="cut-connectors" aria-label="Cut connector">
     <label className="plane-visibility">
       <input type="checkbox" checked={enabled} disabled={disabled || Boolean(blocked)}
@@ -23,12 +23,15 @@ export function ConnectorTools({ blocked, disabled, enabled, settings, detached,
     </label>
     {blocked && <p className="tool-note">{blocked}</p>}
     {enabled && <>
-    <div className="segmented cut-placement" role="group" aria-label="Connector placement">
-      {(['auto', 'manual'] as const).map((placement) => <button type="button" key={placement} disabled={disabled}
-        aria-pressed={(settings.placement ?? 'manual') === placement} onClick={() => onPlacement(placement)}
-        {...hint(placement === 'auto' ? 'Find a seat with room for the peg and socket.' : 'Place the connector directly on the cut face.')}>
-        {placement === 'auto' ? 'Auto' : 'Manual'}
-      </button>)}
+    <div className="panel-choice">
+      <span className="field-label">Placement</span>
+      <div className="segmented" role="group" aria-label="Connector placement">
+        {(['auto', 'manual'] as const).map((placement) => <button type="button" key={placement} disabled={disabled}
+          aria-pressed={(settings.placement ?? 'manual') === placement} onClick={() => onPlacement(placement)}
+          {...hint(placement === 'auto' ? 'Find a seat with room for the peg and socket.' : 'Place the connector directly on the cut face.')}>
+          {placement === 'auto' ? 'Auto' : 'Manual'}
+        </button>)}
+      </div>
     </div>
     {settings.placement !== 'auto' && <button type="button" className="button secondary connector-pick"
       aria-pressed={picking} disabled={disabled || !canPick} onClick={onPick}

@@ -30,12 +30,15 @@ export function CutReview({ result, separate, onSeparate }: {
 }) {
   const detached = result.results[0]?.detached;
   const label = (side: CutSide) => detached ? detached === side ? 'Detached' : 'Remainder' : side === 'positive' ? 'Positive' : 'Negative';
-  return <div className="cut-review" aria-label="Cut preview">
-    <p className="overlay-key" aria-label="Cut preview colors">
-      <span><i style={{ background: previewColors.positive }} /> {label('positive')}</span>
-      <span><i style={{ background: previewColors.negative }} /> {label('negative')}</span>
-      {result.results.some(({ seam }) => seam?.length) && <span><i style={{ background: previewColors.seam }} /> Seam</span>}
-    </p>
+  return <div className="panel-review cut-review" aria-label="Cut preview">
+    <div className="review-title">
+      <strong>Cut preview</strong>
+      <p className="overlay-key" aria-label="Cut preview colors">
+        <span><i style={{ background: previewColors.positive }} /> {label('positive')}</span>
+        <span><i style={{ background: previewColors.negative }} /> {label('negative')}</span>
+        {result.results.some(({ seam }) => seam?.length) && <span><i style={{ background: previewColors.seam }} /> Seam</span>}
+      </p>
+    </div>
     {result.results.some(({ partial }) => partial) && <p className="tool-note">Partially enclosed neighbors stay attached.</p>}
     {result.results.some(({ pieces }) => pieces.some(({ source }) => source.openCut)) &&
       <p className="tool-note geometry-warning">Some output meshes retain existing defects.</p>}
@@ -49,24 +52,26 @@ export function ContourTools({ region, picking, margin, disabled, onPick, onMarg
   onPick: () => void; onMargin: (value: number) => void; onSide: (value: CutRegion['side']) => void;
 }) {
   return <div className="contour-tools">
-    <div className="cut-control-row">
-      <button type="button" className="button secondary" aria-pressed={picking} disabled={disabled} onClick={onPick}
-        {...hint('Click the desired branch near the current plane to select its contour.')}><Icon name="frame" size={15} />
-        {region.snap ? 'Pick another seam' : 'Pick seam'}</button>
-    </div>
+    <button type="button" className="button secondary" aria-pressed={picking} disabled={disabled} onClick={onPick}
+      {...hint('Click the desired branch near the current plane to select its contour.')}><Icon name="frame" size={15} />
+      {region.snap ? 'Pick another seam' : 'Pick seam'}</button>
     {region.snap && <>
-      <div className="grid-fields two">
-        <NumberField label="Margin (mm)" help="Grow the outline around the seam. Shortcut S lets you drag to resize."
-          value={margin} disabled={disabled} onChange={onMargin} {...outlineMargin} />
-        <label className="field">Detach side
-          <select value={region.side} onChange={(event) => onSide(event.target.value as CutRegion['side'])} disabled={disabled}>
-            <option value="auto">Automatic</option><option value="positive">Positive</option><option value="negative">Negative</option>
-          </select>
-        </label>
+      <div className="panel-range">
+        <span className="field-label" aria-hidden="true">Margin (mm)</span>
+        <input className="range" type="range" aria-label="Contour margin" {...outlineMargin} value={margin}
+          onChange={(event) => onMargin(event.target.valueAsNumber)} disabled={disabled}
+          {...hint('Adjust the footprint margin without changing the selected seam.')} />
+        <div className="range-value">
+          <NumberField label="Margin (mm)" hideLabel help="Grow the outline around the seam. Shortcut S lets you drag to resize."
+            value={margin} disabled={disabled} onChange={onMargin} {...outlineMargin} />
+        </div>
       </div>
-      <input className="range" type="range" aria-label="Contour margin" {...outlineMargin} value={margin}
-        onChange={(event) => onMargin(event.target.valueAsNumber)} disabled={disabled}
-        {...hint('Adjust the footprint margin without changing the selected seam.')} />
+      <label className="field panel-choice">Detach side
+        <select value={region.side} onChange={(event) => onSide(event.target.value as CutRegion['side'])} disabled={disabled}
+          {...hint('Automatic chooses the smaller eligible piece. Pick a side to override it.')}>
+          <option value="auto">Automatic</option><option value="positive">Positive</option><option value="negative">Negative</option>
+        </select>
+      </label>
     </>}
   </div>;
 }

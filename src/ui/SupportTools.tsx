@@ -87,17 +87,17 @@ export function SupportTools({
   const actions = action && <div className="inspector-action support-action">{action}</div>;
   return <>
     <section className="tool-panel support-tools" aria-labelledby="support-heading">
-      <h2 id="support-heading"><Icon name="support" /> Support preparation</h2>
-      <div className="support-choice">
+      <h2 id="support-heading" className="panel-title"><Icon name="support" /> Support preparation</h2>
+      <div className="panel-choice">
         <span id="support-style-label" className="field-label">Style</span>
-        <div className="segmented axis-buttons" role="group" aria-labelledby="support-style-label">
+        <div className="segmented" role="group" aria-labelledby="support-style-label">
           <button type="button" disabled={disabled} aria-pressed={style === 'hybrid'}
             {...hint('Route tree trunks with separate tapered contact needles.')} onClick={() => onStyle('hybrid')}>Hybrid</button>
           <button type="button" disabled={disabled} aria-pressed={style === 'organic'}
             {...hint('Grow curved, shared branches that end directly below the model.')} onClick={() => onStyle('organic')}>Organic</button>
         </div>
       </div>
-      <div className="support-choice">
+      <div className="panel-choice">
         <span id="support-nozzle-label" className="field-label">Nozzle</span>
         <div className="segmented axis-buttons" role="group" aria-labelledby="support-nozzle-label">
           {SUPPORT_NOZZLES.map((size) => <button key={size} type="button" disabled={disabled} aria-pressed={nozzle === size}
@@ -106,9 +106,9 @@ export function SupportTools({
             onClick={() => onNozzle(size)}>{size} mm</button>)}
         </div>
       </div>
-      <div className="support-choice">
+      <div className="panel-choice">
         <span id="support-placement-label" className="field-label">Placement</span>
-        <div className="segmented axis-buttons" role="group" aria-labelledby="support-placement-label">
+        <div className="segmented" role="group" aria-labelledby="support-placement-label">
           <button type="button" disabled={disabled} aria-pressed={automatic}
             {...hint('Compare plate orientations for coverage and support material.')}
             onClick={() => onPlacement('automatic')}>Automatic</button>
@@ -117,9 +117,9 @@ export function SupportTools({
             onClick={() => onPlacement('manual')}>Manual</button>
         </div>
       </div>
-      <div className="support-choice">
+      <div className="panel-choice">
         <span id="support-profile-label" className="field-label">Support preset</span>
-        <div className="segmented axis-buttons" role="group" aria-labelledby="support-profile-label">
+        <div className="segmented" role="group" aria-labelledby="support-profile-label">
           {SUPPORT_PROFILES.map(({ id, label, help }) => <button key={id} type="button" disabled={disabled}
             aria-pressed={profile === id && !customized} {...hint(help)} onClick={() => onProfile(id)}>{label}</button>)}
         </div>
@@ -149,8 +149,8 @@ export function SupportTools({
           <div><dt>Share of surface</dt><dd>{format.format(measurement.surfaceArea ? 100 * measurement.area / measurement.surfaceArea : 0)}%</dd></div>
         </dl>}
       </div>
-      {draft && <div className="support-report" role="status" aria-label="Support preview result">
-        <div className="support-result-title">
+      {draft && <div className="panel-review support-report" role="status" aria-label="Support preview result">
+        <div className="review-title">
           <strong>{draft.candidates ? draft.supported + ' / ' + draft.candidates + ' contacts reached' : 'No contacts at this angle and gap'}</strong>
           {draft.candidates > 0 && <span>{format.format(100 * draft.supported / draft.candidates)}%</span>}
         </div>
@@ -163,7 +163,7 @@ export function SupportTools({
       </div>}
       {draft && actions}
       {results.length > 1 && <details className="support-breakdown" open={results.length <= 4}>
-        <summary>Contacts by model</summary>
+        <summary className="section-summary">Contacts by model</summary>
         <ul>{results.map(({ name, stats }, i) => <li key={i}>
           <span title={name}>{name}</span><strong>{stats.supported} / {stats.candidates}</strong>
         </li>)}</ul>
