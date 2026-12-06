@@ -1,7 +1,7 @@
 import type { Mat4 } from 'manifold-3d';
 import { centerOf, rotationMatrix } from './transform.ts';
 import { axisIndex, planeAxes } from './types.ts';
-import type { Bounds, CapPlane, CutRegion, Plane, Vec3 } from './types.ts';
+import type { Bounds, CapPlane, CutRegion, Plane, Vec2, Vec3 } from './types.ts';
 
 const origin: Bounds = { min: [0, 0, 0], max: [0, 0, 0] };
 
@@ -36,6 +36,11 @@ export function planeFrame(plane: Plane): { u: Vec3; v: Vec3; n: Vec3 } {
   const columns: Vec3[] = [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]];
   const [u, v] = planeAxes[plane.axis];
   return { u: columns[u], v: columns[v], n: columns[axisIndex[plane.axis]] };
+}
+
+/** Map a U/V position and signed normal coordinate back into posed world mm. */
+export function pointOnPlane(frame: ReturnType<typeof planeFrame>, [u, v]: Vec2, offset: number): Vec3 {
+  return frame.n.map((n, i) => n * offset + frame.u[i] * u + frame.v[i] * v) as Vec3;
 }
 
 /** Exact range of the bounding box projected onto a unit vector. */

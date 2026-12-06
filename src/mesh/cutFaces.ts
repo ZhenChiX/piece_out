@@ -1,10 +1,20 @@
 import type { Manifold, Mesh } from 'manifold-3d';
 import type { Solid } from './kernel.ts';
-import { cutFootprintScope, planeFrame } from './plane.ts';
+import { cutFootprintScope, dot, planeFrame } from './plane.ts';
 import type { CutFootprint } from './plane.ts';
-import type { CutRegion, Plane } from './types.ts';
+import type { CutRegion, Plane, Vec2, Vec3 } from './types.ts';
 
 type Point = [number, number];
+
+/** Reuse the world-space perimeter for section matching and connector clearance. */
+export function* projectedSeam(seam: Float32Array, frame: ReturnType<typeof planeFrame>): Generator<[Vec2, Vec2]> {
+  const { u, v } = frame;
+  const at = (i: number): Vec2 => {
+    const p: Vec3 = [seam[i], seam[i + 1], seam[i + 2]];
+    return [dot(p, u), dot(p, v)];
+  };
+  for (let i = 0; i < seam.length; i += 6) yield [at(i), at(i + 3)];
+}
 
 /** Keep provenance through a pose, split and union. A face on the plane can predate the cut. */
 export function sourceFaceIds({ body, originalId = body.originalID() }: Solid): Set<number> {

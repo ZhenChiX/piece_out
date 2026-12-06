@@ -2,19 +2,27 @@ import type { SupportConfiguration } from './supportSettings.ts';
 
 /** Mesh geometry and cuts use millimeters. Scene rotations use degrees. */
 export type Vec3 = [number, number, number];
+export type Vec2 = [number, number];
 export type Axis = 'X' | 'Y' | 'Z';
 export type Bounds = { min: Vec3; max: Vec3 };
 /** A known flat cut surface in the immutable asset coordinate system. */
 export type CapPlane = { normal: Vec3; offset: number };
 export type CutSide = 'positive' | 'negative';
-export type CutRegion = { u: number; v: number; width: number; height: number; side: CutSide | 'auto' };
+/** A landmark in posed world mm and the distance within which its section can be tracked. */
+export type CutSnap = { anchor: Vec3; reach: number };
+export type CutRegion = { u: number; v: number; width: number; height: number; side: CutSide | 'auto'; snap?: CutSnap };
 /** Dimensions and offsets on a mating cut face are in millimeters. Clearance is per side. */
 export type ConnectorSettings = { diameter: number; depth: number; clearance: number; u: number; v: number;
-  shape: 'round' | 'square' | 'tapered'; pegSide: 'positive' | 'negative' };
+  shape: 'round' | 'square' | 'tapered'; pegSide: 'positive' | 'negative';
+  placement?: 'auto' | 'manual'; nozzle?: '0.2' | '0.4' };
 /** Offset is dot(normal, point) in world mm. Rotation is XYZ degrees from the axis preset.
  * A global handle may be moved tangentially. A local rectangle supplies its own U/V center. */
 export type Plane = { axis: Axis; offset: number; rotation?: Vec3; center?: [number, number]; region?: CutRegion };
+/** A polygon in a fixed plane's U/V coordinates. Depths are world mm along its normal
+ * from the sketch plane. A draft may be incomplete; the cut worker requires a closed outline. */
+export type ShapeCut = { plane: Plane; points: Vec2[]; near: number; far: number; closed: boolean };
 export type IndexedMesh = { positions: Float32Array; indices: Uint32Array };
+export type CutOutline = { fill: IndexedMesh; edge: Float32Array; seam: Float32Array };
 export type Detail = IndexedMesh & { normals: Float32Array };
 export type Preview = IndexedMesh & { mode: 'surface' | 'points' };
 
@@ -90,18 +98,23 @@ export type SplitResult = {
   pieces: [MeshAsset, MeshAsset];
   /** The seam outline on the flat cut in world millimeters, two endpoints per segment. */
   seam?: Float32Array;
+  /** The U/V origin for connector offsets on this cut. */
+  connectorOrigin?: Vec2;
   detached?: CutSide;
   partial?: boolean;
 };
 
-export type CutJob = { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen: boolean; connector?: ConnectorSettings };
-export type CutResult = { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number; connectorIssue?: string };
+export type CutJob = { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen: boolean; connector?: ConnectorSettings; shape?: ShapeCut };
+export type ConnectorFit = { origin: Vec2; settings: ConnectorSettings; faceLimit: number };
+export type CutResult = { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number;
+  connectorIssue?: string; connectorFit?: ConnectorFit; shape?: ShapeCut };
 
 export type Job =
   | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
   | { kind: 'sample' }
   | CutJob
-  | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[]; localSide?: CutRegion['side']; surfaceCut: boolean }
+  | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[]; localSide?: CutRegion['side']; surfaceCut: boolean; contour?: boolean }
+  | { kind: 'nearby'; target: Target; plane: Plane & { region: CutRegion } }
   | { kind: 'overhang'; target: Target; angle: number }
   | ({ kind: 'support'; targets: SupportTarget[]; obstacles: SupportTarget[]; autoPlace: boolean } & SupportConfiguration)
   | { kind: 'repair'; target: Target; seal?: boolean }

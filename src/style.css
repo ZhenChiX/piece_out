@@ -88,6 +88,7 @@ p, h1, h2, dl, dd { margin: 0; }
 .dock-grip:hover::after, .dock-grip:focus-visible::after { background: var(--accent); }
 .dock-grip:focus-visible { outline: 1px solid var(--accent); }
 .tool-panel { background: var(--panel); border-bottom: 1px solid var(--line); padding: 14px 16px; }
+.scene-panel { position: relative; }
 .tool-panel h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 650; letter-spacing: -0.015em; margin-bottom: 13px; }
 .tool-panel h2 svg { color: var(--accent); }
 .field { display: grid; gap: 6px; margin: 0 0 9px; color: var(--muted); font-size: 12px; }
@@ -451,3 +452,19 @@ details[open] > .panel-title::after { transform: translateY(-2px) rotate(45deg);
 .cut-review { margin-top: 8px; }
 .cut-connectors { margin: 8px 0 10px; padding: 8px 0; border-block: 1px solid var(--line); }
 .connector-settings { margin-top: 8px; }
+.contour-tools { margin: 8px 0; }
+.cut-control-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 8px 0; }
+.cut-control-row .button { width: auto; flex: 1 1 auto; min-height: 32px; padding-block: 5px; }
+.cut-control-row .text-button { min-height: 30px; }
+.cut-control-row [aria-pressed="true"], .connector-pick[aria-pressed="true"] { border-color: #84bac6; color: #d5eff5; }
+.cut-precision { margin: 6px 0; border-top: 1px solid var(--line); }
+.cut-precision > summary { padding: 8px 0 5px; color: #d0d3c5; font-size: 12px; cursor: pointer; }
+.cut-placement { margin-top: 7px; }
+.cut-placement button { flex: 1; }
+.connector-pick { width: 100%; margin-top: 7px; }
+.connector-fit { background: #202c24; color: #d4ead7; padding: 6px 8px; border-radius: 6px; }
+.connector-fit strong { color: #a8e2b8; }
+.connector-fit span { display: block; color: #b8cbbd; }
+.shape-depth { margin-top: 8px; }
+.depth-key { display: inline-block; width: 7px; height: 7px; margin-inline: 3px; border-radius: 2px; background: #9bdfff; }
+.depth-key.far { margin-left: 10px; background: #f9b77b; }

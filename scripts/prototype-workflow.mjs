@@ -241,7 +241,7 @@ export async function prototypeWorkflow(page) {
   assert.ok(await button('Split model').isDisabled());
   await page.keyboard.press('k');
   await button('Local').hover();
-  await tooltip.getByText(/full cut seam fits inside the rectangle/).waitFor();
+  await tooltip.getByText(/selecting its complete seam/).waitFor();
   await button('Global').click();
   assert.equal(await button('Draw cut').getAttribute('aria-pressed'), 'true');
   assert.ok(await button('Split model').isDisabled());
@@ -292,6 +292,7 @@ export async function prototypeWorkflow(page) {
   assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
   await drawLine();
   await page.getByRole('button', { name: 'Local', exact: true, pressed: true }).waitFor();
+  await page.getByRole('slider', { name: 'Contour margin' }).waitFor();
   await page.keyboard.press('Control+Enter');
   let volume = 0;
   for (const side of ['positive', 'negative']) {

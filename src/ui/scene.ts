@@ -2,9 +2,10 @@ import { assetBytes, HISTORY_BYTES, HISTORY_STEPS, SCENE_BYTES } from '../mesh/b
 import { modelStem } from '../mesh/modelFiles.ts';
 import { rotatedBounds } from '../mesh/transform.ts';
 import { planeFrame, projectedRange } from '../mesh/plane.ts';
-import type { Axis, Bounds, ConnectorSettings, CutRegion, MeshAsset, Plane, ScenePart, Target, Vec3 } from '../mesh/types.ts';
+import type { Axis, Bounds, ConnectorSettings, CutRegion, MeshAsset, Plane, ScenePart, ShapeCut, Target, Vec3 } from '../mesh/types.ts';
 
-export type CutSummary = { plane: Plane; cutMs: number; exportMs: number; outputs: string[]; connector?: ConnectorSettings };
+export type CutSummary = { plane: Plane; cutMs: number; exportMs: number; outputs: string[];
+  connector?: ConnectorSettings; shape?: ShapeCut; margin?: number };
 export type Scene = { parts: ScenePart[]; selection: string[]; action?: string; cut?: CutSummary };
 export type History = { past: Scene[]; present: Scene; future: Scene[]; evicted: boolean };
 

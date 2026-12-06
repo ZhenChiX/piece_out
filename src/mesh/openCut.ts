@@ -1,4 +1,6 @@
 import type { ManifoldToplevel, Vec2 } from 'manifold-3d';
+import { lostSection, matchesSection, trackedSection } from './cutGuide.ts';
+import type { SectionMatch } from './cutGuide.ts';
 import { cutFootprintScope, dot, noCutSeam, partialCutSeam, planeFrame, validateCutRegion } from './plane.ts';
 import type { CutFootprint } from './plane.ts';
 import type { CutRegion, CutSide, IndexedMesh, Plane, Vec3 } from './types.ts';
@@ -114,7 +116,7 @@ function surfaceComponents(indices: Uint32Array, distances: Float64Array, side: 
  * Damage at excluded seams is kept in the original facets and need not form closed loops. */
 function selectLocalSeams(
   mesh: IndexedMesh, distances: Float64Array, region: CutRegion & { side: CutSide }, u: Vec3, v: Vec3,
-  intersection: (a: number, b: number) => number, point: (id: number) => Vec3,
+  intersection: (a: number, b: number) => number, point: (id: number) => Vec3, match?: SectionMatch,
 ) {
   validateCutRegion(region);
   const side = region.side === 'negative' ? -1 : 1;
@@ -164,7 +166,9 @@ function selectLocalSeams(
     if (!boundary.length) continue;
     touchesPlane.add(id);
     const vertices = new Set(boundary.flatMap(([, { from, to }]) => [from, to]));
-    const scope = cutFootprintScope(footprint(vertices), region);
+    const inPlane = (id: number): Vec2 => { const p = point(id); return [dot(p, u), dot(p, v)]; };
+    const scope = match ? matchesSection(match, boundary.map(([, { from, to }]) => [inPlane(from), inPlane(to)])) ? 'inside' : 'outside'
+      : cutFootprintScope(footprint(vertices), region);
     partial ||= scope === 'partial';
     if (scope !== 'inside') continue;
     if (!rim.valid) throw new LocalSeamSelectionError(seamError);
@@ -172,7 +176,8 @@ function selectLocalSeams(
     for (const [key] of boundary) seams.add(key);
     for (const vertex of vertices) extendBounds(...point(vertex));
   }
-  if (!selected.size) throw new LocalSeamSelectionError(partial ? partialCutSeam : coincident ? coincidentFace : noCutSeam);
+  if (!selected.size) throw new LocalSeamSelectionError(match ? lostSection : partial ? partialCutSeam : coincident ? coincidentFace : noCutSeam);
+  if (match && selected.size > 1) throw new LocalSeamSelectionError('Two pieces share this seam at mesh precision. Move the plane slightly.');
 
   // A closed cavity could be an independent shell entirely within the detached surface.
   // Decline that ambiguity instead of leaving a possible cavity behind with the other piece.
@@ -192,17 +197,17 @@ function selectLocalSeams(
 
 /** Open pieces need not enclose a volume. Use their bounds to pick the smaller eligible side. */
 function localSeams(mesh: IndexedMesh, distances: Float64Array, region: CutRegion, u: Vec3, v: Vec3,
-  intersection: (a: number, b: number) => number, point: (id: number) => Vec3) {
+  intersection: (a: number, b: number) => number, point: (id: number) => Vec3, match?: SectionMatch) {
   validateCutRegion(region);
-  if (region.side !== 'auto') return selectLocalSeams(mesh, distances, { ...region, side: region.side }, u, v, intersection, point);
+  if (region.side !== 'auto') return selectLocalSeams(mesh, distances, { ...region, side: region.side }, u, v, intersection, point, match);
   const candidates = [];
   let failure: LocalSeamSelectionError | undefined;
   for (const side of ['positive', 'negative'] as const) {
     try {
-      candidates.push(selectLocalSeams(mesh, distances, { ...region, side }, u, v, intersection, point));
+      candidates.push(selectLocalSeams(mesh, distances, { ...region, side }, u, v, intersection, point, match));
     } catch (error) {
       if (!(error instanceof LocalSeamSelectionError)) throw error;
-      if (!failure || failure.message === noCutSeam) failure = error;
+      if (!failure || failure.message === noCutSeam || failure.message === lostSection) failure = error;
     }
   }
   if (!candidates.length) throw failure;
@@ -344,7 +349,8 @@ export function splitOpenSurface(
     const i = (id < distances.length ? id : id - distances.length) * 3;
     return [array[i], array[i + 1], array[i + 2]];
   };
-  const local = plane.region && localSeams(mesh, distances, plane.region, u, v, intersection, get);
+  const match = plane.region?.snap && trackedSection(mesh, { ...plane, region: plane.region }).match;
+  const local = plane.region && localSeams(mesh, distances, plane.region, u, v, intersection, get, match);
   const positive = new Half(Math.ceil(indices.length / 2)), negative = new Half(Math.ceil(indices.length / 2));
   const retained = local?.side === -1 ? positive : negative;
   for (let i = 0; i < indices.length; i += 3) {

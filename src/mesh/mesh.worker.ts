@@ -9,7 +9,9 @@ import { writeThreeMf } from './threeMf.ts';
 import { exportAssemblies } from './exportLayout.ts';
 import { createDetail, createPreview } from './preview.ts';
 import { splitOpenWithPrecisionRetry } from './openCut.ts';
-import { suggestCutRegion, suggestGlobalCut } from './cutGuide.ts';
+import { findNearbySection, suggestCutRegion, suggestGlobalCut, trackedSection } from './cutGuide.ts';
+import { shapePlanes, splitShape } from './shapeCut.ts';
+import { shapeProblem } from './shapeDraft.ts';
 import { measureOverhangs } from './overhang.ts';
 import { meshHealth, repairMesh } from './repair.ts';
 import { sampleStl } from './sample.ts';
@@ -18,8 +20,8 @@ import type { ParsedStl } from './stl.ts';
 import { platePose } from './placement.ts';
 import { validateSupportConfiguration } from './supportSettings.ts';
 import { planeFrame, projectedRange, transformCap } from './plane.ts';
-import { rotationMatrix } from './transform.ts';
-import type { CapPlane, ConnectorSettings, Inspection, Job, MeshAsset, PartPose, Plane, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
+import { rotationMatrix, transformPositions } from './transform.ts';
+import type { CapPlane, ConnectorFit, ConnectorSettings, Inspection, Job, MeshAsset, PartPose, Plane, ShapeCut, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
 
 const worker = self as DedicatedWorkerGlobalScope;
 
@@ -95,7 +97,7 @@ async function fromKernel(body: Manifold, name: string, caps: CapPlane[], checkS
 
 /** Keep each output independently editable. A surface cut requires one explicit target. */
 async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plane, allowOpen: boolean,
-  connector: ConnectorSettings | undefined, stage: (label: string, fraction: number) => void) {
+  connector: ConnectorSettings | undefined, shape: ShapeCut | undefined, stage: (label: string, fraction: number) => void) {
   const original = await decode(target.source);
   const hasPose = target.rotation.some(Boolean) || target.translation.some(Boolean);
   const matrix = hasPose ? rotationMatrix(original.bounds, target.rotation, target.translation) : null;
@@ -103,7 +105,7 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
   const name = modelStem(target.name) || 'Part';
   const caps = [
     ...(target.source.caps ?? []).map((cap) => matrix ? transformCap(cap, matrix) : cap),
-    { normal, offset: plane.offset },
+    ...(shape ? shapePlanes(shape) : [{ normal, offset: plane.offset }]),
   ];
   let mesh = original;
   let solid;
@@ -148,25 +150,34 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
   let halves: [Manifold, Manifold] | null = null;
   let joint: [Manifold, Manifold] | undefined;
   let connectorIssue: string | undefined;
+  let connectorFit: ConnectorFit | undefined;
   try {
     if (matrix) transformed = solid.body.transform(matrix);
     const body = transformed ?? solid.body;
     const source = { ...solid, body, bounds: body.boundingBox() };
     const [low, high] = projectedRange(source.bounds, normal);
-    if (!plane.region && (plane.offset <= low || plane.offset >= high)) return null;
+    if (!shape && !plane.region && (plane.offset <= low || plane.offset >= high)) return null;
     stage('Splitting and capping full mesh…', 0.55);
     const started = performance.now();
     const originals = sourceFaceIds(source);
-    const local = plane.region && splitLocal(kernel, source, { ...plane, region: plane.region }, originals);
-    halves = local?.halves ?? splitIntersected(source, plane);
+    let local;
+    if (plane.region) {
+      const draft = { ...plane, region: plane.region };
+      if (draft.region.snap && matrix) transformPositions(mesh.positions, matrix);
+      const match = draft.region.snap && trackedSection(mesh, draft).match;
+      local = splitLocal(kernel, source, draft, originals, match);
+    }
+    halves = local?.halves ?? (shape ? splitShape(kernel, source, shape) : splitIntersected(source, plane));
     if (!halves) return null;
     const face = cutFace(halves[local?.detached === 'negative' ? 1 : 0], plane, originals);
     if (connector) {
       stage('Checking the peg seat and socket walls…', 0.68);
       try {
         if (!face) throw new Error('The connector needs a new shared cut face. Move the plane through solid material.');
-        const { connectCutPair } = await import('./connectors.ts');
-        joint = connectCutPair(kernel, halves, plane, face.footprint, connector);
+        const { placeConnector } = await import('./connectors.ts');
+        const placed = placeConnector(kernel, halves, plane, face, connector);
+        joint = placed.pair;
+        connectorFit = placed.fit;
       } catch (error) {
         connectorIssue = messageOf(error);
       }
@@ -183,27 +194,22 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
       try {
         pieces = await encode(joint);
       } catch (error) {
+        connectorFit = undefined;
         connectorIssue = messageOf(error) + ' Try a smaller connector or different offsets.';
         pieces = await encode(halves);
       }
     } else pieces = await encode(halves);
-    const result: SplitResult = { id: target.id, pieces, seam: face?.seam, detached: local?.detached, partial: local?.partial };
-    return { result, plane, cutMs, exportMs: performance.now() - exportStarted, connectorIssue };
+    const result: SplitResult = { id: target.id, pieces, seam: face?.seam, detached: shape ? 'positive' : local?.detached, partial: local?.partial };
+    if (face && !shape) {
+      const [left, bottom, right, top] = face.footprint;
+      result.connectorOrigin = [(left + right) / 2, (bottom + top) / 2];
+    }
+    return { result, plane, cutMs, exportMs: performance.now() - exportStarted, connectorIssue, connectorFit };
   } finally {
     halves?.forEach((half) => half.delete());
     joint?.forEach((half) => half.delete());
     transformed?.delete();
     solid.body.delete();
-  }
-}
-
-/** Bake the world pose into exact asset coordinates for surface cuts and export. */
-function transformPositions(positions: Float32Array, matrix: ReturnType<typeof rotationMatrix>): void {
-  for (let i = 0; i < positions.length; i += 3) {
-    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
-    positions[i] = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
-    positions[i + 1] = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
-    positions[i + 2] = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
   }
 }
 
@@ -401,11 +407,16 @@ function messageOf(error: unknown): string {
 /** A worker handles one transaction. Termination discards all temporary geometry. */
 worker.onmessage = async ({ data }: MessageEvent<Job>) => {
   try {
+    if (data.kind === 'nearby') {
+      reply({ kind: 'progress', label: 'Looking for a nearby closed contour…' });
+      reply({ kind: 'guided', plane: findNearbySection(await posedMesh(data.target), data.plane) });
+      return;
+    }
     if (data.kind === 'guide') {
       reply({ kind: 'progress', label: data.localSide ? 'Finding the section closest to the stroke…' : 'Checking the drawn Global plane…' });
       const mesh = await posedMesh(data.target);
       const plane = data.localSide
-        ? { ...data.plane, region: suggestCutRegion(mesh, data.plane, data.hits, data.localSide) }
+        ? { ...data.plane, region: suggestCutRegion(mesh, data.plane, data.hits, data.localSide, data.contour) }
         : suggestGlobalCut(mesh, data.plane, data.surfaceCut);
       reply({ kind: 'guided', plane });
       return;
@@ -443,6 +454,13 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
     }
     const kernel = await loadKernel(wasmUrl);
     if (data.kind === 'cut') {
+      if (data.shape) {
+        if (data.targets.length !== 1 || data.allowOpen || data.connector || data.plane.region) {
+          throw new Error('Select one closed model for an outline cut.');
+        }
+        const issue = shapeProblem(data.shape);
+        if (issue) throw new Error(issue);
+      }
       if (data.plane.region && data.targets.length !== 1) throw new Error('Select one part for a local cut.');
       if (data.connector && (data.targets.length !== 1 || data.allowOpen)) {
         throw new Error('Select one closed model to cut with a connector.');
@@ -455,23 +473,26 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       let plane = data.plane;
       let cutMs = 0, exportMs = 0, resultBytes = 0;
       let connectorIssue: string | undefined;
+      let connectorFit: ConnectorFit | undefined;
       for (const [index, target] of data.targets.entries()) {
         const stage = (label: string, fraction: number) => reply({
           kind: 'progress', label, fraction: 0.05 + 0.95 * (index + fraction) / data.targets.length,
         });
         stage('Reading geometry for part ' + (index + 1) + ' of ' + data.targets.length + '…', 0);
-        const split = await splitTarget(kernel, target, data.plane, data.allowOpen, data.connector, stage);
+        const split = await splitTarget(kernel, target, data.plane, data.allowOpen, data.connector, data.shape, stage);
         if (!split) continue;
         resultBytes += split.result.pieces.reduce((size, asset) => size + assetBytes(asset), 0);
         if (resultBytes > SCENE_BYTES) throw new Error('The combined cut outputs exceed the scene memory budget.');
         results.push(split.result);
         plane = split.plane;
         connectorIssue = split.connectorIssue;
+        connectorFit = split.connectorFit;
         cutMs += split.cutMs;
         exportMs += split.exportMs;
       }
       if (!results.length) throw new Error('Move the plane so it crosses at least one selected part.');
-      reply({ kind: 'cut', results, plane, cutMs, exportMs, connectorIssue }, results.flatMap(({ pieces }) => pieces));
+      reply({ kind: 'cut', results, plane, cutMs, exportMs, connectorIssue, connectorFit, shape: data.shape },
+        results.flatMap(({ pieces }) => pieces));
       return;
     }
     if (data.kind === 'repair') {

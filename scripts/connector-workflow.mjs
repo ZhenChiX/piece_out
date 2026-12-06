@@ -68,6 +68,9 @@ export async function connectorWorkflow(page) {
   assert.equal(await add.isChecked(), false);
   assert.equal(await page.getByLabel('Connector shape', { exact: true }).count(), 0);
   await add.check();
+  await page.getByRole('group', { name: 'Connector placement' }).getByRole('button', { name: 'Auto', exact: true, pressed: true }).waitFor();
+  await page.getByText('Fits', { exact: true }).waitFor();
+  await button('Manual').click();
   const shape = page.getByLabel('Connector shape', { exact: true });
   await shape.selectOption('square');
   const pegSide = page.getByLabel('Protruding side', { exact: true });

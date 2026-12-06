@@ -14,6 +14,7 @@ import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 import { publicSiteWorkflow } from './public-site-workflow.mjs';
 import { connectorWorkflow } from './connector-workflow.mjs';
+import { contourShapeWorkflow } from './contour-shape-workflow.mjs';
 
 const dist = resolve('dist');
 const mime = {
@@ -476,6 +477,7 @@ try {
     await smoke(browser, origin);
     await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', connectorWorkflow);
+    await inWorkspace(browser, origin, '/piece_out/', contourShapeWorkflow);
     await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', prototypeWorkflow);
     await inWorkspace(browser, origin, '/piece_out/', organicSupportWorkflow);

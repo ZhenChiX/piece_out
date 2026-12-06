@@ -1,12 +1,95 @@
 import type { Manifold, ManifoldToplevel } from 'manifold-3d';
-import { connectorProblem } from './connectorSettings.ts';
+import { connectorFields, connectorProblem, minimumPegWidth, taperedTipRatio } from './connectorSettings.ts';
+import { crossesRay, distanceToSegment } from './cutGuide.ts';
+import { projectedSeam } from './cutFaces.ts';
 import { planeFrame } from './plane.ts';
 import type { CutFootprint } from './plane.ts';
-import type { ConnectorSettings, Plane, Vec3 } from './types.ts';
+import type { ConnectorFit, ConnectorSettings, Plane, Vec2, Vec3 } from './types.ts';
 
 const SIDES = 32;
-const WALL_MM = 0.8;
-const TAPER_TIP = 0.7;
+const wallAllowance = (settings: ConnectorSettings): number => settings.nozzle === '0.2' ? 0.6 : 0.8;
+const cornerFactor = (settings: ConnectorSettings): number => settings.shape === 'square' ? Math.SQRT2 : 1;
+
+/** Outer loops and cavities define which U/V points are printable material. */
+function edgeClearance(point: Vec2, edges: [Vec2, Vec2][]): number {
+  let distance = Infinity, inside = false;
+  for (const [a, b] of edges) {
+    distance = Math.min(distance, distanceToSegment(point, a, b));
+    if (crossesRay(point, a, b)) inside = !inside;
+  }
+  return inside ? Math.sqrt(distance) : 0;
+}
+
+/** Auto proposes one peg in the largest usable patch, with a bounded number of
+ * thickness checks against both actual solids. Manual uses the same face and wall checks. */
+export function placeConnector(kernel: ManifoldToplevel, pair: [Manifold, Manifold], plane: Plane,
+  face: { footprint: CutFootprint; seam: Float32Array }, settings: ConnectorSettings): { pair: [Manifold, Manifold]; fit: ConnectorFit } {
+  const issue = connectorProblem(settings);
+  if (issue) throw new Error(issue);
+  const [left, bottom, right, top] = face.footprint;
+  const origin: Vec2 = [(left + right) / 2, (bottom + top) / 2];
+  const edges = [...projectedSeam(face.seam, planeFrame(plane))];
+  const minimum = minimumPegWidth(settings);
+  function limit(point: Vec2): number {
+    return Math.max(0, Math.min(connectorFields.diameter.max,
+      2 * ((edgeClearance(point, edges) - wallAllowance(settings)) / cornerFactor(settings) - settings.clearance)));
+  }
+  function place(u: number, v: number, diameter: number, depth: number, faceLimit: number) {
+    const fitted = { ...settings, u: u - origin[0], v: v - origin[1], diameter, depth };
+    return { pair: connectCutPair(kernel, pair, plane, face.footprint, fitted), fit: { origin, settings: fitted, faceLimit } };
+  }
+  if (settings.placement !== 'auto') {
+    const [u, v] = [origin[0] + settings.u, origin[1] + settings.v];
+    const max = limit([u, v]);
+    if (max + 1e-7 < settings.diameter) throw new Error(max < minimum
+      ? 'The connector needs more room on the cut face. Choose material farther from the edge or a hole.'
+      : 'There is room for up to ' + (Math.floor(max * 10) / 10) + ' mm across here. Narrow the peg or move it.');
+    return place(u, v, settings.diameter, settings.depth, max);
+  }
+
+  const seats: { u: number; v: number; max: number }[] = [];
+  function check(u: number, v: number): void {
+    const max = limit([u, v]);
+    if (max >= minimum) seats.push({ u, v, max });
+  }
+  check(...origin);
+  for (let i = 0; i < 11; i++) for (let j = 0; j < 11; j++) {
+    check(left + (right - left) * (i + 0.5) / 11, bottom + (top - bottom) * (j + 0.5) / 11);
+  }
+  // A large cut can contain a small suitable limb outside the coarse grid cells.
+  // Sample inward from a bounded number of seam edges, on the material side.
+  const step = Math.max(1, Math.ceil(edges.length / 32));
+  const reach = (minimum / 2 + settings.clearance) * cornerFactor(settings) + wallAllowance(settings) + 0.05;
+  for (let i = 0; i < edges.length; i += step) {
+    const [[a, b], [c, d]] = edges[i];
+    const length = Math.hypot(c - a, d - b);
+    if (length < 1e-7) continue;
+    const du = (d - b) / length * reach, dv = (a - c) / length * reach;
+    check((a + c) / 2 + du, (b + d) / 2 + dv);
+    check((a + c) / 2 - du, (b + d) / 2 - dv);
+  }
+  seats.sort((a, b) => b.max - a.max);
+  if (!seats.length) throw new Error('No connector fits inside this cut face at the selected nozzle size. Try a wider seam or use the flat cut.');
+  const choices: typeof seats = [];
+  for (const seat of seats) {
+    if (choices.some((other) => Math.hypot(seat.u - other.u, seat.v - other.v) < reach)) continue;
+    choices.push(seat);
+    if (choices.length === 5) break;
+  }
+  for (const choice of choices) {
+    const diameter = Math.max(minimum, Math.min(settings.diameter, Math.floor(choice.max * 10) / 10));
+    const attempts = [[diameter, settings.depth],
+      [Math.max(minimum, diameter * 0.75), Math.max(connectorFields.depth.min, settings.depth * 0.55)]];
+    for (const [width, depth] of attempts) {
+      try { return place(choice.u, choice.v, width, depth, choice.max); }
+      catch (error) {
+        if (!(error instanceof Error) || !/thin wall|could not be built|interfere/.test(error.message)) throw error;
+      }
+    }
+  }
+  throw new Error('The candidate seats are too thin for this peg and socket. Shorten the depth, choose Manual, or use the flat cut.');
+}
+
 /** Return new caller-owned solids in positive/negative order. A larger probe checks the
  * existing walls and peg seat before either part changes. Both outputs share world mm. */
 export function connectCutPair(kernel: ManifoldToplevel, pair: [Manifold, Manifold], plane: Plane,
@@ -23,7 +106,8 @@ export function connectCutPair(kernel: ManifoldToplevel, pair: [Manifold, Manifo
   const u = (minU + maxU) / 2 + settings.u, v = (minV + maxV) / 2 + settings.v;
   const radius = settings.diameter / 2, socketRadius = radius + settings.clearance;
   // A circular probe encloses the entire socket, including corners of the square key.
-  const wallRadius = socketRadius * (settings.shape === 'square' ? Math.SQRT2 : 1) + WALL_MM;
+  const wall = wallAllowance(settings);
+  const wallRadius = socketRadius * cornerFactor(settings) + wall;
   if (!(u - wallRadius >= minU && u + wallRadius <= maxU && v - wallRadius >= minV && v + wallRadius <= maxV)) {
     throw new Error('The connector needs more room on the cut face. Reduce its diameter or change the U/V offsets.');
   }
@@ -32,7 +116,7 @@ export function connectCutPair(kernel: ManifoldToplevel, pair: [Manifold, Manifo
   const direction = socketIndex === 0 ? 1 : -1;
   const directionV = frame.v.map((value) => value * direction) as Vec3;
   const directionNormal = frame.n.map((value) => value * direction) as Vec3;
-  const embed = Math.min(settings.depth, Math.max(WALL_MM, radius));
+  const embed = Math.min(settings.depth, Math.max(wall, radius));
   const socketDepth = settings.depth + settings.clearance;
   const tools: Manifold[] = [];
 
@@ -64,13 +148,13 @@ export function connectCutPair(kernel: ManifoldToplevel, pair: [Manifold, Manifo
   let outputs: [Manifold, Manifold] | undefined;
   try {
     const socketPart = pair[socketIndex], pegPart = pair[1 - socketIndex];
-    if (!fits(pegPart, feature(wallRadius, -embed - WALL_MM, -epsilon, 'round')) ||
-        !fits(socketPart, feature(wallRadius, epsilon, socketDepth + WALL_MM, 'round'))) {
+    if (!fits(pegPart, feature(wallRadius, -embed - wall, -epsilon, 'round')) ||
+        !fits(socketPart, feature(wallRadius, epsilon, socketDepth + wall, 'round'))) {
       throw new Error('The connector would break through the model or leave a thin wall. Shorten it, narrow it, or change its offsets.');
     }
     // A tapered peg is widest at its buried base. The bore keeps that full width at
     // the opening and the requested radial clearance at its narrower end.
-    const tip = settings.shape === 'tapered' ? radius * TAPER_TIP : radius;
+    const tip = settings.shape === 'tapered' ? radius * taperedTipRatio : radius;
     const peg = feature(radius, -embed, settings.depth, settings.shape, tip);
     const bore = feature(socketRadius, -epsilon, socketDepth, settings.shape, tip + settings.clearance);
     const enlarged = pegPart.add(peg);
