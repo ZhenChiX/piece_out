@@ -19,8 +19,10 @@ export type ConnectorSettings = { diameter: number; depth: number; clearance: nu
  * A global handle may be moved tangentially. A local rectangle supplies its own U/V center. */
 export type Plane = { axis: Axis; offset: number; rotation?: Vec3; center?: [number, number]; region?: CutRegion };
 /** A polygon in a fixed plane's U/V coordinates. Depths are world mm along its normal
- * from the sketch plane. A draft may be incomplete; the cut worker requires a closed outline. */
-export type ShapeCut = { plane: Plane; points: Vec2[]; near: number; far: number; closed: boolean };
+ * from the sketch plane. Editor anchors store the original surface hits in world mm
+ * and survive Undo. The cut worker requires a closed outline. */
+export type ShapeCut = { plane: Plane; points: Vec2[]; near: number; far: number; closed: boolean;
+  anchors?: Vec3[]; fitDepth?: boolean };
 export type IndexedMesh = { positions: Float32Array; indices: Uint32Array };
 export type CutOutline = { fill: IndexedMesh; edge: Float32Array; seam: Float32Array };
 export type Detail = IndexedMesh & { normals: Float32Array };

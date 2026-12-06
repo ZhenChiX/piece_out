@@ -1,6 +1,6 @@
-import { planeFrame, pointOnPlane } from './plane.ts';
+import { dot, planeFrame, pointOnPlane } from './plane.ts';
 import { MAX_COORDINATE_MM } from './stl.ts';
-import type { ShapeCut, Vec2 } from './types.ts';
+import type { ShapeCut, Vec2, Vec3 } from './types.ts';
 
 export const MAX_SHAPE_POINTS = 24;
 const MIN_EDGE_MM = 0.01;
@@ -42,7 +42,26 @@ export function outlineProblem(points: Vec2[]): string | undefined {
   if (Math.abs(area) < MIN_EDGE_MM ** 2) return 'Draw an outline with more area.';
 }
 
-export function shapeProblem({ closed, points, near, far, plane }: ShapeCut): string | undefined {
+/** Build the projected cutter and its visible vertex from the same ray/mesh hit.
+ * Extend the default depth to cover the anchors until the user sets it manually. */
+export function setShapeAnchor(shape: ShapeCut, anchor: Vec3, index = shape.points.length): ShapeCut {
+  const { u, v, n } = planeFrame(shape.plane);
+  const anchors = shape.anchors?.slice() ?? [];
+  const points = shape.points.slice();
+  anchors[index] = anchor;
+  points[index] = [dot(anchor, u), dot(anchor, v)];
+  const depth = dot(anchor, n) - shape.plane.offset;
+  return { ...shape, anchors, points,
+    near: shape.fitDepth ? Math.min(shape.near, depth - 0.1) : shape.near,
+    far: shape.fitDepth ? Math.max(shape.far, depth + 0.1) : shape.far };
+}
+
+export function removeShapePoint(shape: ShapeCut): ShapeCut | null {
+  return shape.points.length <= 1 ? null : { ...shape, points: shape.points.slice(0, -1),
+    anchors: shape.anchors?.slice(0, -1), closed: shape.closed && shape.points.length > 3 };
+}
+
+export function shapeProblem({ closed, points, near, far, plane, anchors }: ShapeCut): string | undefined {
   if (!closed) return 'Close the outline to preview the cut.';
   const issue = outlineProblem(points);
   if (issue) return issue;
@@ -51,6 +70,13 @@ export function shapeProblem({ closed, points, near, far, plane }: ShapeCut): st
     return 'Place the outline in a valid view.';
   }
   const frame = planeFrame(plane);
+  if (anchors && (anchors.length !== points.length || points.some(([u, v], i) => {
+    const point = anchors[i];
+    return !point || point.length !== 3 || point.some((value) => !Number.isFinite(value) || Math.abs(value) > MAX_COORDINATE_MM) ||
+      Math.abs(dot(point, frame.u) - u) > 1e-6 || Math.abs(dot(point, frame.v) - v) > 1e-6;
+  }))) {
+    return 'Place each outline point on the selected model.';
+  }
   if (points.some((p) => [near, far].some((depth) =>
     pointOnPlane(frame, p, plane.offset + depth).some((v) => Math.abs(v) > MAX_COORDINATE_MM)))) {
     return 'Move the outline or its depth inside the supported coordinate range.';

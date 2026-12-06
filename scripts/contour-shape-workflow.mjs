@@ -47,8 +47,9 @@ export async function contourShapeWorkflow(page) {
   }
 
   await open('contour-prongs.stl', makeProngsFixture());
+  await button('Contour').click();
+  assert.equal(await page.getByRole('group', { name: 'Cut scope' }).count(), 0);
   await button('Place plane manually').click();
-  await button('Local').click();
   await button('Z').click();
   await enter('Position (mm)', 6);
   await button('Pick seam').click();
@@ -99,11 +100,31 @@ export async function contourShapeWorkflow(page) {
   await button('Reset scene').click();
 
   await open('shape-cube.stl', makeFixture());
-  await button('Shape cut').click();
+  await button('Model').click();
+  await page.getByLabel('Model file', { exact: true }).setInputFiles({ name: 'foreground.stl', mimeType: 'model/stl',
+    buffer: makeFixture({ size: 5, center: [17.7, -25.3, 17.4] }) });
+  await page.getByText('Closed mesh · ready to cut', { exact: true }).waitFor();
+  await rows.getByRole('button', { name: /^shape-cube\.stl/ }).click();
+  await button('Frame selection').click();
+  await button('Edit cutting plane').click();
+  await button('Surface outline').click();
+  await page.getByText('Click the selected model to place the first point and set the drawing view.', { exact: true }).waitFor();
   const box = await canvas.boundingBox();
   const point = (u, v) => [box.x + box.width * u, box.y + box.height * v];
-  for (const [u, v] of [[0.42, 0.41], [0.55, 0.41], [0.57, 0.51], [0.49, 0.56], [0.42, 0.51]]) {
+  const points = page.getByLabel('Surface point count', { exact: true });
+  await page.mouse.click(...point(0.5, 0.5));
+  await page.getByText('Another part covers that point. Orbit the model or use Solo.', { exact: true }).waitFor();
+  assert.equal(await points.textContent(), '0 / 24');
+  await page.mouse.click(...point(0.1, 0.26));
+  await page.getByText('Click the selected model’s visible surface.', { exact: true }).waitFor();
+  assert.equal(await points.textContent(), '0 / 24');
+  await button('Solo selection').click();
+  await page.getByText('Click the selected model to place the first point and set the drawing view.', { exact: true }).waitFor();
+  await page.getByLabel('Viewport detail', { exact: true }).selectOption('Fast');
+  const sketch = [[0.42, 0.41], [0.55, 0.41], [0.57, 0.51], [0.49, 0.56], [0.42, 0.51]];
+  for (const [i, [u, v]] of sketch.entries()) {
     await page.mouse.click(...point(u, v));
+    await page.getByText(`${i + 1} / 24`, { exact: true }).waitFor();
   }
   await button('Close outline').click();
   await legend.getByText('Detached').waitFor();
@@ -113,14 +134,18 @@ export async function contourShapeWorkflow(page) {
   await enter('Near depth (mm)', -5);
   await enter('Far depth (mm)', 6);
   await legend.getByText('Remainder').waitFor();
+  await drag(point(0.55, 0.41), point(0.1, 0.26));
+  await page.getByText('Click the selected model’s visible surface.', { exact: true }).waitFor();
+  assert.equal(await points.textContent(), '5 / 24');
+  await legend.getByText('Detached').waitFor();
   await drag(point(0.55, 0.41), point(0.56, 0.42));
   await legend.getByText('Detached').waitFor();
   if (process.env.PIECEOUT_CUT_SCREENSHOTS) {
     await page.screenshot({ path: process.env.PIECEOUT_CUT_SCREENSHOTS + '/shape-cut.png' });
   }
-  assert.equal(await rows.count(), 1);
-  await split.click();
   assert.equal(await rows.count(), 2);
+  await split.click();
+  assert.equal(await rows.count(), 3);
   const [inside, outside] = [await exported('positive'), await exported('negative')];
   assert.ok(inside.volume > 1 && outside.volume > inside.volume);
   assert.equal(inside.degenerateFacets + outside.degenerateFacets, 0);
@@ -137,6 +162,6 @@ export async function contourShapeWorkflow(page) {
   await button('Undo').click();
   await button('Reopen outline').waitFor();
   await button('Redo').click();
-  assert.equal(await rows.count(), 2);
-  console.log('PASS tracked contour and margin, automatic and mouse-positioned joints, bounded outline, STL and 3MF, cut undo/redo');
+  assert.equal(await rows.count(), 3);
+  console.log('PASS Cutter dock, contour margin, mouse-positioned joints, confirmed surface points, STL and 3MF, cut undo/redo');
 }

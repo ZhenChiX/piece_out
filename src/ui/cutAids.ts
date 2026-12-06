@@ -45,14 +45,12 @@ function chain(points: Vec3[], closed: boolean): number[] {
   return Array.from({ length: count }, (_, i) => [...points[i], ...points[(i + 1) % points.length]]).flat();
 }
 
-/** Draw the fixed sketch plane and the selected depth volume. Points stay visible
- * above the mesh so both a picked surface and off-model control points can be edited. */
+/** Draw the surface anchors and the projected cutter volume in world millimeters. */
 export function addShape(group: Group, shape: ShapeCut): void {
   const { plane, points, closed, near, far } = shape;
   const frame = planeFrame(plane);
   const at = (depth: number) => points.map((p) => pointOnPlane(frame, p, plane.offset + depth));
-  const base = at(0);
-  wires(group, chain(base, closed), seamColor, 0.95);
+  wires(group, chain(shape.anchors ?? at(0), closed), seamColor, 0.95);
   for (const { key, point } of shapeHandles(shape)) {
     marker(group, point.toArray(), key === 'near' ? nearColor : key === 'far' ? farColor : key === 0 ? seamColor : 0xffffff,
       key === 0 || typeof key !== 'number' ? 11 : 8);

@@ -1,10 +1,29 @@
 import { outlineMargin } from '../mesh/cutOutline.ts';
-import { MAX_SHAPE_POINTS, outlineProblem, shapeProblem } from '../mesh/shapeDraft.ts';
+import { MAX_SHAPE_POINTS, outlineProblem, removeShapePoint, shapeProblem } from '../mesh/shapeDraft.ts';
 import type { CutRegion, CutResult, CutSide, ShapeCut } from '../mesh/types.ts';
 import { hint } from './ControlTooltip.tsx';
 import { Icon } from './Icon.tsx';
 import { NumberField } from './InspectorFields.tsx';
 import { previewColors } from './surfaceOverlay.ts';
+
+export type CutMethod = 'plane' | 'contour' | 'outline';
+const methods = [
+  { id: 'plane', label: 'Plane', icon: 'cut', help: 'Use a rectangular plane for a Global or Local cut.' },
+  { id: 'contour', label: 'Contour', icon: 'contour', help: 'Follow the selected cross-section with an adjustable margin.' },
+  { id: 'outline', label: 'Surface outline', icon: 'outline', help: 'Place points on the model and trim within a depth range.' },
+] as const;
+
+export function CutMethods({ method, canContour, canOutline, disabled, onMethod }: {
+  method: CutMethod; canContour: boolean; canOutline: boolean; disabled: boolean; onMethod: (method: CutMethod) => void;
+}) {
+  return <div className="cut-methods" role="group" aria-label="Cut method">
+    {methods.map(({ id, label, icon, help }) => <button key={id} type="button" aria-pressed={id === method}
+      disabled={disabled || id === 'contour' && !canContour || id === 'outline' && !canOutline}
+      {...hint(id === 'outline' && !canOutline ? 'Select one closed model to draw a surface outline.'
+        : id === 'contour' && !canContour ? 'Select one model to pick a contour.' : help)}
+      onClick={() => onMethod(id)}><Icon name={icon} size={15} />{label}</button>)}
+  </div>;
+}
 
 export function CutReview({ result, separate, onSeparate }: {
   result: CutResult; separate: boolean; onSeparate: (value: boolean) => void;
@@ -25,17 +44,15 @@ export function CutReview({ result, separate, onSeparate }: {
   </div>;
 }
 
-export function ContourTools({ region, picking, margin, disabled, onPick, onRectangle, onMargin, onSide }: {
+export function ContourTools({ region, picking, margin, disabled, onPick, onMargin, onSide }: {
   region: CutRegion; picking: boolean; margin: number; disabled: boolean;
-  onPick: () => void; onRectangle: () => void; onMargin: (value: number) => void; onSide: (value: CutRegion['side']) => void;
+  onPick: () => void; onMargin: (value: number) => void; onSide: (value: CutRegion['side']) => void;
 }) {
   return <div className="contour-tools">
     <div className="cut-control-row">
       <button type="button" className="button secondary" aria-pressed={picking} disabled={disabled} onClick={onPick}
         {...hint('Click the desired branch near the current plane to select its contour.')}><Icon name="frame" size={15} />
         {region.snap ? 'Pick another seam' : 'Pick seam'}</button>
-      {region.snap && <button type="button" className="text-button" disabled={disabled} onClick={onRectangle}
-        {...hint('Select complete seams with an editable rectangle.')}>Use rectangle</button>}
     </div>
     {region.snap && <>
       <div className="grid-fields two">
@@ -54,39 +71,45 @@ export function ContourTools({ region, picking, margin, disabled, onPick, onRect
   </div>;
 }
 
-export function ShapeTools({ shape, result, separate, disabled, onSeparate, onChange, onClose, onReset }: {
-  shape: ShapeCut | null; result?: CutResult; separate: boolean; disabled: boolean;
-  onSeparate: (value: boolean) => void; onChange: (shape: ShapeCut) => void; onClose: () => void; onReset: () => void;
+export function ShapeTools({ shape, separated, disabled, surfaceStatus, onChange, onClose }: {
+  shape: ShapeCut | null; separated: boolean; disabled: boolean;
+  surfaceStatus: 'idle' | 'preparing' | 'ready' | 'error';
+  onChange: (shape: ShapeCut | null) => void; onClose: () => void;
 }) {
   const count = shape?.points.length ?? 0;
   const issue = shape?.closed ? shapeProblem(shape) : count >= 3 ? outlineProblem(shape!.points) : undefined;
-  return <details className="tool-panel collapsible-panel cutter-panel" open>
-    <summary className="panel-title"><Icon name="draw" /> Shape cut <small>{count} / {MAX_SHAPE_POINTS} points</small></summary>
-    <p className="tool-note scope-note">{shape?.closed ? 'Drag a point to refine the outline. Set the depth to clear nearby geometry.'
-      : count === MAX_SHAPE_POINTS ? 'Point limit reached. Drag a point or press Enter to close.'
-        : count ? 'Click to add points. Click the first point or press Enter to close.' : 'Click around the piece you want to remove. The first point sets the drawing view.'}</p>
+  const instruction = surfaceStatus === 'preparing' ? 'Preparing the model surface…'
+    : surfaceStatus === 'error' ? 'Surface picking could not start. Reopen Surface outline to retry.'
+      : separated ? 'Bring the preview pieces together to edit surface points.'
+        : shape?.closed ? 'Drag a point to another spot on the model, or adjust the cut depth.'
+          : count === MAX_SHAPE_POINTS ? 'Point limit reached. Drag a point or press Enter to close.'
+            : count ? 'Add points on the model. Click the first point or press Enter to close.'
+              : 'Click the selected model to place the first point and set the drawing view.';
+  return <section className="surface-tools" aria-label="Outline controls">
+    <div className="surface-progress">
+      <p className="tool-note" aria-live="polite">{instruction}</p>
+      <small aria-label="Surface point count">{count} / {MAX_SHAPE_POINTS}</small>
+    </div>
     {shape && <>
       <div className="cut-control-row">
         <button type="button" className="button secondary" disabled={disabled || !shape.closed && (count < 3 || Boolean(issue))}
           onClick={shape.closed ? () => onChange({ ...shape, closed: false }) : onClose}>
           {shape.closed ? 'Reopen outline' : 'Close outline'}</button>
-        <button type="button" className="text-button" disabled={disabled} onClick={() => count <= 1 ? onReset()
-          : onChange({ ...shape, points: shape.points.slice(0, -1), closed: shape.closed && count > 3 })}>Undo point</button>
-        <button type="button" className="text-button" disabled={disabled} onClick={onReset}>Clear outline</button>
+        <button type="button" className="text-button" disabled={disabled} onClick={() => onChange(removeShapePoint(shape))}>Undo point</button>
+        <button type="button" className="text-button" disabled={disabled} onClick={() => onChange(null)}>Clear outline</button>
       </div>
       {issue && <p className="tool-note geometry-warning" role="status">{issue}</p>}
       {count >= 3 && <fieldset className="numeric-group shape-depth"><legend>Cut depth <small>mm</small></legend>
         <div className="grid-fields two">
           <NumberField label="Near depth (mm)" compactLabel="Near" value={shape.near} step={0.1} disabled={disabled}
             help="Start of the cutter relative to the drawing plane. Negative values extend toward the original view."
-            onChange={(near) => onChange({ ...shape, near })} />
+            onChange={(near) => onChange({ ...shape, near, fitDepth: false })} />
           <NumberField label="Far depth (mm)" compactLabel="Far" value={shape.far} step={0.1} disabled={disabled}
             help="End of the cutter along the original drawing direction. Use the far handle or type a value."
-            onChange={(far) => onChange({ ...shape, far })} />
+            onChange={(far) => onChange({ ...shape, far, fitDepth: false })} />
         </div>
         <p className="tool-note"><i className="depth-key near" /> Near handle <i className="depth-key far" /> Far handle</p>
       </fieldset>}
     </>}
-    {result && <CutReview result={result} separate={separate} onSeparate={onSeparate} />}
-  </details>;
+  </section>;
 }

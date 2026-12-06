@@ -217,7 +217,6 @@ p, h1, h2, dl, dd { margin: 0; }
 .piece-button > svg { flex-shrink: 0; }
 .grid-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
 .grid-fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.cut-modes { margin-bottom: 9px; }
 .local-fields { border-top: 1px solid var(--line); margin-top: 9px; margin-bottom: 9px; padding-top: 9px; }
 .repair-button { margin-top: 8px; }
 .repair-summary { border: 1px solid #5e4c33; padding: 8px; margin-top: 9px; border-radius: 6px; }
@@ -449,6 +448,27 @@ details[open] > .panel-title::after { transform: translateY(-2px) rotate(45deg);
 
 .job-progress progress { display: block; width: min(240px, 100%); height: 8px; margin: 6px 0; accent-color: var(--accent); }
 
+.cutter-panel .panel-title { min-height: 24px; margin-bottom: 9px; cursor: default; }
+.cutter-panel .panel-title::after { content: none; }
+.cut-methods { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 5px; margin-bottom: 9px; }
+.cut-methods button {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px;
+  min-height: 38px; min-width: 0; padding: 5px; border: 1px solid var(--line);
+  border-radius: 6px; background: #1e221b; color: #d8d8cb; font-size: 11px; font-weight: 650;
+}
+.cut-methods button svg { flex-shrink: 0; color: #a4afa0; }
+.cut-methods button:hover:enabled { background: #2a3026; }
+.cut-methods button[aria-pressed="true"] { border-color: #8c6844; background: #382e23; color: #ffe0be; }
+.cut-methods button[aria-pressed="true"] svg { color: var(--accent); }
+.cut-methods button:disabled { opacity: .5; }
+.cutter-control-line { display: grid; grid-template-columns: minmax(54px, auto) minmax(0, 1fr); align-items: center; gap: 8px; margin: 8px 0; }
+.cutter-control-line .field-label { margin: 0; }
+.cutter-control-line .axis-buttons button { flex: 1; }
+.cutter-tools { margin: 8px 0; }
+.cutter-tools button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; }
+.cutter-panel .scope-note { margin-bottom: 6px; }
+.surface-progress { display: flex; align-items: flex-start; gap: 9px; }
+.surface-progress small { margin-left: auto; flex-shrink: 0; color: #beded5; font: 11px var(--mono); }
 .cut-review { margin-top: 8px; }
 .cut-connectors { margin: 8px 0 10px; padding: 8px 0; border-block: 1px solid var(--line); }
 .connector-settings { margin-top: 8px; }

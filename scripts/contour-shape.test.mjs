@@ -10,6 +10,7 @@ import { splitLocal } from '../src/mesh/localCut.ts';
 import { splitOpenSurface } from '../src/mesh/openCut.ts';
 import { meshHealth } from '../src/mesh/repair.ts';
 import { splitShape } from '../src/mesh/shapeCut.ts';
+import { removeShapePoint, setShapeAnchor, shapeProblem } from '../src/mesh/shapeDraft.ts';
 import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
 import { makeOpenProngsFixture, makeProngsFixture } from './fixture.mjs';
 
@@ -133,4 +134,20 @@ test('bounded shape keeps geometry at the same U/V behind the cut and rejects cr
     assert.throws(() => splitShape(kernel, source, { ...shape, near: 40, far: 42 }), /leave material/);
     assert.throws(() => splitShape(kernel, source, { ...shape, points: [[0, 0], [5, 5], [0, 5], [5, 0]] }), /cross itself/);
   } finally { source.body.delete(); }
+});
+
+test('surface points retain different world depths and update one fixed projected outline', () => {
+  const start = { plane: { ...plane, offset: 10, rotation: [0, 90, 0] }, points: [], near: -0.25, far: 1,
+    fitDepth: true, closed: false };
+  const anchors = [[10, 1, 2], [9, 5, 2], [13, 3, 7]];
+  const shape = { ...anchors.reduce((draft, anchor) => setShapeAnchor(draft, anchor), start), closed: true };
+  assert.deepEqual(shape.anchors, anchors);
+  assert.deepEqual(shape.points.map(([u, v]) => [Math.round(u), Math.round(v)]), [[-2, 1], [-2, 5], [-7, 3]]);
+  assert.ok(shape.near < -1 && shape.far > 3);
+  assert.equal(shapeProblem(shape), undefined);
+  const moved = setShapeAnchor({ ...shape, fitDepth: false }, [20, 3, 10], 2);
+  assert.deepEqual(moved.anchors[2], [20, 3, 10]);
+  assert.equal(moved.far, shape.far);
+  assert.equal(removeShapePoint(moved).anchors.length, 2);
+  assert.match(shapeProblem({ ...shape, anchors: [[0, 0, 0], ...anchors.slice(1)] }), /selected model/);
 });

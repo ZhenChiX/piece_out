@@ -3,7 +3,8 @@ import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { dot, placePlane, planeFrame, pointOnPlane, projectedRange } from '../mesh/plane.ts';
 import { outlineMargin } from '../mesh/cutOutline.ts';
-import { MAX_SHAPE_POINTS } from '../mesh/shapeDraft.ts';
+import { MAX_SHAPE_POINTS, setShapeAnchor } from '../mesh/shapeDraft.ts';
+import type { SurfacePickResult } from '../mesh/surfacePick.worker.ts';
 import { centerOf, xyzDegrees } from '../mesh/transform.ts';
 import type { FaceAnchor, PartPose, Plane, ScenePart, ShapeCut, Vec2, Vec3 } from '../mesh/types.ts';
 import { sceneBounds } from './scene.ts';
@@ -29,6 +30,9 @@ export type ToolProps = {
   onConnector: (position: Vec2) => void;
   onShape: (shape: ShapeCut) => void;
   onCloseShape: () => void;
+  onShapeMiss: (reason: 'background' | 'occluded' | 'unavailable') => void;
+  surfaceStatus: 'idle' | 'preparing' | 'ready' | 'error';
+  pickSurface: (ray: Raycaster) => Promise<SurfacePickResult>;
 };
 
 type Bindings = {
@@ -70,13 +74,14 @@ type Gesture = {
 };
 
 export type ShapeHandle = { key: number | 'near' | 'far'; point: Vector3 };
-/** Handles sit on the drawing plane and opposite edges of the two depth limits. */
+/** Vertex handles follow real surface hits. Depth handles follow the cutter ends. */
 export function shapeHandles(shape: ShapeCut): ShapeHandle[] {
   const { plane, points, near, far, closed } = shape;
   const frame = planeFrame(plane);
   const handle = (key: ShapeHandle['key'], point: Vec2, depth = 0) =>
     ({ key, point: new Vector3(...pointOnPlane(frame, point, plane.offset + depth)) });
-  const handles = points.map((point, i) => handle(i, point));
+  const handles = points.map((point, i) => shape.anchors?.[i]
+    ? { key: i, point: new Vector3(...shape.anchors[i]) } : handle(i, point));
   if (closed) {
     const x = points.map(([u]) => u), y = points.map(([, v]) => v);
     const mid = (Math.min(...y) + Math.max(...y)) / 2;
@@ -95,6 +100,8 @@ export function bindTools(binding: Bindings) {
   let stroke: { pointer: number; points: Vector2[] } | null = null;
   let click: { pointer: number; start: Vector2; toggle: boolean; moved: boolean } | null = null;
   let cutPick: { pointer: number; action: CutAction; start: Vector2; shape: ShapeCut | null; handle?: ShapeHandle; moved: boolean } | null = null;
+  let placingPoint: object | null = null;
+  let checkingHover = false;
   let frame = 0;
   let hoverEvent: PointerEvent | null = null;
   const listeners = new AbortController();
@@ -105,6 +112,10 @@ export function bindTools(binding: Bindings) {
     const box = canvas.getBoundingClientRect();
     const ndc = new Vector2(2 * (event.clientX - box.left) / box.width - 1, 1 - 2 * (event.clientY - box.top) / box.height);
     ray.setFromCamera(ndc, camera);
+    // Camera clips are view-space depths. The surface worker uses distance along the ray.
+    const alongView = ray.ray.direction.dot(camera.getWorldDirection(new Vector3()));
+    ray.near = camera.near / alongView;
+    ray.far = camera.far / alongView;
     gizmo.getRaycaster().setFromCamera(ndc, camera);
   }
 
@@ -127,23 +138,18 @@ export function bindTools(binding: Bindings) {
     });
   }
 
-  /** The initial pointer fixes a camera-facing plane. Later points use ray/plane
-   * intersections in the same physical frame, including clicks outside the mesh. */
-  function startShape(props: ToolProps): void {
+  /** The first confirmed hit fixes the sketch frame. Each later hit is projected
+   * into that frame while retaining its original world point for the handle. */
+  function startShape(props: ToolProps, hit: Vec3, u: Vector3, normal: Vector3): void {
     const bounds = sceneBounds(props.parts.filter(({ id }) => props.selection.includes(id)));
     if (!bounds) return;
-    const normal = camera.getWorldDirection(new Vector3());
-    const u = new Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
     const v = normal.clone().cross(u);
     const [low, high] = projectedRange(bounds, normal.toArray());
-    const hit = binding.pickStroke(ray);
-    const offset = hit ? normal.dot(hit) : low;
-    const point = ray.ray.intersectPlane(new RayPlane(normal, -offset), new Vector3());
-    if (!point) return;
+    const offset = dot(hit, normal.toArray());
     const plane: Plane = { axis: 'Z', offset, rotation: xyzDegrees(new Matrix4().makeBasis(u, v, normal).elements) };
     const span = high - low;
-    props.onShape({ plane, points: [[point.dot(u), point.dot(v)]], near: -Math.max(0.25, span * 0.025),
-      far: Math.max(0.5, Math.min(span * 0.26, high - offset + 0.1)), closed: false });
+    props.onShape(setShapeAnchor({ plane, points: [], near: -Math.max(0.25, span * 0.025),
+      far: Math.max(0.5, Math.min(span * 0.26, high - offset + 0.1)), closed: false, fitDepth: true }, hit));
   }
 
   function pickOnPlane(plane: Plane): Vec2 | null {
@@ -158,6 +164,7 @@ export function bindTools(binding: Bindings) {
     const props = binding.props();
     if (props.locked) return;
     if (props.cutAction) {
+      if (props.cutAction === 'shape' && placingPoint) return;
       const handle = props.cutAction === 'shape' && props.shape ? shapeHandleAt(event, props.shape) : undefined;
       if (props.cutAction === 'shape' && props.shape?.closed && !handle) return;
       cutPick = { action: props.cutAction, pointer: event.pointerId, start: new Vector2(event.clientX, event.clientY),
@@ -232,23 +239,20 @@ export function bindTools(binding: Bindings) {
       const dx = event.clientX - start.x, dy = event.clientY - start.y;
       if (!cutPick.moved && Math.hypot(dx, dy) < 4) return;
       const props = binding.props();
-      if (!cutPick.moved && shape && handle) props.onPlaneDrag(true);
+      if (!cutPick.moved && shape && handle && typeof handle.key !== 'number') props.onPlaneDrag(true);
       cutPick.moved = true;
       if (shape && handle) {
         pointRay(event);
-        if (typeof handle.key === 'number') {
-          const hit = pickOnPlane(shape.plane), index = handle.key;
-          if (hit) props.onShape({ ...shape, points: shape.points.map((point, i) => i === index ? hit : point) });
-        } else {
+        if (typeof handle.key !== 'number') {
           const normal = new Vector3(...planeFrame(shape.plane).n);
           const screen = handle.point.clone().add(normal).project(camera).sub(handle.point.clone().project(camera));
           const direction = new Vector2(screen.x * canvas.clientWidth / 2, -screen.y * canvas.clientHeight / 2);
           const step = direction.lengthSq() >= 9 ? new Vector2(dx, dy).dot(direction) / direction.lengthSq()
             : -dy * 2 * handle.point.distanceTo(camera.position) * Math.tan(MathUtils.degToRad(camera.fov / 2)) / canvas.clientHeight;
           const depth = shape[handle.key] + step;
-          if (Number.isFinite(depth)) props.onShape({ ...shape,
+          if (Number.isFinite(depth)) props.onShape({ ...shape, fitDepth: false,
             [handle.key]: handle.key === 'near' ? Math.min(depth, shape.far - 0.02) : Math.max(depth, shape.near + 0.02) });
-        }
+        } else canvas.style.cursor = 'grabbing';
       } else if (cutPick.action === 'connector' && props.plane) {
         pointRay(event);
         binding.previewConnector(pickOnPlane(props.plane));
@@ -349,6 +353,28 @@ export function bindTools(binding: Bindings) {
     binding.render();
   }
 
+  /** Resolve the release against the original surface even through a cut preview.
+   * A miss leaves the existing sketch and depth intact. */
+  function placePoint(shape: ShapeCut | null, index?: number): void {
+    const props = binding.props();
+    const normal = camera.getWorldDirection(new Vector3());
+    const u = new Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    const pending = {};
+    placingPoint = pending;
+    void props.pickSurface(ray).then((hit) => {
+      if (placingPoint !== pending || listeners.signal.aborted) return;
+      placingPoint = null;
+      const current = binding.props();
+      if (current.cutAction === 'shape' && current.shape === shape) {
+        if (hit.kind === 'surface') {
+          if (shape) current.onShape(setShapeAnchor(shape, hit.point, index));
+          else startShape(current, hit.point, u, normal);
+        } else current.onShapeMiss(hit.kind);
+      }
+      if (hoverEvent) scheduleHover(hoverEvent);
+    });
+  }
+
   /** Resolve cut-specific clicks before selection or orbit shortcuts. */
   function finishCutPick(event?: PointerEvent): void {
     const gesture = cutPick;
@@ -357,8 +383,9 @@ export function bindTools(binding: Bindings) {
     if (canvas.hasPointerCapture(gesture.pointer)) canvas.releasePointerCapture(gesture.pointer);
     orbit.enabled = true;
     const props = binding.props();
+    const vertexDrag = gesture.moved && typeof gesture.handle?.key === 'number';
     if (gesture.action === 'connector') binding.previewConnector(null);
-    if (gesture.shape && gesture.handle && gesture.moved) {
+    if (gesture.shape && gesture.handle && gesture.moved && !vertexDrag) {
       if (!event) props.onShape(gesture.shape);
       props.onPlaneDrag(false);
     }
@@ -369,15 +396,14 @@ export function bindTools(binding: Bindings) {
     } else if (gesture.action === 'connector') {
       const uv = props.plane && pickOnPlane(props.plane);
       if (uv) props.onConnector(uv);
+    } else if (gesture.moved && gesture.shape && typeof gesture.handle?.key === 'number') {
+      placePoint(gesture.shape, gesture.handle.key);
     } else if (!gesture.moved) {
       const shape = props.shape;
-      if (!shape) startShape(props);
+      if (!shape) placePoint(null);
       else if (!shape.closed) {
         if (gesture.handle?.key === 0 && shape.points.length >= 3) props.onCloseShape();
-        else if (!gesture.handle && shape.points.length < MAX_SHAPE_POINTS) {
-          const uv = pickOnPlane(shape.plane);
-          if (uv) props.onShape({ ...shape, points: [...shape.points, uv] });
-        }
+        else if (!gesture.handle && shape.points.length < MAX_SHAPE_POINTS) placePoint(shape);
       }
     }
   }
@@ -455,13 +481,25 @@ export function bindTools(binding: Bindings) {
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      if (drag || stroke || cutPick || !hoverEvent || binding.props().locked) return;
+      if (drag || stroke || cutPick || placingPoint || !hoverEvent || binding.props().locked) return;
       pointRay(hoverEvent);
       if (gizmo.object) gizmo.pointerHover(null);
       const { cutter, pickingFace, tool, cutAction, shape } = binding.props();
       if (cutAction) {
-        canvas.style.cursor = cutAction === 'shape' && shape?.closed
-          ? shapeHandleAt(hoverEvent, shape) ? 'grab' : '' : 'crosshair';
+        if (cutAction !== 'shape') canvas.style.cursor = 'crosshair';
+        else if (shape && shapeHandleAt(hoverEvent, shape)) canvas.style.cursor = 'grab';
+        else if (shape?.closed) canvas.style.cursor = '';
+        else if (binding.props().surfaceStatus !== 'ready') canvas.style.cursor = 'progress';
+        else if (!checkingHover) {
+          const current = hoverEvent;
+          checkingHover = true;
+          void binding.props().pickSurface(ray).then((hit) => {
+            checkingHover = false;
+            if (listeners.signal.aborted || binding.props().cutAction !== 'shape') return;
+            if (current === hoverEvent && !cutPick && !placingPoint) canvas.style.cursor = hit.kind === 'surface' ? 'crosshair' : 'not-allowed';
+            else if (hoverEvent) scheduleHover(hoverEvent);
+          });
+        }
         return;
       }
       if (cutter && tool === 'draw') {
@@ -481,7 +519,13 @@ export function bindTools(binding: Bindings) {
   canvas.addEventListener('pointerdown', down, options);
   canvas.addEventListener('pointermove', move, options);
   canvas.addEventListener('pointerup', up, options);
-  function cancel(): void { click = null; finishCutPick(); finishStroke(true); finish(true); }
+  function cancel(): void {
+    click = null;
+    placingPoint = null;
+    finishCutPick();
+    finishStroke(true);
+    finish(true);
+  }
   canvas.addEventListener('pointercancel', cancel, options);
   canvas.addEventListener('lostpointercapture', (event) => {
     if (drag?.pointer === event.pointerId || stroke?.pointer === event.pointerId || cutPick?.pointer === event.pointerId) cancel();
@@ -489,7 +533,7 @@ export function bindTools(binding: Bindings) {
   canvas.addEventListener('pointerleave', () => { hoverEvent = null; binding.hover(null); binding.pickFace(null); }, options);
   window.addEventListener('blur', cancel, { signal: listeners.signal });
   window.addEventListener('keydown', (event) => {
-    if (!drag && !stroke && !cutPick) return;
+    if (!drag && !stroke && !cutPick && !placingPoint) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); cancel(); }
     // Keep the gesture's target and tool stable until pointer release.
     else if (['g', 'r', 's', 'k', 'q', 'l', 'c', 'm', 't', 'f', 'p', 'o', 'e', 'i', 'home', 'enter', 'delete', 'backspace', 'z', 'y'].includes(event.key.toLowerCase())) {

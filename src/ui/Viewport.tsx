@@ -24,7 +24,7 @@ const FAST_ORBIT_TRIANGLES = 1_000_000;
 const NEUTRAL = 0xa5aaa5, POSITIVE = 0xc6ad91, NEGATIVE = 0x83a59b, SELECTED = 0x76bad1, HOVER = 0xffc485;
 const SUPPORT = 0x82c994;
 type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; overhang: number | null;
-  cutDisplay?: CutDisplay; cutOutline?: CutOutline; connectorMarker?: ConnectorMarker;
+  cutDisplay?: CutDisplay; cutOutline?: CutOutline; connectorMarker?: ConnectorMarker; pendingContour: boolean;
   supportResults?: { pose: PartPose; missed: Vec3[] }[] };
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
 type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
@@ -469,7 +469,7 @@ export function Viewport(props: Props) {
     const selected = props.parts.filter((part) => props.selection.includes(part.id));
     const bounds = props.cutter ? props.cutterBounds : sceneBounds(selected);
     const plane = props.cutter ? props.plane : null;
-    state.corners = drawPlane(state.plane, plane, bounds);
+    state.corners = drawPlane(state.plane, props.pendingContour ? null : plane, bounds);
     if (plane && bounds) {
       state.pivot.position.fromArray(planeCenter(plane, bounds));
       state.pivot.quaternion.copy(xyzQuaternion(plane.rotation ?? [0, 0, 0]));
@@ -496,7 +496,8 @@ export function Viewport(props: Props) {
       }
     }
     state.render();
-  }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap, props.cutterBounds, props.pickingFace, props.overhang, props.cutDisplay, props.cutAction]);
+  }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap, props.cutterBounds,
+    props.pickingFace, props.overhang, props.cutDisplay, props.cutAction, props.pendingContour]);
 
   useEffect(() => {
     const state = graph.current;

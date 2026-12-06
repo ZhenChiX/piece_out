@@ -60,7 +60,7 @@ export function Shortcuts({ mode, pickingFace, localAvailable, shape }: {
             {cutter ? <>
               <Shortcut action="Free rotate plane">{shift} <span>+</span> <Mouse button="left" /> Drag</Shortcut>
               {localAvailable && <Shortcut action="Global or Local / Size region"><kbd>L</kbd> <span>/</span> <kbd>S</kbd></Shortcut>}
-              <Shortcut action="Draw cut / Shape cut"><kbd>K</kbd> <span>/</span> <kbd>Q</kbd></Shortcut>
+              <Shortcut action="Draw cut / Surface outline"><kbd>K</kbd> <span>/</span> <kbd>Q</kbd></Shortcut>
               <Shortcut action="Apply cut">{command} <span>+</span> <kbd>Enter</kbd></Shortcut>
             </> : <>
               <Shortcut action="Toggle part selection">{shift} <span>+</span> <Mouse button="left" /> Click</Shortcut>

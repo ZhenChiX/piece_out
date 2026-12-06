@@ -35,11 +35,12 @@ piece_out/
 │   ├── ui/
 │   │   ├── App.tsx           Editor controls, scene transactions, and downloads
 │   │   ├── ConnectorTools.tsx  Auto and manual connector placement, dimensions, and fit
-│   │   ├── CutTools.tsx      Contour margin, shape points and depth, and split review
+│   │   ├── CutTools.tsx      Cutter modes, contour margin, surface outline, and split review
 │   │   ├── cutAids.ts       Footprint, sketch volume, and connector marker drawing
 │   │   ├── cutDisplay.ts     Display poses and seam outlines for the validated cut assets
 │   │   ├── useCutPreview.ts  Debounced cut review, cancellation, and stale-result guards
 │   │   ├── useCutOutline.ts  Coalesced outline previews during cutter moves
+│   │   ├── useSurfacePick.ts  Original part indexing session and ray replies
 │   │   ├── ExportTools.tsx   Format, assembly grouping, and download controls
 │   │   ├── InspectorFields.tsx  Commit numeric XYZ and region edits on Enter or blur
 │   │   ├── Icon.tsx          Shared interface icons
@@ -70,6 +71,7 @@ piece_out/
 │       ├── cutOutline.ts    Ordered seam loops and polygon offset for display
 │       ├── contour.worker.ts  Lightweight posed section preview
 │       ├── shapeDraft.ts    Shared outline and depth validation
+│       ├── surfacePick.worker.ts  Full-resolution visible surface hits and occlusion
 │       ├── shapeCut.ts      Bounded solid cutter and both partition outputs
 │       ├── cutFaces.ts      New cap provenance, rectangle tests, and seam outlines
 │       ├── connectors.ts    Candidate seats, closed peg and socket geometry, and fit checks
@@ -114,7 +116,7 @@ piece_out/
 | Change face placement or orientation | `placementPlanes.ts` estimates selectable planes from full-detail asset buffers. `placementPreview.ts` resolves hover and click to one plane. `placement.ts` computes the pose and plate contact in mm. | Check flat and curved placement, exported minimum Z, and undo. |
 | Change caps, allowable mesh defects, or cut tolerance | `kernel.ts` validates closed partitions. `openCut.ts` finds connected components on the detach side, scopes their seams, and validates both caps. `repair.ts` handles defect diagnostics and local fixes. | Inspect exported topology, winding, bounds, and volume with independent fixtures. |
 | Change plane orientation or footprint | `mesh/plane.ts` defines the frame and placement. `cutGuide.ts` tracks a section and `cutOutline.ts` draws the offset footprint. `localCut.ts` matches the picked loop to a connected component using generated cap boundaries. | Rotate and translate the prong fixture, then independently inspect exported caps and neighboring geometry. |
-| Change Draw cut, Shape cut, or previews | `viewportTools.ts` samples a gesture in the viewport and maps sketch points into the fixed view. `useCutOutline.ts` queues the latest contour preview. `useCutPreview.ts` sends the settled draft to the cut worker. `shapeCut.ts` creates the depth-limited cutter. `cutDisplay.ts` places and colors the verified outputs. | Check two neighboring seams, a component with two attachments, a broken seam, a hollow piece, connector fit, depth-limited cuts, and preview invalidation after an edit. |
+| Change Draw cut, Surface outline, or previews | `viewportTools.ts` samples a gesture in the viewport. `surfacePick.worker.ts` confirms visible model hits and `shapeDraft.ts` projects them into the fixed sketch view. `useCutOutline.ts` queues the latest contour preview. `useCutPreview.ts` sends the settled draft to the cut worker. `shapeCut.ts` creates the depth-limited cutter. `cutDisplay.ts` places and colors the verified outputs. | Check neighboring seams, a broken seam, a hollow piece, connector fit, background and occluded picks, depth-limited cuts, and preview invalidation after an edit. |
 | Change automatic support settings or routing | `supportSettings.ts` owns both styles' presets and limits. `supportPlacement.ts` shortlists poses and `supportContacts.ts` adapts the sample grid. `supports.ts` routes Hybrid branches and needles, ranks plans, and fuses both styles. `organicSupports.ts` routes Organic forks and fits caps below slopes. Both call `supportRoutes.ts` for detours. `mesh.worker.ts` compares poses, checks spacing, and verifies exports. `SupportTools.tsx` renders controls and coverage, and `Viewport.tsx` draws missed contact markers. | Check a zero-support pose, a wide underside, a blocked shelf, a fully obstructed part, and STL and 3MF exports. |
 | Change mouse focus, movement, or resizing | `ui/viewportTools.ts` resolves ownership and returns live poses. `Viewport.tsx` draws the handles. `App.tsx` commits scene edits. | Run the mouse-driven production tests, including Shift selection, Escape during a drag, and group export. |
 | Change preview quality or mesh memory cost | `preview.ts` owns display simplification. `stl.ts` owns parser allocations. The scene owns immutable full-resolution assets. The worker owns temporary kernel allocations. | Record timings, memory, output volume, and viewport responsiveness on both dense fixtures. |
@@ -132,4 +134,4 @@ piece_out/
 
 The STL encoder accepts interleaved kernel vertex properties using the supplied stride. Source and exact preview positions have a stride of three. Keep future precision conversions explicit at this boundary.
 
-Contour drafts store a landmark in posed world millimeters. The exact job matches section probes to the cap rather than using the display margin for selection. Shape points use absolute U/V millimeters in a fixed sketch frame and near/far millimeters relative to that frame. Both geometry jobs return two independently editable assets in world coordinates. Connector centers use U/V millimeters relative to the cap bounds center. The worker reports the fitted dimensions separately from the requested dimensions.
+Contour drafts store a landmark in posed world millimeters. The exact job matches section probes to the cap. The display margin controls the footprint. Surface picking checks the ray against the original posed mesh and nearer visible meshes. Undo retains the confirmed anchors in world millimeters. The cutter uses their U/V projections in the fixed sketch frame and near/far millimeters relative to it. Both geometry jobs return two independently editable assets in world coordinates. Connector centers use U/V millimeters relative to the cap bounds center. The worker reports the fitted dimensions separately from the requested dimensions.
