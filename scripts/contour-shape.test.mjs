@@ -3,7 +3,8 @@ import test from 'node:test';
 import { placeConnector } from '../src/mesh/connectors.ts';
 import { defaultConnector } from '../src/mesh/connectorSettings.ts';
 import { cutFace, sourceFaceIds } from '../src/mesh/cutFaces.ts';
-import { findNearbySection, suggestCutRegion, trackedSection } from '../src/mesh/cutGuide.ts';
+import { findNearbySection, suggestCutRegion, trackedSections } from '../src/mesh/cutGuide.ts';
+import { ContourAttachmentError } from '../src/mesh/contourSelection.ts';
 import { cutOutline, seamLoops } from '../src/mesh/cutOutline.ts';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
@@ -29,13 +30,13 @@ function checkRoundTrip(bodies) {
 test('a picked prong stays selected as the plane moves and margin reaches the other prong', () => {
   const mesh = parse(makeProngsFixture());
   const source = createSolid(kernel, mesh, true);
-  const region = suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', true);
+  const region = suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', 'pick');
   try {
     for (const offset of [6, 9]) {
       const draft = { ...plane, offset, region };
-      const { match } = trackedSection(mesh, draft);
+      const { matches } = trackedSections(mesh, draft);
       const originals = sourceFaceIds(source);
-      const { halves, detached } = splitLocal(kernel, source, draft, originals, match);
+      const { halves, detached } = splitLocal(kernel, source, draft, originals, matches);
       try {
         assert.equal(detached, 'positive');
         assert.deepEqual(halves[0].boundingBox().min, [2, 1, offset]);
@@ -52,35 +53,76 @@ test('a picked prong stays selected as the plane moves and margin reaches the ot
       } finally { halves.forEach((part) => part.delete()); }
     }
     const lost = { ...plane, region, offset: 14.03 };
-    assert.throws(() => trackedSection(mesh, lost), /picked seam ends here/);
+    assert.throws(() => trackedSections(mesh, lost), /picked seam ends here/);
     assert.ok(findNearbySection(mesh, lost).offset < 14);
+    assert.throws(() => suggestCutRegion(mesh, { ...plane, region, offset: 9 }, [[4, 1, 9]], 'auto', 'add'), /already picked/);
   } finally { source.body.delete(); }
 });
 
-test('one picked contour releases a connected part with two cut seams', () => {
-  const base = createSolid(kernel, parse(makeProngsFixture())).body;
-  const bar = kernel.Manifold.cube([16, 6, 2]);
-  const bridge = bar.translate([2, 1, 13]);
-  const body = kernel.Manifold.union([base, bridge]);
+test('a bridge stays attached until its second cut seam is explicitly picked', () => {
+  const mesh = parse(makeProngsFixture(false, true));
+  const source = createSolid(kernel, mesh, true);
+  const region = suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', 'pick');
+  const draft = { ...plane, region };
+  const originals = sourceFaceIds(source);
+  try {
+    const preview = (draft) => splitLocal(kernel, source, draft, originals, trackedSections(mesh, draft).matches);
+    let suggestion;
+    assert.throws(() => preview(draft), (error) => {
+      assert.ok(error instanceof ContourAttachmentError);
+      assert.equal(error.suggestions.length, 1);
+      suggestion = error.suggestions[0];
+      assert.equal(seamLoops(suggestion.seam, plane).length, 1);
+      assert.ok(suggestion.snap.anchor[0] > 13);
+      return true;
+    });
+    // One missing triangle on the base is outside the two selected seams.
+    const open = { ...mesh, indices: mesh.indices.slice(3) };
+    assert.throws(() => splitOpenSurface(kernel, open, draft), ContourAttachmentError);
+    const approved = { ...draft, region: { ...region, snap: { ...region.snap, additional: [suggestion.snap] } } };
+    const { halves, detached } = preview(approved);
+    try {
+      assert.equal(detached, 'positive');
+      assert.equal(seamLoops(cutFace(halves[0], plane, originals).seam, plane).length, 2);
+      assert.deepEqual(halves[0].boundingBox().max, [18, 7, 15]);
+      checkRoundTrip(halves);
+    } finally { halves.forEach((part) => part.delete()); }
+    const openCut = splitOpenSurface(kernel, open, approved);
+    assert.equal(openCut.detached, 'positive');
+    assert.deepEqual(openCut.halves.map((half) => meshHealth(half).health), [
+      { zeroArea: 0, boundary: 0, nonManifold: 0 },
+      { zeroArea: 0, boundary: 3, nonManifold: 0 },
+    ]);
+  } finally { source.body.delete(); }
+});
+
+test('picking the inner rim of a hollow part selects one material seam and preserves its bore', () => {
+  const outer = kernel.Manifold.cube([20, 20, 16], true);
+  const bore = kernel.Manifold.cylinder(24, 4, 4, 32, true);
+  const body = outer.subtract(bore);
   const source = sourceOf(body);
   const mesh = parse(encoded(body));
-  const draft = { ...plane, region: suggestCutRegion(mesh, plane, [[4, 1, 6]], 'positive', true) };
+  const section = { ...plane, offset: 2 };
+  const draft = { ...section, region: suggestCutRegion(mesh, section, [[4, 0, 2]], 'auto', 'pick') };
+  const { sections, matches } = trackedSections(mesh, draft);
+  assert.equal(sections.length, 1);
+  assert.equal(sections[0].length, 2);
   const originals = sourceFaceIds(source);
-  const { halves } = splitLocal(kernel, source, draft, originals, trackedSection(mesh, draft).match);
+  const { halves } = splitLocal(kernel, source, draft, originals, matches);
   try {
-    assert.equal(seamLoops(cutFace(halves[0], plane, originals).seam, plane).length, 2);
-    assert.deepEqual(halves[0].boundingBox().max, [18, 7, 15]);
+    assert.equal(seamLoops(cutFace(halves[0], draft, originals).seam, draft).length, 2);
+    assert.ok(halves[0].volume() < 20 * 20 * 6);
     checkRoundTrip(halves);
-  } finally { [...halves, body, bridge, bar, base].forEach((part) => part.delete()); }
+  } finally { [...halves, body, bore, outer].forEach((part) => part.delete()); }
 });
 
 test('a tapered section changes shape and size as the cut moves along its axis', () => {
   const body = kernel.Manifold.cylinder(16, 2, 7, 24);
   const mesh = parse(encoded(body));
   try {
-    const region = suggestCutRegion(mesh, plane, [[2 + 5 * 6 / 16, 0, 6]], 'auto', true);
-    const first = trackedSection(mesh, { ...plane, region }).loop;
-    const next = trackedSection(mesh, { ...plane, region, offset: 12 }).loop;
+    const region = suggestCutRegion(mesh, plane, [[2 + 5 * 6 / 16, 0, 6]], 'auto', 'pick');
+    const first = trackedSections(mesh, { ...plane, region }).sections[0][0];
+    const next = trackedSections(mesh, { ...plane, region, offset: 12 }).sections[0][0];
     const width = (loop) => Math.max(...loop.map(([x]) => x)) - Math.min(...loop.map(([x]) => x));
     assert.ok(first.length > 24 && next.length > 24);
     assert.ok(width(next) - width(first) > 3);
@@ -89,7 +131,7 @@ test('a tapered section changes shape and size as the cut moves along its axis',
 
 test('a tracked intact seam leaves the other open prong available for repair', () => {
   const mesh = parse(makeOpenProngsFixture());
-  const draft = { ...plane, region: suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', true) };
+  const draft = { ...plane, region: suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', 'pick') };
   const { halves, detached } = splitOpenSurface(kernel, mesh, draft);
   assert.equal(detached, 'positive');
   assert.deepEqual(meshHealth(halves[0]).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });

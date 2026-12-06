@@ -1,6 +1,7 @@
 import { connectorFields, connectorShapes } from '../mesh/connectorSettings.ts';
 import type { ConnectorFit, ConnectorSettings, CutSide } from '../mesh/types.ts';
 import { hint } from './ControlTooltip.tsx';
+import { Icon } from './Icon.tsx';
 import { NumberField } from './InspectorFields.tsx';
 
 const fields = ['diameter', 'depth', 'clearance', 'u', 'v'] as const;
@@ -19,7 +20,7 @@ export function ConnectorTools({ blocked, disabled, enabled, settings, detached,
     <label className="plane-visibility">
       <input type="checkbox" checked={enabled} disabled={disabled || Boolean(blocked)}
         onChange={(event) => onToggle(event.target.checked)}
-        {...hint('Preview a protrusion and matching socket before splitting.')} /> Add connector
+        {...hint('Preview a protrusion and matching socket before splitting.')} /> <Icon name="connector" size={15} /> Add connector
     </label>
     {blocked && <p className="tool-note">{blocked}</p>}
     {enabled && <>
@@ -35,7 +36,7 @@ export function ConnectorTools({ blocked, disabled, enabled, settings, detached,
     </div>
     {settings.placement !== 'auto' && <button type="button" className="button secondary connector-pick"
       aria-pressed={picking} disabled={disabled || !canPick} onClick={onPick}
-      {...hint('Click the cut face or drag the marker to change the connector position.')}>Position on cut face</button>}
+      {...hint('Click the cut face or drag the marker to change the connector position.')}><Icon name="frame" size={15} /> Position on cut face</button>}
     {fit && <p className="tool-note connector-fit" role="status">
       <strong>Fits</strong> · {Number(fit.settings.diameter.toFixed(2))} mm wide × {Number(fit.settings.depth.toFixed(2))} mm deep
       <span>Face width limit here {Math.floor(fit.faceLimit * 10) / 10} mm</span>

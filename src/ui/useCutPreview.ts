@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { CutJob, CutResult } from '../mesh/types.ts';
+import type { AttachedCut, CutJob, CutResult } from '../mesh/types.ts';
 import { useMeshJobs } from './useMeshJobs.ts';
 
 /** Check a settled cutter draft. Edits abort stale workers and hide their outputs immediately.
@@ -7,7 +7,7 @@ import { useMeshJobs } from './useMeshJobs.ts';
 export function useCutPreview(request: CutJob | null) {
   const { start, stop, progress, notice } = useMeshJobs();
   const [running, setRunning] = useState<CutJob | null>(null);
-  const [review, setReview] = useState<{ request: CutJob; result: CutResult } | null>(null);
+  const [review, setReview] = useState<{ request: CutJob; result: CutResult | AttachedCut } | null>(null);
   const [paused, setPaused] = useState<CutJob | null>(null);
 
   useEffect(() => {
@@ -18,7 +18,7 @@ export function useCutPreview(request: CutJob | null) {
     const timer = window.setTimeout(() => {
       setRunning(request);
       start(request, (result) => {
-        if (result.kind === 'cut') setReview({ request, result });
+        if (result.kind === 'cut' || result.kind === 'cut-attached') setReview({ request, result });
       });
     }, 240);
     return () => {
@@ -27,12 +27,14 @@ export function useCutPreview(request: CutJob | null) {
     };
   }, [request, paused, start, stop]);
 
-  const result = review?.request === request ? review?.result : undefined;
+  const current = review?.request === request ? review?.result : undefined;
+  const result = current?.kind === 'cut' ? current : undefined;
+  const attached = current?.kind === 'cut-attached' ? current : undefined;
   const error = request && running === request && notice?.kind === 'error' ? notice.text : undefined;
   const stopped = request !== null && paused === request;
   return {
-    result, error, stopped,
-    pending: Boolean(request && !result && !error && !stopped),
+    result, attached, error, stopped,
+    pending: Boolean(request && !current && !error && !stopped),
     progress: request && running === request ? progress : null,
     cancel: () => { setPaused(request); stop(); },
     retry: () => setPaused(null),

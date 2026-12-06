@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { makeFixture, makeProngsFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { openPanel } from './editor-interactions.mjs';
 
 /** The draft leaves only committed scene rows visible in the inspector. */
 export async function connectorWorkflow(page) {
@@ -37,6 +38,7 @@ export async function connectorWorkflow(page) {
   }
 
   await open('prongs.stl', makeProngsFixture(), 'Local');
+  await openPanel(page, 'Rectangle dimensions and orientation');
   await enter('Position (mm)', 6);
   await enter('Center X (mm)', 4);
   await enter('Width X (mm)', 2);

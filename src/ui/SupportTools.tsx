@@ -87,7 +87,13 @@ export function SupportTools({
   const actions = action && <div className="inspector-action support-action">{action}</div>;
   return <>
     <section className="tool-panel support-tools" aria-labelledby="support-heading">
-      <h2 id="support-heading" className="panel-title"><Icon name="support" /> Support preparation</h2>
+      <header className="support-heading">
+        <h2 id="support-heading" className="panel-title"><Icon name="support" /> Support preparation</h2>
+        <span className="support-prototype" role="img" tabIndex={0} aria-label="Support prototype"
+          {...hint('Support generation is an experimental prototype. Check the resulting supports in your slicer before printing.')}>
+          <Icon name="alert" size={18} />
+        </span>
+      </header>
       <div className="panel-choice">
         <span id="support-style-label" className="field-label">Style</span>
         <div className="segmented" role="group" aria-labelledby="support-style-label">

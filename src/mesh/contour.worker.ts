@@ -1,5 +1,5 @@
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
-import { trackedSection } from './cutGuide.ts';
+import { trackedSections } from './cutGuide.ts';
 import { contourFootprint, outlineSegments, seamLoops } from './cutOutline.ts';
 import { loadKernel } from './kernel.ts';
 import { createSectionIndex } from './sectionIndex.ts';
@@ -42,7 +42,7 @@ worker.onmessage = async ({ data }: MessageEvent<OutlineMessage>) => {
     else {
       if (!prepared) throw new Error('Select a part to find its seam.');
       const { mesh, candidates } = await prepared;
-      loops = [trackedSection(mesh, plane, candidates(plane)).loop];
+      loops = trackedSections(mesh, plane, candidates(plane)).sections.flat();
     }
     if (!loops.length) throw new Error('The cut has no closed outline to expand.');
     // Draw the traced seam before offsetting and triangulating its padded footprint.

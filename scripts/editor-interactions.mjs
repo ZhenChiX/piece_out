@@ -17,6 +17,7 @@ async function drag(page, from, to, cancel = false) {
 
 /** Read the displayed Euler angles independently with Three's XYZ convention. */
 async function readPlane(page) {
+  await openPanel(page, /Plane precision|Rectangle dimensions and orientation/);
   const degrees = await page.getByRole('group', { name: 'Orientation from preset' })
     .getByRole('spinbutton').evaluateAll((nodes) => nodes.map((node) => Number(node.value)));
   const n = new Vector3(0, 0, 1).applyEuler(new Euler(...degrees.map(MathUtils.degToRad), 'XYZ'));
@@ -25,7 +26,7 @@ async function readPlane(page) {
 
 /** Reveal an inspector panel without closing it when it already starts expanded. */
 export async function openPanel(page, title) {
-  const summary = page.locator('summary.panel-title').filter({ hasText: title });
+  const summary = page.locator('summary:is(.panel-title, .section-summary)').filter({ hasText: title });
   if (await summary.locator('..').getAttribute('open') === null) await summary.click();
 }
 

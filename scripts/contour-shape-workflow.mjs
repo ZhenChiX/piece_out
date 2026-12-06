@@ -99,6 +99,42 @@ export async function contourShapeWorkflow(page) {
   await button('Model').click();
   await button('Reset scene').click();
 
+  await open('bridged-prongs.stl', makeProngsFixture(false, true));
+  await button('Contour').click();
+  await button('Place plane manually').click();
+  await enter('Position (mm)', 6);
+  const bridge = await canvas.boundingBox();
+  const bridgePoint = (point) => project(point, bridge, new Vector3(10, 4, 7.5), 20);
+  await button('Pick seam').click();
+  await page.mouse.click(...bridgePoint([4, 1, 6]));
+  const attachment = page.getByText('This piece is still attached.', { exact: true });
+  await attachment.waitFor();
+  assert.ok(Number(await margin.inputValue()) <= 0.8, 'a new seam starts with its own fitted display margin');
+  assert.ok(await split.isDisabled());
+  assert.equal(await legend.count(), 0);
+  assert.equal(await rows.count(), 1);
+  if (process.env.PIECEOUT_CUT_SCREENSHOTS) {
+    await page.screenshot({ path: process.env.PIECEOUT_CUT_SCREENSHOTS + '/contour-attachment.png' });
+  }
+  await button('Add seam').click();
+  await page.mouse.click(...bridgePoint([16, 1, 6]));
+  await legend.getByText('Detached').waitFor();
+  assert.equal(await page.getByLabel('Picked seams').textContent(), '2 picked');
+  await button('Remove last seam').click();
+  await attachment.waitFor();
+  await button('Add suggested seam').click();
+  await legend.getByText('Detached').waitFor();
+  await split.click();
+  const [top, base] = [await exported('positive', 6), await exported('negative', 6)];
+  assert.deepEqual(top.max, [18, 7, 15]);
+  assert.ok(Math.abs(top.volume - 528) < 1e-6 && Math.abs(base.volume - 736) < 1e-6);
+  assert.equal(top.degenerateFacets + base.degenerateFacets, 0);
+  await button('Undo').click();
+  await legend.waitFor();
+  assert.equal(await page.getByLabel('Picked seams').textContent(), '2 picked');
+  await button('Model').click();
+  await button('Reset scene').click();
+
   await open('shape-cube.stl', makeFixture());
   await button('Model').click();
   await page.getByLabel('Model file', { exact: true }).setInputFiles({ name: 'foreground.stl', mimeType: 'model/stl',
@@ -163,5 +199,5 @@ export async function contourShapeWorkflow(page) {
   await button('Reopen outline').waitFor();
   await button('Redo').click();
   assert.equal(await rows.count(), 3);
-  console.log('PASS Cutter dock, contour margin, mouse-positioned joints, confirmed surface points, STL and 3MF, cut undo/redo');
+  console.log('PASS Cutter dock, confirmed Contour seams, mouse-positioned joints, surface points, STL and 3MF, cut undo/redo');
 }

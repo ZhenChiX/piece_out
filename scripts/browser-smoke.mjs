@@ -119,6 +119,8 @@ async function waitFor(page, expected) {
 
 /** Drag the upper corner of the 40 mm fixture's Z plane using the framed camera pose. */
 async function resizeLocalPlane(page) {
+  assert.equal(await page.locator('.cut-precision').getAttribute('open'), null);
+  await openPanel(page, 'Rectangle dimensions and orientation');
   const canvas = await page.locator('canvas').boundingBox();
   const camera = new PerspectiveCamera(40, canvas.width / canvas.height);
   const size = 40 * Math.max(1, 0.9 / camera.aspect);
@@ -249,6 +251,7 @@ async function smoke(browser, origin) {
     await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await page.getByRole('button', { name: 'Z', exact: true }).click();
     await page.getByRole('button', { name: 'Local', exact: true }).click();
+    await openPanel(page, 'Rectangle dimensions and orientation');
     await page.getByRole('spinbutton', { name: 'Width X (mm)' }).fill('2');
     await page.getByRole('button', { name: 'Split model' }).click();
     await page.getByRole('alert').getByText(/part of a cut seam/).waitFor();

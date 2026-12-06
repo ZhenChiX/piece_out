@@ -12,7 +12,7 @@ import { sceneBounds } from './scene.ts';
 export type Tool = 'move' | 'rotate' | 'size' | 'draw';
 export type Pose = PartPose;
 export type CutStroke = { plane: Plane; hits: Vec3[] };
-export type CutAction = 'seam' | 'connector' | 'shape';
+export type CutAction = 'seam' | 'add-seam' | 'connector' | 'shape';
 export type ToolProps = {
   parts: ScenePart[]; selection: string[]; cutter: boolean; tool: Tool; plane: Plane | null; snap: boolean; locked: boolean;
   pickingFace: boolean;
@@ -395,7 +395,7 @@ export function bindTools(binding: Bindings) {
     }
     if (!event || props.cutAction !== gesture.action) return;
     pointRay(event);
-    if (gesture.action === 'seam') {
+    if (gesture.action === 'seam' || gesture.action === 'add-seam') {
       if (!gesture.moved) props.onSeam(binding.pickStroke(ray)?.toArray() ?? null);
     } else if (gesture.action === 'connector') {
       const uv = props.plane && pickOnPlane(props.plane);

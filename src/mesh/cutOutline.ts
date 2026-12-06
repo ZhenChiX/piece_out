@@ -8,6 +8,11 @@ export const outlineMargin = { min: 0.05, max: 20, step: 0.05 };
 /** Recover ordered loops from the finished cap perimeter, including every hole and
  * disconnected seam belonging to the selected component. Coordinates are U/V mm. */
 export function seamLoops(seam: Float32Array, plane: Plane): Vec2[][] {
+  return loopsFromEdges(projectedSeam(seam, planeFrame(plane)));
+}
+
+/** Assemble complete rims from plane-space segments with shared endpoints. */
+export function loopsFromEdges(edges: Iterable<[Vec2, Vec2]>): Vec2[][] {
   type Node = { point: Vec2; edges: Set<Node> };
   const nodes = new Map<string, Node>();
   function get(point: Vec2): Node {
@@ -16,7 +21,7 @@ export function seamLoops(seam: Float32Array, plane: Plane): Vec2[][] {
     if (!node) { node = { point, edges: new Set() }; nodes.set(key, node); }
     return node;
   }
-  for (const [a, b] of projectedSeam(seam, planeFrame(plane))) {
+  for (const [a, b] of edges) {
     const first = get(a), second = get(b);
     if (first === second) continue;
     first.edges.add(second);

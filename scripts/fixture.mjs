@@ -131,12 +131,13 @@ export function makeStitchFixture(options) {
   return output;
 }
 
-/** A two-prong solid. The optional non-planar opening crosses the far prong's seam at Z = 6. */
-export function makeProngsFixture(open = false) {
-  const coordinates = [[0, 2, 6, 14, 18, 20], [0, 1, 7, 8], [0, 4, 14]];
+/** A two-prong solid. Add a bridge above Z = 6 to require both seams, or leave a far-prong opening. */
+export function makeProngsFixture(open = false, bridge = false) {
+  const coordinates = [[0, 2, 6, 14, 18, 20], [0, 1, 7, 8], bridge ? [0, 4, 13, 15] : [0, 4, 14]];
   const cells = [];
   for (let x = 0; x < 5; x++) for (let y = 0; y < 3; y++) cells.push([x, y, 0]);
   cells.push([1, 1, 1], [3, 1, 1]);
+  if (bridge) cells.push([1, 1, 2], [2, 1, 2], [3, 1, 2]);
   const occupied = new Set(cells.map((cell) => cell.join(',')));
   const faces = [];
   for (const cell of cells) for (let axis = 0; axis < 3; axis++) for (const sign of [-1, 1]) {

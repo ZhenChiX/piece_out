@@ -19,6 +19,9 @@ export async function prototypeWorkflow(page) {
 
   await page.keyboard.press('t');
   assert.equal(await button('Support').getAttribute('aria-pressed'), 'true');
+  await page.getByRole('img', { name: 'Support prototype' }).hover();
+  await page.getByRole('tooltip').getByText(/experimental prototype/).waitFor();
+  await page.mouse.move(1, 1);
   const highlighted = page.getByRole('checkbox', { name: 'Show overhangs' });
   assert.ok(await highlighted.isChecked());
   await page.keyboard.press('o');

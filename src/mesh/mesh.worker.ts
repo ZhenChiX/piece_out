@@ -9,7 +9,8 @@ import { writeThreeMf } from './threeMf.ts';
 import { exportAssemblies } from './exportLayout.ts';
 import { createDetail, createPreview } from './preview.ts';
 import { splitOpenWithPrecisionRetry } from './openCut.ts';
-import { findNearbySection, suggestCutRegion, suggestGlobalCut, trackedSection } from './cutGuide.ts';
+import { findNearbySection, suggestCutRegion, suggestGlobalCut, trackedSections } from './cutGuide.ts';
+import { ContourAttachmentError } from './contourSelection.ts';
 import { shapePlanes, splitShape } from './shapeCut.ts';
 import { shapeProblem } from './shapeDraft.ts';
 import { measureOverhangs } from './overhang.ts';
@@ -31,6 +32,7 @@ function reply(message: WorkerReply, assets: MeshAsset[] = []): void {
     preview.positions.buffer, preview.indices.buffer, detail.positions.buffer, detail.indices.buffer, detail.normals.buffer,
   ]);
   if (message.kind === 'cut') for (const { seam } of message.results) if (seam) buffers.push(seam.buffer);
+  if (message.kind === 'cut-attached') for (const { seam } of message.suggestions) buffers.push(seam.buffer);
   worker.postMessage(message, [...new Set(buffers)] as Transferable[]);
 }
 
@@ -164,8 +166,8 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     if (plane.region) {
       const draft = { ...plane, region: plane.region };
       if (draft.region.snap && matrix) transformPositions(mesh.positions, matrix);
-      const match = draft.region.snap && trackedSection(mesh, draft).match;
-      local = splitLocal(kernel, source, draft, originals, match);
+      const matches = draft.region.snap && trackedSections(mesh, draft).matches;
+      local = splitLocal(kernel, source, draft, originals, matches);
     }
     halves = local?.halves ?? (shape ? splitShape(kernel, source, shape) : splitIntersected(source, plane));
     if (!halves) return null;
@@ -535,6 +537,7 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
     if (replaceId && assets.length !== 1) throw new Error('Unit correction applies to one STL part.');
     reply({ kind: 'opened', assets, replaceId, notice }, assets);
   } catch (error) {
-    reply({ kind: 'error', message: messageOf(error) });
+    if (error instanceof ContourAttachmentError) reply({ kind: 'cut-attached', suggestions: error.suggestions });
+    else reply({ kind: 'error', message: messageOf(error) });
   }
 };

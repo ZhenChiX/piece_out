@@ -9,7 +9,8 @@ export type Bounds = { min: Vec3; max: Vec3 };
 export type CapPlane = { normal: Vec3; offset: number };
 export type CutSide = 'positive' | 'negative';
 /** A landmark in posed world mm and the distance within which its section can be tracked. */
-export type CutSnap = { anchor: Vec3; reach: number };
+export type SeamAnchor = { anchor: Vec3; reach: number };
+export type CutSnap = SeamAnchor & { additional?: SeamAnchor[] };
 export type CutRegion = { u: number; v: number; width: number; height: number; side: CutSide | 'auto'; snap?: CutSnap };
 /** Dimensions and offsets on a mating cut face are in millimeters. Clearance is per side. */
 export type ConnectorSettings = { diameter: number; depth: number; clearance: number; u: number; v: number;
@@ -110,12 +111,15 @@ export type CutJob = { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen: 
 export type ConnectorFit = { origin: Vec2; settings: ConnectorSettings; faceLimit: number };
 export type CutResult = { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number;
   connectorIssue?: string; connectorFit?: ConnectorFit; shape?: ShapeCut };
+/** A separate material section that must be picked to release the proposed piece. */
+export type SuggestedSeam = { snap: SeamAnchor; seam: Float32Array };
+export type AttachedCut = { kind: 'cut-attached'; suggestions: SuggestedSeam[] };
 
 export type Job =
   | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
   | { kind: 'sample' }
   | CutJob
-  | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[]; localSide?: CutRegion['side']; surfaceCut: boolean; contour?: boolean }
+  | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[]; localSide?: CutRegion['side']; surfaceCut: boolean; contour?: 'pick' | 'add' }
   | { kind: 'nearby'; target: Target; plane: Plane & { region: CutRegion } }
   | { kind: 'overhang'; target: Target; angle: number }
   | ({ kind: 'support'; targets: SupportTarget[]; obstacles: SupportTarget[]; autoPlace: boolean } & SupportConfiguration)
@@ -127,6 +131,7 @@ export type WorkerReply =
   | { kind: 'progress'; label: string; fraction?: number }
   | { kind: 'opened'; assets: MeshAsset[]; replaceId?: string; notice?: string }
   | CutResult
+  | AttachedCut
   | { kind: 'guided'; plane: Plane }
   | { kind: 'overhang'; stats: OverhangStats }
   | { kind: 'supported'; results: SupportResult[]; autoPlaced: boolean }

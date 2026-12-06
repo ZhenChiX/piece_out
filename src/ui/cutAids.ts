@@ -5,7 +5,7 @@ import {
 import { planeFrame, pointOnPlane } from '../mesh/plane.ts';
 import { outlineProblem } from '../mesh/shapeDraft.ts';
 import type { OutlinePreview } from '../mesh/contour.worker.ts';
-import type { IndexedMesh, Plane, ShapeCut, Vec2, Vec3 } from '../mesh/types.ts';
+import type { IndexedMesh, Plane, ShapeCut, SuggestedSeam, Vec2, Vec3 } from '../mesh/types.ts';
 import { shapeHandles } from './viewportTools.ts';
 
 export type ConnectorMarker = { plane: Plane; uv: Vec2; width: number; valid: boolean | null; square: boolean };
@@ -40,6 +40,10 @@ export function addContour(group: Group, outline: OutlinePreview, showSeam: bool
   if (outline.fill) fill(group, outline.fill, outlineColor, 0.16);
   if (outline.edge) wires(group, outline.edge, outlineColor, 0.8);
   if (showSeam) wires(group, outline.seam, seamColor, 0.95);
+}
+
+export function addSuggestedSeams(group: Group, suggestions: SuggestedSeam[]): void {
+  for (const { seam } of suggestions) wires(group, seam, 0xff988b, 1);
 }
 
 function chain(points: Vec3[], closed: boolean): number[] {

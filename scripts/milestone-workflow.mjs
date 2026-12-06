@@ -227,6 +227,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   assert.ok(await button('Cut open mesh').isDisabled());
   await button('Size').click();
   assert.equal(await button('Local').getAttribute('aria-pressed'), 'true');
+  await openPanel(page, 'Rectangle dimensions and orientation');
   for (const [label, value] of [['Center X', '4'], ['Center Y', '4'], ['Width X', '6'], ['Height Y', '8']]) {
     const input = page.getByRole('spinbutton', { name: label + ' (mm)', exact: true });
     await input.fill(value);

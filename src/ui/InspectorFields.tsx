@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { Axis, CutRegion, Vec3 } from '../mesh/types.ts';
 import { planeAxes } from '../mesh/types.ts';
 import { hint } from './ControlTooltip.tsx';
+import { Icon } from './Icon.tsx';
 import { cleanNumber } from './scene.ts';
 
 const axes: Axis[] = ['X', 'Y', 'Z'];
@@ -66,6 +67,6 @@ export function RegionFields({ region, axis, tilted, disabled, onChange, onFit }
         <option value="auto">Automatic</option><option value="positive">Positive</option><option value="negative">Negative</option>
       </select>
     </label><button type="button" className="text-button" onClick={onFit} disabled={disabled}
-      {...hint('Resize the Local rectangle to enclose the selected model bounds.')}>Fit region to selection</button></div>
+      {...hint('Resize the Local rectangle to enclose the selected model bounds.')}><Icon name="frame" size={14} /> Fit region to selection</button></div>
   </div>;
 }

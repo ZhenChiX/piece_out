@@ -9,7 +9,7 @@ import { inspectStl } from './stl-evidence.mjs';
 
 import { planeFrame, planeCenter, placePlane, projectedRange, transformCap } from '../src/mesh/plane.ts';
 import { splitOpenSurface, splitOpenWithPrecisionRetry } from '../src/mesh/openCut.ts';
-import { suggestCutRegion, suggestGlobalCut, trackedSection } from '../src/mesh/cutGuide.ts';
+import { suggestCutRegion, suggestGlobalCut, trackedSections } from '../src/mesh/cutGuide.ts';
 import { createSectionIndex } from '../src/mesh/sectionIndex.ts';
 import { measureOverhangs } from '../src/mesh/overhang.ts';
 import { platePose } from '../src/mesh/placement.ts';
@@ -632,16 +632,16 @@ test('indexed Contour previews match full scans after posing an inch-scaled mesh
   const rotation = [17, 28, 9];
   transformPositions(mesh.positions, rotationMatrix(mesh.bounds, rotation, center));
   const plane = placePlane({ axis: 'Z', offset: 0 }, center, rotation);
-  const region = suggestCutRegion(mesh, plane, [center], 'auto', true);
+  const region = suggestCutRegion(mesh, plane, [center], 'auto', 'pick');
   const findTriangles = createSectionIndex(mesh);
   for (const shift of [0, 1.125, -3.75]) {
     const draft = { ...plane, region, offset: plane.offset + shift };
     const triangles = findTriangles(draft);
     assert.ok(triangles.length > 0 && triangles.length < mesh.indices.length / 3);
-    assert.deepEqual(trackedSection(mesh, draft, triangles), trackedSection(mesh, draft));
+    assert.deepEqual(trackedSections(mesh, draft, triangles), trackedSections(mesh, draft));
   }
   const miss = { ...plane, region, offset: plane.offset + 100 };
-  assert.throws(() => trackedSection(mesh, miss, findTriangles(miss)), /picked seam ends here/);
+  assert.throws(() => trackedSections(mesh, miss, findTriangles(miss)), /picked seam ends here/);
 });
 
 test('Global draw keeps a full plane and checks the entire cross-section for open meshes', () => {

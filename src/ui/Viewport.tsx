@@ -11,12 +11,12 @@ import { planeCenter, planeFrame } from '../mesh/plane.ts';
 import type { OutlinePreview } from '../mesh/contour.worker.ts';
 import { bindTools, xyzQuaternion } from './viewportTools.ts';
 import type { Pose, ToolProps } from './viewportTools.ts';
-import type { Bounds, Detail, MeshAsset, PartPose, Plane, Preview, ScenePart, Vec3 } from '../mesh/types.ts';
+import type { Bounds, Detail, MeshAsset, PartPose, Plane, Preview, ScenePart, SuggestedSeam, Vec3 } from '../mesh/types.ts';
 import type { CutDisplay } from './cutDisplay.ts';
 import { sceneBounds } from './scene.ts';
 import { createPlacementPreview } from './placementPreview.ts';
 import { createSurfaceOverlay, installSurfaceOverlay, previewColors, updateCutGuide, updateSurfaceOverlay } from './surfaceOverlay.ts';
-import { addConnectorMarker, addContour, addShape } from './cutAids.ts';
+import { addConnectorMarker, addContour, addShape, addSuggestedSeams } from './cutAids.ts';
 import type { ConnectorMarker } from './cutAids.ts';
 
 export type Quality = 'Auto' | 'Full' | 'Fast';
@@ -25,7 +25,7 @@ const FAST_ORBIT_TRIANGLES = 1_000_000;
 const NEUTRAL = 0xa5aaa5, POSITIVE = 0xc6ad91, NEGATIVE = 0x83a59b, SELECTED = 0x76bad1, HOVER = 0xffc485;
 const SUPPORT = 0x82c994;
 type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; overhang: number | null;
-  cutDisplay?: CutDisplay; cutOutline?: OutlinePreview; connectorMarker?: ConnectorMarker; pendingContour: boolean;
+  cutDisplay?: CutDisplay; cutOutline?: OutlinePreview; suggestedSeams?: SuggestedSeam[]; connectorMarker?: ConnectorMarker; pendingContour: boolean;
   cutGuideTargets?: ReadonlySet<string>; liveCutGuide: boolean;
   supportResults?: { pose: PartPose; missed: Vec3[] }[] };
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
@@ -405,15 +405,16 @@ export function Viewport(props: Props) {
 
   useEffect(() => {
     const state = graph.current;
-    if (!state || !props.cutOutline && !props.shape && !props.connectorMarker) return;
+    if (!state || !props.cutOutline && !props.suggestedSeams && !props.shape && !props.connectorMarker) return;
     const aids = new Group();
     if (props.cutOutline) addContour(aids, props.cutOutline, !props.cutDisplay);
+    if (props.suggestedSeams) addSuggestedSeams(aids, props.suggestedSeams);
     if (props.shape) addShape(aids, props.shape);
     if (props.connectorMarker) addConnectorMarker(aids, props.connectorMarker);
     state.models.parent?.add(aids);
     state.render();
     return () => { aids.removeFromParent(); clearPlane(aids); state.render(); };
-  }, [props.cutOutline, props.shape, props.connectorMarker, props.cutDisplay]);
+  }, [props.cutOutline, props.suggestedSeams, props.shape, props.connectorMarker, props.cutDisplay]);
 
   useEffect(() => {
     const state = graph.current;
