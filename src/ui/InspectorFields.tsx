@@ -7,13 +7,13 @@ import { cleanNumber } from './scene.ts';
 const axes: Axis[] = ['X', 'Y', 'Z'];
 
 /** Show live gizmo values but let the user finish typing a signed decimal before committing one edit. */
-export function NumberField({ label, compactLabel, help, value, disabled, onChange, min, max, step = 'any' }: {
-  label: string; compactLabel?: string; value: number; disabled: boolean; onChange: (value: number) => void;
+export function NumberField({ label, compactLabel, hideLabel = false, help, value, disabled, onChange, min, max, step = 'any' }: {
+  label: string; compactLabel?: string; hideLabel?: boolean; value: number; disabled: boolean; onChange: (value: number) => void;
   help?: string; min?: number; max?: number; step?: number | 'any';
 }) {
   const [draft, setDraft] = useState<string | null>(null);
-  return <label className={compactLabel ? 'field axis-field' : 'field'}>{compactLabel ?? label}
-    <input type="number" aria-label={compactLabel ? label : undefined} step={step} min={min} max={max}
+  return <label className={compactLabel ? 'field axis-field' : 'field'}>{!hideLabel && (compactLabel ?? label)}
+    <input type="number" aria-label={compactLabel || hideLabel ? label : undefined} step={step} min={min} max={max}
       disabled={disabled} value={draft ?? String(cleanNumber(value))} {...hint(help)}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={(event) => {
@@ -62,8 +62,8 @@ export function RegionFields({ region, axis, tilted, disabled, onChange, onFit }
     <div className="region-actions"><label className="field">Detach side
       <select value={region.side} disabled={disabled} onChange={(event) =>
         onChange({ ...region, side: event.target.value as CutRegion['side'] })}
-        {...hint('Choose the highlighted side of the seam to detach in a Local cut.')}>
-        <option value="positive">Positive</option><option value="negative">Negative</option>
+        {...hint('Automatic chooses the smaller eligible piece. Pick a side to override it.')}>
+        <option value="auto">Automatic</option><option value="positive">Positive</option><option value="negative">Negative</option>
       </select>
     </label><button type="button" className="text-button" onClick={onFit} disabled={disabled}
       {...hint('Resize the Local rectangle to enclose the selected model bounds.')}>Fit region to selection</button></div>

@@ -86,7 +86,11 @@ export function ControlTooltip() {
       keyboardFocus = false;
       dismiss();
     }, { signal });
-    document.addEventListener('scroll', dismiss, { capture: true, signal });
+    document.addEventListener('scroll', () => {
+      // Scrolling can dispatch after pointerover when bringing a control into view.
+      // Preserve its pending hint if that control is now under the pointer.
+      if (open || !current?.matches(':hover')) dismiss();
+    }, { capture: true, signal });
     window.addEventListener('resize', dismiss, { signal });
     return () => {
       events.abort();

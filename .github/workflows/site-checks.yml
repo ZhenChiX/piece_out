@@ -1,0 +1,44 @@
+name: Site checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, public-site-cms]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke:
+    name: Build and smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Check CMS draft paths
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'cms/')
+        shell: bash
+        env:
+          BASE_REV: ${{ github.event.pull_request.base.sha }}
+          HEAD_REV: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git show "$BASE_REV:scripts/check-cms-changes.mjs" > "$RUNNER_TEMP/check-cms-changes.mjs"
+          git diff --name-only --no-renames -z "$BASE_REV...$HEAD_REV" -- | node "$RUNNER_TEMP/check-cms-changes.mjs"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx --no-install playwright-core install --with-deps chromium
+      - name: Check the editor and public site in Chromium
+        run: |
+          CHROMIUM_PATH="$(node --input-type=module -e 'import { chromium } from "playwright-core"; console.log(chromium.executablePath())')"
+          export CHROMIUM_PATH
+          npm run test:browser
+          npm run test:site

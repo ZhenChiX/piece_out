@@ -1,7 +1,7 @@
 import type { Mat4 } from 'manifold-3d';
 import { centerOf, rotationMatrix } from './transform.ts';
 import { axisIndex, planeAxes } from './types.ts';
-import type { Bounds, CapPlane, CutRegion, Plane, Vec3 } from './types.ts';
+import type { Bounds, CapPlane, CutRegion, Plane, Vec2, Vec3 } from './types.ts';
 
 const origin: Bounds = { min: [0, 0, 0], max: [0, 0, 0] };
 
@@ -15,20 +15,15 @@ export function validateCutRegion(region: CutRegion): void {
 }
 
 /** A footprint crossing the rectangle needs sidewall cuts and cannot be detached by this tool. */
-export function cutFootprintScope([left, bottom, right, top]: CutFootprint, region: CutRegion): 'inside' | 'outside' | 'partial' {
-  const minU = region.u - region.width / 2, maxU = region.u + region.width / 2;
-  const minV = region.v - region.height / 2, maxV = region.v + region.height / 2;
+export function cutFootprintScope([left, bottom, right, top]: CutFootprint, region: CutRegion, slack = 0): 'inside' | 'outside' | 'partial' {
+  const minU = region.u - region.width / 2 - slack, maxU = region.u + region.width / 2 + slack;
+  const minV = region.v - region.height / 2 - slack, maxV = region.v + region.height / 2 + slack;
   if (left > maxU || right < minU || bottom > maxV || top < minV) return 'outside';
   return left < minU || right > maxU || bottom < minV || top > maxV ? 'partial' : 'inside';
 }
 
-export function containsCutSeam(footprint: CutFootprint, region: CutRegion): boolean {
-  const scope = cutFootprintScope(footprint, region);
-  if (scope === 'partial') {
-    throw new Error('The local region crosses part of a cut seam. Enlarge or move the rectangle to enclose a complete seam.');
-  }
-  return scope === 'inside';
-}
+export const partialCutSeam = 'The local region crosses part of a cut seam. Enclose all seams of the piece, or switch the detach side.';
+export const noCutSeam = 'The local region contains no complete cut seam. Move or enlarge the rectangle, or switch the detach side.';
 
 /** Signed coordinate along a unit basis vector in millimeters. */
 export function dot(a: Vec3, b: Vec3): number {
@@ -41,6 +36,11 @@ export function planeFrame(plane: Plane): { u: Vec3; v: Vec3; n: Vec3 } {
   const columns: Vec3[] = [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]];
   const [u, v] = planeAxes[plane.axis];
   return { u: columns[u], v: columns[v], n: columns[axisIndex[plane.axis]] };
+}
+
+/** Map a U/V position and signed normal coordinate back into posed world mm. */
+export function pointOnPlane(frame: ReturnType<typeof planeFrame>, [u, v]: Vec2, offset: number): Vec3 {
+  return frame.n.map((n, i) => n * offset + frame.u[i] * u + frame.v[i] * v) as Vec3;
 }
 
 /** Exact range of the bounding box projected onto a unit vector. */

@@ -46,6 +46,16 @@ export function transformPoint(matrix: Mat4, point: Vec3): Vec3 {
   ];
 }
 
+/** Bake an XYZ pose into a worker-owned full-resolution position buffer in place. */
+export function transformPositions(positions: Float32Array, matrix: Mat4): void {
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+    positions[i] = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
+    positions[i + 1] = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
+    positions[i + 2] = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
+  }
+}
+
 /** Enclose all eight transformed corners. The kernel later checks actual intersections. */
 export function rotatedBounds(bounds: Bounds, rotation: Vec3, translation: Vec3 = [0, 0, 0]): Bounds {
   if (!rotation.some(Boolean) && !translation.some(Boolean)) return bounds;

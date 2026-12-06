@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { placeConnector } from '../src/mesh/connectors.ts';
+import { defaultConnector } from '../src/mesh/connectorSettings.ts';
+import { cutFace, sourceFaceIds } from '../src/mesh/cutFaces.ts';
+import { findNearbySection, suggestCutRegion, trackedSection } from '../src/mesh/cutGuide.ts';
+import { cutOutline, seamLoops } from '../src/mesh/cutOutline.ts';
+import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
+import { splitLocal } from '../src/mesh/localCut.ts';
+import { splitOpenSurface } from '../src/mesh/openCut.ts';
+import { meshHealth } from '../src/mesh/repair.ts';
+import { splitShape } from '../src/mesh/shapeCut.ts';
+import { removeShapePoint, setShapeAnchor, shapeProblem } from '../src/mesh/shapeDraft.ts';
+import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
+import { makeOpenProngsFixture, makeProngsFixture } from './fixture.mjs';
+
+const kernel = await loadKernel();
+const plane = { axis: 'Z', offset: 6 };
+const parse = (bytes, units = 1) => readBinaryStl(bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes).buffer, units);
+const sourceOf = (body) => ({ body, bounds: body.boundingBox(), volume: body.volume() });
+function encoded(body) {
+  const mesh = body.getMesh();
+  return writeBinaryStl({ positions: mesh.vertProperties, indices: mesh.triVerts }, mesh.numProp);
+}
+function checkRoundTrip(bodies) {
+  for (const body of bodies) createSolid(kernel, parse(encoded(body))).body.delete();
+}
+
+test('a picked prong stays selected as the plane moves and margin reaches the other prong', () => {
+  const mesh = parse(makeProngsFixture());
+  const source = createSolid(kernel, mesh, true);
+  const region = suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', true);
+  try {
+    for (const offset of [6, 9]) {
+      const draft = { ...plane, offset, region };
+      const { match } = trackedSection(mesh, draft);
+      const originals = sourceFaceIds(source);
+      const { halves, detached } = splitLocal(kernel, source, draft, originals, match);
+      try {
+        assert.equal(detached, 'positive');
+        assert.deepEqual(halves[0].boundingBox().min, [2, 1, offset]);
+        assert.deepEqual(halves[0].boundingBox().max, [6, 7, 14]);
+        assert.equal(halves[1].boundingBox().max[2], 14);
+        const loops = seamLoops(cutFace(halves[0], draft, originals).seam, draft);
+        assert.equal(loops.length, 1);
+        const tight = cutOutline(kernel, draft, loops, 0.2);
+        const loose = cutOutline(kernel, draft, loops, 20);
+        assert.deepEqual(tight.seam, loose.seam);
+        assert.ok(Math.max(...loose.edge.filter((_, i) => i % 3 === 0)) > 14);
+        assert.ok(tight.fill.indices.length);
+        checkRoundTrip(halves);
+      } finally { halves.forEach((part) => part.delete()); }
+    }
+    const lost = { ...plane, region, offset: 14.03 };
+    assert.throws(() => trackedSection(mesh, lost), /picked seam ends here/);
+    assert.ok(findNearbySection(mesh, lost).offset < 14);
+  } finally { source.body.delete(); }
+});
+
+test('one picked contour releases a connected part with two cut seams', () => {
+  const base = createSolid(kernel, parse(makeProngsFixture())).body;
+  const bar = kernel.Manifold.cube([16, 6, 2]);
+  const bridge = bar.translate([2, 1, 13]);
+  const body = kernel.Manifold.union([base, bridge]);
+  const source = sourceOf(body);
+  const mesh = parse(encoded(body));
+  const draft = { ...plane, region: suggestCutRegion(mesh, plane, [[4, 1, 6]], 'positive', true) };
+  const originals = sourceFaceIds(source);
+  const { halves } = splitLocal(kernel, source, draft, originals, trackedSection(mesh, draft).match);
+  try {
+    assert.equal(seamLoops(cutFace(halves[0], plane, originals).seam, plane).length, 2);
+    assert.deepEqual(halves[0].boundingBox().max, [18, 7, 15]);
+    checkRoundTrip(halves);
+  } finally { [...halves, body, bridge, bar, base].forEach((part) => part.delete()); }
+});
+
+test('a tapered section changes shape and size as the cut moves along its axis', () => {
+  const body = kernel.Manifold.cylinder(16, 2, 7, 24);
+  const mesh = parse(encoded(body));
+  try {
+    const region = suggestCutRegion(mesh, plane, [[2 + 5 * 6 / 16, 0, 6]], 'auto', true);
+    const first = trackedSection(mesh, { ...plane, region }).loop;
+    const next = trackedSection(mesh, { ...plane, region, offset: 12 }).loop;
+    const width = (loop) => Math.max(...loop.map(([x]) => x)) - Math.min(...loop.map(([x]) => x));
+    assert.ok(first.length > 24 && next.length > 24);
+    assert.ok(width(next) - width(first) > 3);
+  } finally { body.delete(); }
+});
+
+test('a tracked intact seam leaves the other open prong available for repair', () => {
+  const mesh = parse(makeOpenProngsFixture());
+  const draft = { ...plane, region: suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', true) };
+  const { halves, detached } = splitOpenSurface(kernel, mesh, draft);
+  assert.equal(detached, 'positive');
+  assert.deepEqual(meshHealth(halves[0]).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });
+  assert.deepEqual(meshHealth(halves[1]).health, { zeroArea: 0, boundary: 4, nonManifold: 0 });
+});
+
+test('auto finds a connector beside a hole while manual gives actionable size and position errors', () => {
+  const box = kernel.Manifold.cube([20, 20, 16], true);
+  const hole = kernel.Manifold.cylinder(24, 4, 4, 32, true);
+  const body = box.subtract(hole);
+  const source = sourceOf(body), draft = { ...plane, offset: 0 };
+  const halves = splitSolid(source, draft);
+  try {
+    const face = cutFace(halves[0], draft, sourceFaceIds(source));
+    const settings = { ...defaultConnector, nozzle: '0.4' };
+    assert.throws(() => placeConnector(kernel, halves, draft, face, settings), /more room on the cut face/);
+    assert.throws(() => placeConnector(kernel, halves, draft, face, { ...settings, diameter: 1.1 }), /at least 1.2 mm/);
+    const { pair, fit } = placeConnector(kernel, halves, draft, face, { ...settings, placement: 'auto' });
+    try {
+      assert.ok(Math.hypot(fit.settings.u, fit.settings.v) > 4);
+      assert.ok(fit.faceLimit >= fit.settings.diameter);
+      checkRoundTrip(pair);
+    } finally { pair.forEach((part) => part.delete()); }
+  } finally { [...halves, body, hole, box].forEach((part) => part.delete()); }
+});
+
+test('bounded shape keeps geometry at the same U/V behind the cut and rejects crossed, empty, or reversed cutters', () => {
+  const source = createSolid(kernel, parse(makeProngsFixture(), 2), true);
+  const shape = { plane: { ...plane, offset: 0 },
+    points: [[2, 0], [14, 0], [14, 16], [8, 16], [8, 18], [2, 18]], near: 12, far: 30, closed: true };
+  try {
+    const [piece, remainder] = splitShape(kernel, source, shape);
+    try {
+      assert.deepEqual(piece.boundingBox().min, [4, 2, 12]);
+      assert.deepEqual(piece.boundingBox().max, [12, 14, 28]);
+      assert.ok(Math.abs(piece.volume() - 192 * 8) < 1e-6);
+      assert.ok(Math.abs(piece.volume() + remainder.volume() - source.volume) < 1e-6);
+      assert.deepEqual(remainder.boundingBox(), source.bounds);
+      checkRoundTrip([piece, remainder]);
+    } finally { piece.delete(); remainder.delete(); }
+    assert.throws(() => splitShape(kernel, source, { ...shape, near: 31 }), /far depth beyond/);
+    assert.throws(() => splitShape(kernel, source, { ...shape, near: 40, far: 42 }), /leave material/);
+    assert.throws(() => splitShape(kernel, source, { ...shape, points: [[0, 0], [5, 5], [0, 5], [5, 0]] }), /cross itself/);
+  } finally { source.body.delete(); }
+});
+
+test('surface points retain different world depths and update one fixed projected outline', () => {
+  const start = { plane: { ...plane, offset: 10, rotation: [0, 90, 0] }, points: [], near: -0.25, far: 1,
+    fitDepth: true, closed: false };
+  const anchors = [[10, 1, 2], [9, 5, 2], [13, 3, 7]];
+  const shape = { ...anchors.reduce((draft, anchor) => setShapeAnchor(draft, anchor), start), closed: true };
+  assert.deepEqual(shape.anchors, anchors);
+  assert.deepEqual(shape.points.map(([u, v]) => [Math.round(u), Math.round(v)]), [[-2, 1], [-2, 5], [-7, 3]]);
+  assert.ok(shape.near < -1 && shape.far > 3);
+  assert.equal(shapeProblem(shape), undefined);
+  const moved = setShapeAnchor({ ...shape, fitDepth: false }, [20, 3, 10], 2);
+  assert.deepEqual(moved.anchors[2], [20, 3, 10]);
+  assert.equal(moved.far, shape.far);
+  assert.equal(removeShapePoint(moved).anchors.length, 2);
+  assert.match(shapeProblem({ ...shape, anchors: [[0, 0, 0], ...anchors.slice(1)] }), /selected model/);
+});

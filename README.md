@@ -13,15 +13,15 @@ npm ci
 npm run dev
 ~~~
 
-Open the address Vite prints. Choose **Load sample**, press **C** to open Cutter, and drag the plane into place. Shift+drag rotates it. Choose **Split model**, then use **Export parts** to save the pieces. [Windows 11, macOS, Linux, and Docker setup](docs/LOCAL-SETUP.md)
+Open the address Vite prints and choose **Open editor**. Choose **Load sample**, press **C** to open Cutter, and drag the plane into place. Shift+drag rotates it. Choose **Split model**, then use **Export parts** to save the pieces. [Windows 11, macOS, Linux, and Docker setup](docs/LOCAL-SETUP.md)
 
 ## Prepare a model
 
 1. Open an STL or 3MF file. **Units** sets the scale for STL files. 3MF reads its own units.
 2. In **Model**, select a part and choose **Place face**. Hover a translucent flat face or envelope plane, then click to place it on the Z = 0 build plate. **Drop to plate (P)** is beside the viewport tools and moves the selection vertically.
 3. If a part reports defects, preview **Repair mesh** or **Seal openings**. Review the new topology counts and apply a closed repair or a cleanup that reduces the reported defects.
-4. In **Cutter**, place the plane manually or press **K** and draw across the part. **Draw cut** fits the Local rectangle to the nearest intact section. Review the colored sides and highlighted seam, then apply the cut. **Global** uses the full plane. **Cut open mesh** can cap intact seams in either mode.
-5. In **Support**, choose your nozzle and use Shift+click to select multiple models. **Auto prepare** proposes plate poses and routes trees. Choose **Manual** to keep the current poses. Open **Advanced settings** to tune the selected nozzle’s geometry. Review and apply the preview, then export aligned assemblies in 3MF or individual binary STLs. [Support controls and print checks](docs/EDITOR-RELEASE.md#hybrid-support-preview)
+4. In **Cutter**, press **K**, choose **Global** or **Local**, and draw across a selected part. Use **Place plane manually** for direct placement. Local uses the rectangle to select complete seams. Review both full colored pieces and the highlighted seam. For a single closed model, enable **Add connector** to preview a joint before splitting. **Cut open mesh** can cap intact seams in either mode.
+5. In **Support**, choose **Hybrid** for needle tips or **Organic** for branches that end directly beneath the model. Select a nozzle and a **Light**, **Balanced**, or **Strong** preset. Use Shift+click to select multiple models. **Auto prepare** compares plate poses and support routes. **Manual** keeps the current poses. Tune the selected style in **Advanced settings**, review the red contact markers, and apply the preview. Export aligned 3MF assemblies or individual binary STLs. [Support controls and print checks](docs/EDITOR-RELEASE.md#hybrid-support-preview)
 
 **Guide** in the header shows the workflow and the slicer handoff. **Full** is the default viewport detail. Choose **Auto** or **Fast** for smoother navigation on large meshes. Edits and exports always use full geometry. **Home** frames the selection and **I** toggles Solo. The **Shortcuts** panel displays the full list for the active tool and starts open in desktop windows.
 
@@ -39,6 +39,10 @@ npm run build
 npm run test:browser
 ~~~
 
-The Support prototype is on `stress_test_branch`. Layer-aware analysis, editable contacts, and physical print validation are the next Support milestones. [Roadmap and acceptance criteria](PROJECT_SPEC.md#roadmap-and-sign-off)
+The Support prototype ships with the current editor milestone. Layer-aware analysis, editable contacts, and physical print validation are the next Support milestones. [Roadmap and acceptance criteria](PROJECT_SPEC.md#roadmap-and-sign-off)
+
+## Public site and content editing
+
+The homepage is at `/`, print prep is at `/app/`, and the Git-backed content editor is at `/admin/`. Use the content editor for homepage copy, images, FAQ, and release notes. Run `npm run test:site` after building to check the public routes and the local content workflow. [CMS setup, preview, and publishing](docs/PUBLIC-SITE-CMS.md)
 
 [Code map](docs/CODE-MAP.md) · [Repository workflow](AGENTS.md) · [Task playbook](CODEX_PLAYBOOK.md) · [Prototype benchmark history](docs/M0-PROTOTYPE.md)

@@ -3,12 +3,13 @@ import test from 'node:test';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
 import { createDetail, createPreview } from '../src/mesh/preview.ts';
 import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
-import { makeFixture, makeOpenProngsFixture, makeStitchFixture } from './fixture.mjs';
+import { makeFixture, makeOpenProngsFixture, makeProngsFixture, makeStitchFixture } from './fixture.mjs';
+import { cutFace, sourceFaceIds } from '../src/mesh/cutFaces.ts';
 import { inspectStl } from './stl-evidence.mjs';
 
 import { planeFrame, planeCenter, placePlane, projectedRange, transformCap } from '../src/mesh/plane.ts';
 import { splitOpenSurface, splitOpenWithPrecisionRetry } from '../src/mesh/openCut.ts';
-import { suggestCutRegion } from '../src/mesh/cutGuide.ts';
+import { suggestCutRegion, suggestGlobalCut } from '../src/mesh/cutGuide.ts';
 import { measureOverhangs } from '../src/mesh/overhang.ts';
 import { platePose } from '../src/mesh/placement.ts';
 import { placementPlanes, supportPoint } from '../src/mesh/placementPlanes.ts';
@@ -144,7 +145,7 @@ test('local split detaches one prong and keeps the neighboring prong attached', 
   let halves;
   try {
     const plane = { axis: 'Z', offset: 6, region: { u: 4, v: 4, width: 6, height: 8, side: 'positive' } };
-    halves = splitLocal(kernel, source, plane);
+    halves = splitLocal(kernel, source, plane).halves;
     const [detached, retained] = halves.map((half) => verifyHalf(half, { axis: 2, offset: 6 }));
     assert.deepEqual(detached.min, [2, 1, 6]);
     assert.deepEqual(detached.max, [6, 7, 14]);
@@ -156,6 +157,79 @@ test('local split detaches one prong and keeps the neighboring prong attached', 
   } finally {
     halves?.forEach((half) => half.delete());
     [body, base, raw, left, right].forEach((part) => part.delete());
+  }
+});
+
+test('automatic Local detaches a whole prong while grazing its neighbor and ignores a coplanar shell face', () => {
+  const prongs = createSolid(kernel, parse(makeProngsFixture()));
+  const raw = kernel.Manifold.cube([3, 3, 2]);
+  const shell = raw.translate([7, 2, 6]);
+  const body = prongs.body.add(shell);
+  const source = { body, bounds: body.boundingBox(), volume: body.volume() };
+  const plane = { axis: 'Z', offset: 6, region: { u: 8.5, v: 4, width: 15, height: 8, side: 'auto' } };
+  try {
+    const cut = splitLocal(kernel, source, plane);
+    try {
+      assert.equal(cut.detached, 'positive');
+      assert.equal(cut.partial, true);
+      const [edge, rest] = cut.halves.map((half) => verifyHalf(half, { axis: 2, offset: 6 }));
+      assert.deepEqual(edge.max, [6, 7, 14]);
+      assert.ok(Math.abs(edge.volume - 192) < 1e-7);
+      assert.equal(rest.max[2], 14);
+      assert.ok(Math.abs(edge.volume + rest.volume - source.volume) < 1e-7);
+      const cap = cutFace(cut.halves[0], plane, sourceFaceIds(source));
+      assert.deepEqual(cap.footprint, [2, 1, 6, 7]);
+      assert.ok(cap.seam.length >= 24);
+    } finally {
+      cut.halves.forEach((half) => half.delete());
+    }
+  } finally {
+    [body, shell, raw, prongs.body].forEach((solid) => solid.delete());
+  }
+});
+
+test('automatic Local keeps the cavity in the smaller piece from either plane direction', () => {
+  const box = kernel.Manifold.cube([20, 20, 20], true);
+  const raw = kernel.Manifold.cube([3, 3, 3], true);
+  const voidBody = raw.translate([0, 0, 4]);
+  const body = box.subtract(voidBody);
+  const source = { body, bounds: body.boundingBox(), volume: body.volume() };
+  const plane = { axis: 'Z', offset: 0, region: { u: 0, v: 0, width: 21, height: 21, side: 'auto' } };
+  try {
+    for (const flip of [false, true]) {
+      const { halves, detached } = splitLocal(kernel, source, flip ? { ...plane, rotation: [0, 180, 0] } : plane);
+      try {
+        assert.equal(detached, flip ? 'negative' : 'positive');
+        const [tip, base] = (flip ? [...halves].reverse() : halves).map((half) => verifyHalf(half, { axis: 2, offset: 0 }));
+        assert.ok(Math.abs(tip.volume - 3973) < 1e-7);
+        assert.ok(Math.abs(base.volume - 4000) < 1e-7);
+      } finally {
+        halves.forEach((half) => half.delete());
+      }
+    }
+  } finally {
+    [body, voidBody, raw, box].forEach((part) => part.delete());
+  }
+});
+
+test('a Global plane between disconnected solids has no generated seam or connector seat', () => {
+  const raw = kernel.Manifold.cube([4, 4, 4], true);
+  const top = raw.translate([0, 0, 2]), bottom = raw.translate([0, 0, -3]);
+  const body = top.add(bottom);
+  const source = { body, bounds: body.boundingBox(), volume: body.volume() };
+  const plane = { axis: 'Z', offset: 0 };
+  try {
+    const halves = splitSolid(source, plane);
+    try {
+      for (const half of halves) {
+        assert.equal(cutFace(half, plane, sourceFaceIds(source)), null);
+        assert.ok(Math.abs(half.volume() - 64) < 1e-7);
+      }
+    } finally {
+      halves.forEach((half) => half.delete());
+    }
+  } finally {
+    [body, top, bottom, raw].forEach((part) => part.delete());
   }
 });
 
@@ -249,7 +323,7 @@ test('a tilted cutter pivots around its handle, then splits a translated cube on
     const region = { u: 0, v: 0, width: 100, height: 100, side: 'negative' };
     const local = placePlane({ axis: 'Y', offset: 0, region }, [35, -12, 14], [-15, 22, 7]);
     const target = halves[0];
-    const recut = splitLocal(kernel, { body: target, bounds: target.boundingBox(), volume: target.volume() }, local);
+    const { halves: recut } = splitLocal(kernel, { body: target, bounds: target.boundingBox(), volume: target.volume() }, local);
     try {
       const outputs = recut.map((body) => verifyHalf(body, { normal: planeFrame(local).n, offset: local.offset }));
       assert.ok(outputs[0].minDistance > -1e-5 && outputs[1].maxDistance < 1e-5);
@@ -311,7 +385,7 @@ test('a rotated local rectangle detaches only the targeted prong in translated w
     transformPoint(matrix, [4, 4, 6]), rotation);
   try {
     const source = { body: moved, bounds: moved.boundingBox(), volume: moved.volume() };
-    const halves = splitLocal(kernel, source, plane);
+    const halves = splitLocal(kernel, source, plane).halves;
     try {
       const pieces = halves.map((half) => verifyHalf(half, { normal: planeFrame(plane).n, offset: plane.offset }));
       assert.ok(Math.abs(pieces[0].volume - 192) < 1e-3);
@@ -444,7 +518,7 @@ test('sealing a larger opening restores the missing surface without replacing th
 
 test('global surface cut caps a complete seam while retaining an opening away from the plane', () => {
   const open = parse(makeFixture({ omitLast: true }));
-  const halves = splitOpenSurface(kernel, open, { axis: 'Z', offset: 1.25 });
+  const { halves } = splitOpenSurface(kernel, open, { axis: 'Z', offset: 1.25 });
   const [positive, negative] = halves.map((mesh) => Buffer.from(writeBinaryStl(mesh)));
   const plane = { axis: 2, offset: 1.25 };
   const pos = inspectStl(positive, { ...plane, topology: false });
@@ -465,7 +539,7 @@ test('local surface cut detaches an intact prong and preserves four open edges a
   assert.equal(repairMesh(kernel, source, true).report.filledHoles, 0);
   const plane = { axis: 'Z', offset: 6, region: { u: 4, v: 4, width: 6, height: 8, side: 'positive' } };
   assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: undefined }), /seam is open/);
-  const [detached, retained] = splitOpenSurface(kernel, source, plane);
+  const { halves: [detached, retained] } = splitOpenSurface(kernel, source, plane);
   const detachedBytes = Buffer.from(writeBinaryStl(detached));
   const included = inspectStl(detachedBytes, { axis: 2, offset: 6 });
   assert.deepEqual(included.min, [2, 1, 6]);
@@ -482,6 +556,10 @@ test('local surface cut detaches an intact prong and preserves four open edges a
     return faces.sort();
   }
   assert.deepEqual(neighboringFacets(rest), neighboringFacets(source));
+  const wider = splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, u: 8.5, width: 15, side: 'auto' } });
+  assert.equal(wider.detached, 'positive');
+  assert.equal(wider.partial, true);
+  assert.deepEqual(neighboringFacets(parse(Buffer.from(writeBinaryStl(wider.halves[1])))), neighboringFacets(source));
   assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, width: 2 } }), /part of a cut seam/);
   assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, u: 16 } }), /seam is open/);
   assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, side: 'negative' } }), /part of a cut seam/);
@@ -526,7 +604,7 @@ test('surface cut can retry an STL-precision collision and reports the tiny actu
   const local = { ...plane, region: { u: 0, v: 0, width: 41, height: 41, side: 'negative' } };
   for (const draft of [plane, local]) {
     assert.throws(() => splitOpenSurface(kernel, source, draft), /precision/);
-    const { plane: actual, positive, negative } = splitOpenWithPrecisionRetry(kernel, source, draft);
+    const { plane: actual, halves: [positive, negative] } = splitOpenWithPrecisionRetry(kernel, source, draft);
     assert.ok(actual.offset > draft.offset && actual.offset - draft.offset <= 0.005);
     assert.deepEqual(actual.region, draft.region);
     assert.equal(meshHealth(parse(Buffer.from(writeBinaryStl(negative)))).health.boundary, 0);
@@ -542,8 +620,19 @@ test('drawn cut guide fits the closest intact contour and declines a nearer brok
   assert.equal(region.u, 4);
   assert.equal(region.v, 4);
   assert.ok(region.width > 4 && region.width < 5 && region.height > 6 && region.height < 7);
+  assert.equal(suggestCutRegion(mesh, plane, [[3, 1, 6], [5, 1, 6]], 'negative').side, 'negative');
   assert.throws(() => suggestCutRegion(mesh, plane, [[14, 3, 6], [14, 5, 6]]), /open seam/);
   assert.throws(() => suggestCutRegion(mesh, plane, [[40, 40, 6], [42, 40, 6]]), /near the stroke/);
+});
+
+test('Global draw keeps a full plane and checks the entire cross-section for open meshes', () => {
+  const plane = { axis: 'Z', offset: 6 };
+  const closed = parse(makeFixture());
+  assert.deepEqual(suggestGlobalCut(closed, plane, false), { ...plane, region: undefined });
+  assert.throws(() => suggestGlobalCut(closed, { ...plane, offset: 20 }, false), /draw across its interior/i);
+  assert.throws(() => suggestGlobalCut(parse(makeOpenProngsFixture()), plane, true), /Global plane meets an open seam/);
+  assert.deepEqual(suggestGlobalCut(parse(makeFixture({ omitLast: true })), { axis: 'Z', offset: 0 }, true),
+    { axis: 'Z', offset: 0, region: undefined });
 });
 
 test('overhang measurement excludes the plate and uses inclination from horizontal', () => {
@@ -566,7 +655,7 @@ test('local surface cut preserves detach side after a world pose and rejects enc
     source.positions.set(transformPoint(matrix, [...source.positions.subarray(i, i + 3)]), i);
   }
   const plane = { axis: 'Z', offset: 15, region: { u: 15, v: 20, width: 6, height: 8, side: 'negative' } };
-  const [remaining, detached] = splitOpenSurface(kernel, source, plane);
+  const { halves: [remaining, detached] } = splitOpenSurface(kernel, source, plane);
   assert.equal(meshHealth(parse(Buffer.from(writeBinaryStl(remaining)))).health.boundary, 4);
   const piece = inspectStl(Buffer.from(writeBinaryStl(detached)), { axis: 2, offset: 15 });
   assert.deepEqual(piece.min, [13, 17, 7]);
@@ -591,7 +680,7 @@ test('an angled surface cut preserves the inner hole of a hollow cap', () => {
   // Roll the Y preset toward Z so the plane misses the missing top triangle.
   const plane = { axis: 'Y', offset: 1, rotation: [75, 0, 0] };
   const { n } = planeFrame(plane);
-  const [positive, negative] = splitOpenSurface(kernel, open, plane);
+  const { halves: [positive, negative] } = splitOpenSurface(kernel, open, plane);
   const pos = inspectStl(Buffer.from(writeBinaryStl(positive)), { normal: n, offset: 1, topology: false });
   const neg = inspectStl(Buffer.from(writeBinaryStl(negative)), { normal: n, offset: 1 });
   assert.ok(neg.capFacets > 0 && neg.capFacets === pos.capFacets);

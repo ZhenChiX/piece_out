@@ -4,6 +4,8 @@ import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { makeFixture, makeOpenProngsFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { readThreeMf } from '../src/mesh/threeMf.ts';
+import { writeBinaryStl } from '../src/mesh/stl.ts';
 import { openPanel } from './editor-interactions.mjs';
 
 /** Run guided cutting, Support, and partial cleanup through the production editor. */
@@ -55,7 +57,10 @@ export async function prototypeWorkflow(page) {
         document.querySelector('.scene-panel').getBoundingClientRect().top;
   }), 'the default Support workflow fits above Scene in the desktop dock');
   await button('Auto prepare').click();
-  await report.getByText('12 / 12 contacts reached', { exact: true }).waitFor();
+  const reached = report.getByText(/^\d+ \/ \d+ contacts reached$/);
+  await reached.waitFor();
+  const [supported, candidates] = (await reached.innerText()).match(/\d+/g).map(Number);
+  assert.ok(supported > 0 && supported <= candidates);
   assert.equal(await parts.getByRole('listitem').count(), 1);
   assert.ok(await button('Show export options').isDisabled());
   await page.keyboard.press('Escape');
@@ -108,10 +113,23 @@ export async function prototypeWorkflow(page) {
 
   await fine.click();
   await advanced.click();
-  await page.getByText('Needle tips', { exact: true }).click();
   const fineTip = page.getByLabel('Needle tip diameter (mm)', { exact: true });
   assert.equal(await fineTip.inputValue(), '0.44');
   assert.equal(await fineTip.getAttribute('step'), '0.01');
+  const profiles = page.getByRole('group', { name: 'Support preset' });
+  await profiles.getByRole('button', { name: 'Strong' }).click();
+  assert.equal(await fineTip.inputValue(), '0.55');
+  await profiles.getByRole('button', { name: 'Light' }).click();
+  assert.equal(await page.getByLabel('Trunk diameter (mm)', { exact: true }).inputValue(), '2');
+  await profiles.getByRole('button', { name: 'Balanced' }).click();
+  const tipRange = page.getByRole('slider', { name: 'Needle tip diameter (mm) suggested range' });
+  await tipRange.press('Home');
+  assert.equal(await fineTip.inputValue(), '0.3');
+  const fineBranch = page.getByLabel('Branch diameter (mm)', { exact: true });
+  await fineBranch.fill('12.5');
+  await fineBranch.press('Enter');
+  assert.equal(await fineBranch.inputValue(), '2.4');
+  await button('Reset support settings').click();
   await fineTip.fill('0.42');
   await fineTip.press('Enter');
   await standard.click();
@@ -141,19 +159,21 @@ export async function prototypeWorkflow(page) {
   await parts.getByRole('button', { name: /^test-contacts\.stl/ }).waitFor();
   await button('Manual').click();
   await advanced.click();
-  await page.getByLabel('Overhang angle', { exact: true }).press('Home');
+  const angle = page.getByRole('spinbutton', { name: 'Overhang angle (°)' });
+  await angle.fill('0');
+  await angle.press('Enter');
   await button('Preview supports').click();
   await report.getByText('No contacts at this angle and gap', { exact: true }).waitFor();
+  await button('Close preview').click();
   await button('Reset support settings').click();
-  await page.getByText('Tree branches', { exact: true }).click();
   const branch = page.getByLabel('Branch diameter (mm)', { exact: true });
   await branch.fill('1.0');
   await branch.press('Enter');
-  assert.ok(await button('Preview supports').isDisabled());
+  assert.equal(await branch.inputValue(), '1.15');
+  assert.ok(await button('Preview supports').isEnabled());
   await branch.fill('2.0');
   await branch.press('Enter');
-  await page.getByText('Needle tips', { exact: true }).click();
-  assert.equal(await branch.isVisible(), false, 'only one manual settings drawer stays open');
+  assert.equal(await branch.isVisible(), true, 'branch and needle settings share one panel');
   const tip = page.getByLabel('Needle tip diameter (mm)', { exact: true });
   await tip.fill('0.5');
   await tip.press('Enter');
@@ -171,17 +191,70 @@ export async function prototypeWorkflow(page) {
   await page.setViewportSize({ width: 1360, height: 900 });
   await button('Reset scene').click();
 
+  // A wide elevated slab exceeds the old contact cap. Its left underside is obstructed
+  // while the clear side still gets a tree and the remaining contacts stay visible.
+  await file.setInputFiles({ name: 'routing-obstacle.stl', mimeType: 'model/stl',
+    buffer: makeFixture({ size: 80, stretch: [1, 2, 0.3], center: [-40, 0, -6] }) });
+  await parts.getByRole('button', { name: /^routing-obstacle\.stl/ }).waitFor();
+  await file.setInputFiles({ name: 'wide-overhang.stl', mimeType: 'model/stl',
+    buffer: makeFixture({ size: 34, stretch: [1, 1, 0.15], center: [0, 0, 21] }) });
+  await parts.getByRole('button', { name: /^wide-overhang\.stl/ }).waitFor();
+  await button('Support').click();
+  await advanced.click();
+  const spacing = page.getByLabel('Contact spacing (mm)', { exact: true });
+  await spacing.fill('1');
+  await spacing.press('Enter');
+  await button('Preview supports').click();
+  await report.getByText(/Preview spacing up to/).waitFor();
+  const [routed, sampled] = (await reached.innerText()).match(/\d+/g).map(Number);
+  assert.ok(routed > 0 && routed < sampled && sampled <= 384);
+  assert.equal(await report.getByText('Unreached', { exact: true }).locator('..').locator('dd').textContent(), String(sampled - routed));
+  await page.getByText('Unreached contact', { exact: true }).waitFor();
+  await button('Apply supports').waitFor();
+  await button('Discard preview').click();
+  await button('Reset support settings').click();
+  await button('Reset scene').click();
+
+  await file.setInputFiles({ name: 'blocked-plate.stl', mimeType: 'model/stl',
+    buffer: makeFixture({ size: 90, stretch: [1, 1, 0.25], center: [0, 0, -7] }) });
+  await parts.getByRole('button', { name: /^blocked-plate\.stl/ }).waitFor();
+  await file.setInputFiles({ name: 'blocked-contacts.stl', mimeType: 'model/stl',
+    buffer: makeFixture({ size: 10, center: [0, 0, 17] }) });
+  await parts.getByRole('button', { name: /^blocked-contacts\.stl/ }).waitFor();
+  await button('Preview supports').click();
+  await report.getByText(/^0 \/ [1-9]\d* contacts reached$/).waitFor();
+  assert.equal(await button('Apply supports').count(), 0);
+  const before = await button('Undo').getAttribute('title');
+  await page.keyboard.press('Control+Enter');
+  assert.equal(await button('Undo').getAttribute('title'), before);
+  await button('Close preview').click();
+  await button('Reset scene').click();
+  await button('Model').click();
+
   await file.setInputFiles({ name: 'guided.stl', mimeType: 'model/stl', buffer: makeFixture() });
   await page.getByText('Closed mesh · ready to cut').waitFor();
   await page.keyboard.press('m');
   await page.keyboard.press('Home');
   await page.keyboard.press('c');
-  await page.getByLabel('Cut preview colors').waitFor();
-  await button('Local').hover();
-  await tooltip.getByText(/full cut seam fits inside the rectangle/).waitFor();
+  await page.getByRole('group', { name: 'Cut method' }).getByRole('button', { name: 'Plane', exact: true, pressed: true }).waitFor();
+  assert.ok(await page.getByRole('group', { name: 'Cut scope' }).isVisible());
+  assert.ok(await button('Draw cut').isVisible());
+  assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
+  assert.ok(await button('Split model').isDisabled());
   await page.keyboard.press('k');
+  await button('Local').hover();
+  await tooltip.getByText(/complete seams with the Local rectangle/).waitFor();
+  await button('Global').click();
   assert.equal(await button('Draw cut').getAttribute('aria-pressed'), 'true');
   assert.ok(await button('Split model').isDisabled());
+  assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
+  await button('Rotate').click();
+  await page.getByLabel('Cut preview colors').waitFor();
+  await page.keyboard.press('k');
+  await button('Local').click();
+  assert.equal(await button('Draw cut').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
+  await button('Global').click();
 
   const box = await page.locator('canvas').boundingBox();
   const camera = new PerspectiveCamera(40, box.width / box.height);
@@ -194,14 +267,34 @@ export async function prototypeWorkflow(page) {
     const point = new Vector3(x, -20, 2).project(camera);
     return [box.x + (point.x + 1) * box.width / 2, box.y + (1 - point.y) * box.height / 2];
   }
-  await page.mouse.move(...project(-14));
-  await page.mouse.down();
-  await page.mouse.move(...project(14), { steps: 18 });
-  assert.ok((await page.locator('.cut-stroke polyline').getAttribute('points')).length > 6);
-  await page.mouse.up();
-  await page.getByRole('button', { name: 'Local', exact: true, pressed: true }).waitFor();
+  await page.mouse.click(...project(0));
+  await page.getByRole('alert').getByText(/draw a line across a visible area/i).waitFor();
+  assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
+  async function drawLine() {
+    await page.mouse.move(...project(-14));
+    await page.mouse.down();
+    await page.mouse.move(...project(14), { steps: 18 });
+    assert.ok((await page.locator('.cut-stroke polyline').getAttribute('points')).length > 6);
+    await page.mouse.up();
+    await page.getByLabel('Cut preview colors').waitFor();
+    assert.equal(await parts.getByRole('listitem').count(), 1, 'the stroke only proposes a cut');
+  }
+
+  await drawLine();
+  assert.equal(await button('Global').getAttribute('aria-pressed'), 'true');
+  assert.equal(await button('Split model').isEnabled(), true);
+  await page.keyboard.press('Control+Enter');
+  await page.getByTestId('download-positive').waitFor();
+  assert.equal(await parts.getByRole('listitem').count(), 2);
+  await button('Undo').click();
   await page.getByLabel('Cut preview colors').waitFor();
-  assert.equal(await parts.getByRole('listitem').count(), 1, 'the stroke only proposes a cut');
+
+  await button('Contour').click();
+  await button('Draw cut').click();
+  assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
+  await drawLine();
+  await page.getByRole('button', { name: 'Contour', exact: true, pressed: true }).waitFor();
+  await page.getByRole('slider', { name: 'Contour margin' }).waitFor();
   await page.keyboard.press('Control+Enter');
   let volume = 0;
   for (const side of ['positive', 'negative']) {
@@ -232,7 +325,58 @@ export async function prototypeWorkflow(page) {
   await page.getByText(/0 zero-area faces · 4 open edges/).waitFor();
   await button('Undo').click();
   await page.getByText(/1 zero-area face · 4 open edges/).waitFor();
-  console.log('PASS nozzle presets, advanced controls, contextual hints, support exports, guided cuts and open cleanup');
+  console.log('PASS adaptive and blocked support previews, presets, support exports, guided cuts and open cleanup');
+}
+
+/** Verify Organic settings isolation and the model-to-slicer path on the repo miniature. */
+export async function organicSupportWorkflow(page) {
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const rows = page.getByRole('list', { name: 'Scene parts' }).getByRole('listitem');
+  await page.getByLabel('Model file', { exact: true }).setInputFiles('docs/samples/rook-orc.stl');
+  await page.getByText('Closed mesh · ready to cut').waitFor();
+  await button('Support').click();
+  assert.equal(await button('Hybrid').getAttribute('aria-pressed'), 'true');
+  await button('Organic').click();
+  await openPanel(page, 'Advanced settings');
+  const merge = page.getByRole('spinbutton', { name: 'Merge reach (mm)', exact: true });
+  await merge.fill('7');
+  await merge.press('Enter');
+  await button('Hybrid').click();
+  await page.getByRole('spinbutton', { name: 'Needle tip diameter (mm)', exact: true }).waitFor();
+  assert.equal(await merge.count(), 0);
+  await button('Organic').click();
+  assert.equal(await merge.inputValue(), '7');
+  await button('Auto prepare').click();
+  const report = page.getByLabel('Support preview result');
+  const reached = report.getByText(/^[1-9]\d* \/ \d+ contacts reached$/);
+  await reached.waitFor();
+  const coverage = await reached.textContent();
+  await button('Apply supports').click();
+  assert.equal(await rows.count(), 2);
+  assert.equal(await button('Undo').getAttribute('title'), 'Undo apply organic supports');
+
+  await button('Show export options').click();
+  async function download(control) {
+    const pending = page.waitForEvent('download');
+    await control.click();
+    const file = await pending;
+    try { return await readFile(await file.path()); } finally { await file.delete(); }
+  }
+  const support = inspectStl(await download(page.getByTestId('download-support')));
+  const model = inspectStl(await download(page.getByTestId('download-source')));
+  assert.equal(support.min[2], 0);
+  assert.ok(support.volume > 0 && support.degenerateFacets === 0);
+  await page.getByLabel('Export format', { exact: true }).selectOption('3mf');
+  const packed = await download(button('Download 3MF'));
+  const parts = [...readThreeMf(packed).parts];
+  assert.equal(parts.length, 2);
+  for (const { name, mesh } of parts) {
+    const roundTrip = inspectStl(Buffer.from(writeBinaryStl(mesh, 3)));
+    assert.deepEqual(roundTrip, name.endsWith('-supports') ? support : model);
+  }
+  await button('Undo').click();
+  assert.equal(await rows.count(), 1);
+  console.log('PASS Rook Organic settings, automatic placement, ' + coverage + ', aligned STL and 3MF, and undo');
 }
 
 /** Cancel actual routing work on the dense fixture and verify that an immediate retry succeeds. */
@@ -245,8 +389,10 @@ export async function denseSupport(page) {
   assert.equal(await page.getByTestId('source-triangles').textContent(), '1,997,568');
   await button('Support').click();
   await button('Auto prepare').click();
-  await page.getByText('Measuring overhangs and routing supports around the scene…', { exact: true }).waitFor();
+  await page.getByText('Comparing support routes for part 1 of 1…', { exact: true }).waitFor();
+  assert.ok(Number(await page.getByRole('progressbar', { name: 'Mesh job progress' }).getAttribute('value')) > 0);
   await button('Cancel job').click();
+  assert.equal(await page.getByRole('progressbar').count(), 0);
   assert.equal(await rows.count(), 1);
   assert.equal(await button('Undo').getAttribute('title'), 'Undo add part');
   assert.equal(await page.getByLabel('Support preview result').count(), 0);

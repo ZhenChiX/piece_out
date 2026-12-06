@@ -8,6 +8,8 @@ const shapes: Record<string, ReactNode> = {
   rotate: <><path d="M5 8a8 8 0 1 1-1 7M4 3v6h6"/><circle cx="12" cy="12" r="1.5"/></>,
   size: <><path d="M4 10V4h6m4 16h6v-6M4 4l6 6m10 10-6-6"/><path d="M13 4h7v7M4 13v7h7" strokeDasharray="2 3"/></>,
   draw: <><path d="m4 16 1 4 4-1L20 8l-4-4L4 16Zm9-9 4 4"/><path d="M3 22h18"/></>,
+  contour: <path d="M5 15C1 11 7 9 9 6s9-4 12 1-4 6-5 10-8 3-11-2Z"/>,
+  outline: <><path d="m5 18 4-12 10 3-1 10-13-1Z"/><circle cx="5" cy="18" r="2"/><circle cx="9" cy="6" r="2"/><circle cx="19" cy="9" r="2"/></>,
   support: <path d="M3 21h18M12 21V11m0 5-6-5V6m6 8 6-5V4M3 6h6m6-2h6"/>,
   solo: <><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>,
   undo: <path d="m8 4-5 5 5 5m-5-5h10a7 7 0 0 1 0 14" transform="translate(0,-2)"/>,

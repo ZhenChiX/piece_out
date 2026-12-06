@@ -4,7 +4,7 @@ import type { Bounds, Plane, Vec3 } from './types.ts';
 import { planeFrame, projectedRange } from './plane.ts';
 import type { ParsedStl } from './stl.ts';
 
-export type Solid = { body: Manifold; bounds: Bounds; volume: number };
+export type Solid = { body: Manifold; bounds: Bounds; volume: number; originalId?: number };
 
 /** A decoded mesh cannot be used for solid operations. Runtime failures propagate separately. */
 export class MeshTopologyError extends Error {}
@@ -17,14 +17,18 @@ export async function loadKernel(wasmUrl?: string): Promise<ManifoldToplevel> {
 }
 
 /** Upload the full indexed mesh. The returned WASM object belongs to the caller. */
-export function createSolid(kernel: ManifoldToplevel, mesh: ParsedStl): Solid {
+export function createSolid(kernel: ManifoldToplevel, mesh: ParsedStl, trackOriginal = false): Solid {
   if (mesh.degenerate) throw new MeshTopologyError('Zero-area triangles must be repaired before cutting.');
   let body: Manifold;
+  // Remember which faces predate the cut, even after a rigid pose and a boolean split.
+  const originalId = trackOriginal ? kernel.Manifold.reserveIDs(1) : undefined;
   try {
     body = kernel.Manifold.ofMesh(new kernel.Mesh({
       numProp: 3,
       vertProperties: mesh.positions,
       triVerts: mesh.indices,
+      runOriginalID: originalId === undefined ? undefined : Uint32Array.of(originalId),
+      runIndex: originalId === undefined ? undefined : Uint32Array.of(0, mesh.indices.length),
     }));
   } catch (error) {
     if (error instanceof Error && error.name === 'ManifoldError') {
@@ -37,7 +41,7 @@ export function createSolid(kernel: ManifoldToplevel, mesh: ParsedStl): Solid {
     body.delete();
     throw new MeshTopologyError('Mesh must enclose a positive volume. Check its winding and scale.');
   }
-  return { body, bounds: mesh.bounds, volume };
+  return { body, bounds: mesh.bounds, volume, originalId };
 }
 
 /** Reject a plane at or outside the input bounds before entering the kernel. */

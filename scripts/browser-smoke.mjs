@@ -9,13 +9,18 @@ import { PerspectiveCamera, Vector3 } from 'three';
 import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
 import { editorInteractions, openPanel } from './editor-interactions.mjs';
 import { batchSupportWorkflow } from './batch-support-workflow.mjs';
-import { denseSupport, prototypeWorkflow } from './prototype-workflow.mjs';
+import { denseSupport, organicSupportWorkflow, prototypeWorkflow } from './prototype-workflow.mjs';
 import { largeCases, makeFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { publicSiteWorkflow } from './public-site-workflow.mjs';
+import { connectorWorkflow } from './connector-workflow.mjs';
+import { contourShapeWorkflow } from './contour-shape-workflow.mjs';
 
 const dist = resolve('dist');
 const mime = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.avif': 'image/avif',
+  '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
 };
 const sizes = {
   '2m': { file: 'fixtures/2m.stl', triangles: 1_997_568 },
@@ -25,6 +30,7 @@ const args = process.argv.slice(2);
 const dense = args.includes('--dense');
 const stress = args.includes('--300mb');
 const dev = args.includes('--dev');
+const site = args.includes('--site');
 const repeatsArgument = args.find((arg) => arg.startsWith('--repeats='));
 const repeats = repeatsArgument ? Number(repeatsArgument.split('=')[1]) : 1;
 assert.ok(Number.isSafeInteger(repeats) && repeats > 0, 'Expected a positive repeat count');
@@ -32,7 +38,8 @@ assert.ok(Number.isSafeInteger(repeats) && repeats > 0, 'Expected a positive rep
 /** Serve the existing production artifact under both a root and project URL. */
 async function serve(request, response) {
   const { pathname } = new URL(request.url, 'http://localhost');
-  const relative = pathname.replace(/^\/(?:piece_out\/)?/, '') || 'index.html';
+  const path = pathname.replace(/^\/(?:piece_out\/)?/, '');
+  const relative = !path || path.endsWith('/') ? path + 'index.html' : path;
   const file = resolve(dist, relative);
   if (!file.startsWith(dist + sep) || !Object.hasOwn(mime, extname(file))) {
     response.writeHead(404).end();
@@ -75,7 +82,7 @@ async function inWorkspace(browser, origin, mount, run, display = {}) {
     if (message.type() === 'error' && /THREE.*shader|VALIDATE_STATUS/i.test(message.text())) pageErrors.push(message.text());
   });
   try {
-    await page.goto(origin + mount);
+    await page.goto(origin + mount + 'app/');
     await page.getByRole('heading', { name: 'Print prep' }).waitFor();
     await page.locator('canvas').waitFor();
     await run(page, context);
@@ -172,6 +179,7 @@ async function smoke(browser, origin) {
     assert.equal(await page.getByRole('list', { name: 'Scene parts' }).getByRole('button').getAttribute('aria-pressed'), 'false');
     await canvas.click({ position: { x: canvasBounds.width / 2, y: canvasBounds.height / 2 } });
     await page.getByRole('button', { name: 'Cutter', exact: true }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await shortcuts.getByText('Free rotate plane').waitFor();
     assert.equal(await shortcuts.getByText('Toggle part selection').count(), 0);
     await page.getByRole('button', { name: 'Split model' }).click();
@@ -204,6 +212,7 @@ async function smoke(browser, origin) {
     await page.getByRole('button', { name: 'Reopen current file with these units' }).click();
     await page.getByText('40 × 40 × 40 mm', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Cutter', exact: true }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await page.getByRole('button', { name: 'Local', exact: true }).click();
     await resizeLocalPlane(page);
     await page.getByRole('button', { name: 'Global', exact: true }).click();
@@ -237,6 +246,7 @@ async function smoke(browser, origin) {
     assert.equal(await parts.getByRole('listitem').count(), 2);
     await parts.getByRole('button', { name: /^cube-positive\.stl/ }).click();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await page.getByRole('button', { name: 'Z', exact: true }).click();
     await page.getByRole('button', { name: 'Local', exact: true }).click();
     await page.getByRole('spinbutton', { name: 'Width X (mm)' }).fill('2');
@@ -256,8 +266,24 @@ async function smoke(browser, origin) {
 
     await file.setInputFiles({ name: 'open.stl', mimeType: 'model/stl', buffer: makeFixture({ omitLast: true }) });
     await page.getByText(/mesh must be closed/i).waitFor();
+    await page.getByRole('button', { name: 'Show export options' }).click();
+    const defects = page.getByRole('checkbox', { name: 'Include selected meshes with defects' });
+    assert.equal(await page.getByTestId('download-source').count(), 0);
+    await defects.check();
+    const pendingDefective = page.waitForEvent('download');
+    await page.getByTestId('download-source').click();
+    const defective = await pendingDefective;
+    assert.equal(defective.suggestedFilename(), 'open.stl');
+    assert.equal(inspectStl(await readFile(await defective.path()), { topology: false }).triangles, 11);
+    await defective.delete();
+    await defects.uncheck();
+    await page.getByLabel('Export format').selectOption('3mf');
+    assert.ok(await page.getByRole('button', { name: 'Download 3MF' }).isDisabled());
+    await page.getByLabel('Export format').selectOption('stl');
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     assert.ok(await page.getByRole('button', { name: 'Local', exact: true }).isEnabled());
+    await page.getByLabel('Cut preview colors').waitFor();
     assert.ok(await page.getByRole('button', { name: 'Cut open mesh' }).isEnabled());
     assert.equal(await page.getByTestId('download-positive').count(), 0);
     await page.getByRole('button', { name: 'Model', exact: true }).click();
@@ -304,6 +330,7 @@ async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
     }
     const importTiming = await page.getByTestId('import-timing').textContent();
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+    await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await page.getByRole('button', { name: preset, exact: true }).click();
 
     const offset = page.getByRole('spinbutton', { name: 'Position (mm)' });
@@ -346,13 +373,19 @@ async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
     if (name === '2m' && run === 1) {
       await page.getByRole('list', { name: 'Scene parts' }).getByRole('button', { name: /^2m-positive\.stl/ }).click();
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+      await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
       await offset.fill('2.5');
-      await split.click();
       await page.getByRole('status').getByText('Splitting and capping full mesh…').waitFor();
+      const progress = page.getByRole('progressbar', { name: 'Mesh job progress' });
+      assert.ok(Number(await progress.getAttribute('value')) > 0);
       await page.getByRole('button', { name: 'Cancel job' }).click();
-      await page.getByText(/job canceled/i).waitFor();
-      assert.ok(await page.getByTestId('download-positive').isVisible());
+      assert.equal(await progress.count(), 0);
+      const resumePreview = page.getByRole('button', { name: 'Resume cut preview' });
+      await resumePreview.waitFor();
+      await page.getByRole('button', { name: 'Show export options' }).click();
+      await page.getByTestId('download-positive').waitFor();
       assert.match(await page.getByTestId('cut-timing').textContent(), /1\.25 mm/);
+      await resumePreview.click();
       await split.click();
       await waitFor(page, page.getByTestId('cut-timing').filter({ hasText: /^Z = 2\.5 mm/ }));
       console.log('PASS canceled a dense cut, retained downloads, and cut again in a new worker');
@@ -438,11 +471,16 @@ try {
     await inWorkspace(browser, origin, '/', prototypeWorkflow);
   } else if (stress) {
     await stressUploadLimit(browser, origin);
+  } else if (site) {
+    await publicSiteWorkflow(browser, origin);
   } else {
     await smoke(browser, origin);
     await inWorkspace(browser, origin, '/piece_out/', (page) => editorInteractions(page, downloadPieces));
+    await inWorkspace(browser, origin, '/piece_out/', connectorWorkflow);
+    await inWorkspace(browser, origin, '/piece_out/', contourShapeWorkflow);
     await inWorkspace(browser, origin, '/piece_out/', (page) => milestoneWorkflow(page, downloadPieces));
     await inWorkspace(browser, origin, '/piece_out/', prototypeWorkflow);
+    await inWorkspace(browser, origin, '/piece_out/', organicSupportWorkflow);
     await inWorkspace(browser, origin, '/piece_out/', batchSupportWorkflow);
     await inWorkspace(browser, origin, '/', async (page) => {
       await page.getByRole('button', { name: 'Load sample' }).click();
@@ -450,7 +488,17 @@ try {
       assert.ok(await page.locator('.inspector-scroll').evaluate((dock) => dock.scrollHeight <= dock.clientHeight + 1),
         'the standard expanded Model panels fit at 1280 × 720');
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
+      await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
       await page.getByRole('button', { name: 'Local', exact: true }).click();
+      await page.getByLabel('Cut preview colors').getByText('Detached').waitFor();
+      assert.ok(await page.locator('.cutter-panel').evaluate((panel) => {
+        const position = panel.querySelector('#cut-position').getBoundingClientRect();
+        const slider = panel.querySelector('[aria-label="Plane position"]').getBoundingClientRect();
+        const preview = panel.querySelector('.cut-review').getBoundingClientRect();
+        const dock = panel.closest('.inspector-scroll').getBoundingClientRect();
+        return slider.right <= position.left && slider.top > position.top && slider.bottom < position.bottom &&
+          position.bottom < preview.top && panel.getBoundingClientRect().bottom <= dock.bottom;
+      }), 'Local cutter controls and preview share the dock at 1280 × 720');
       assert.ok(await page.evaluate(() => devicePixelRatio === 1.5 && document.documentElement.scrollHeight <= innerHeight &&
         document.querySelector('.inspector-action').getBoundingClientRect().bottom <= innerHeight));
       const shortcuts = page.locator('.shortcut-panel');
@@ -460,6 +508,13 @@ try {
         return bounds.top >= viewport.top && bounds.left >= viewport.left &&
           panel.scrollHeight <= panel.clientHeight + 1 && getComputedStyle(panel).overflowY === 'visible';
       }), 'all Cutter shortcuts fit at 1280 × 720');
+      await page.getByRole('button', { name: 'Show export options' }).click();
+      await page.getByLabel('Export format').selectOption('3mf');
+      assert.ok(await page.getByRole('button', { name: 'Download 3MF' }).evaluate((button) => {
+        const bounds = button.getBoundingClientRect();
+        const dock = button.closest('.inspector-scroll').getBoundingClientRect();
+        return bounds.top >= dock.top && bounds.bottom <= dock.bottom;
+      }), 'the 3MF download stays visible when the format adds grouping options');
       await page.setViewportSize({ width: 320, height: 640 });
       assert.ok(await shortcuts.evaluate((panel) => {
         const bounds = panel.getBoundingClientRect();

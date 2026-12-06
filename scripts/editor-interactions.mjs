@@ -141,6 +141,7 @@ export async function editorInteractions(page, downloadPieces) {
   await offsetX.press('Enter');
   await button('Frame selection').click();
   await button('Cutter').click();
+  await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
   await desktopLayout(page);
   await button('Frame selection').click();
 
@@ -204,6 +205,7 @@ export async function editorInteractions(page, downloadPieces) {
   await page.getByText('Solo · 1 of 2 parts').waitFor();
   await button('Frame selection').click();
   await button('Cutter').click();
+  await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
   await button('Z').click();
   await button('Rotate').click();
   await drag(page, [0.78, 0.32], [0.70, 0.39]);

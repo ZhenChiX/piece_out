@@ -1,0 +1,31 @@
+{
+  "headline": "Print prep for miniatures",
+  "description": "Prepare STL and 3MF models for FDM printing. Preview cuts and tree supports, then send the aligned parts to your slicer.",
+  "image": "/site-media/rook-cutter.jpg",
+  "imageAlt": "The Rook miniature in PieceOut with the two sides of a cut shown in gold and blue.",
+  "imageCaption": "Review both sides of a cut before splitting the Rook miniature.",
+  "workflow": [
+    {
+      "title": "Inspect and place",
+      "description": "Open a model or try the built-in sample. Check the mesh for defects and use Place face to set an outside face on the build plate."
+    },
+    {
+      "title": "Split the model",
+      "description": "Use a Global cut across the selected parts or a Local cut to detach a region. Check the seam in the viewport before applying the cut."
+    },
+    {
+      "title": "Review supports and export",
+      "description": "Preview trees with tapered needle tips and check the red marks for missed contacts. Export aligned parts as one 3MF or separate STLs."
+    }
+  ],
+  "resources": [
+    {
+      "label": "3MF format specification",
+      "url": "https://github.com/3MFConsortium/spec_core"
+    },
+    {
+      "label": "OrcaSlicer documentation",
+      "url": "https://github.com/OrcaSlicer/OrcaSlicer/wiki"
+    }
+  ]
+}

@@ -20,6 +20,13 @@ export async function batchSupportWorkflow(page) {
   await button('Close workflow guide').click();
   await guide.waitFor({ state: 'hidden' });
 
+  await button('Show export options').click();
+  const format = page.getByLabel('Export format', { exact: true });
+  await format.selectOption('3mf');
+  await page.getByLabel('3MF grouping', { exact: true }).waitFor();
+  assert.ok(await button('Download 3MF').isDisabled());
+  await format.selectOption('stl');
+
   for (const [name, x] of [['wing-a', -30], ['wing-b', 0], ['wing-c', 0]]) {
     await input.setInputFiles({ name: name + '.stl', mimeType: 'model/stl', buffer: makeFixture({ size: 12, center: [x, 0, 16] }) });
     await row(name).waitFor();
@@ -97,7 +104,13 @@ export async function batchSupportWorkflow(page) {
     }
   }
   assert.equal(stls.get('wing-c').min[0], 24, 'STL bakes the committed translation');
-  await page.getByLabel('Export format').selectOption('3mf');
+  const zip = await download(button('Download aligned STL ZIP'));
+  assert.equal(zip.name, 'piece-out-aligned-stls.zip');
+  const entries = unzipSync(zip.bytes);
+  assert.equal(Object.keys(entries).length, stls.size);
+  for (const [name, inspected] of stls) assert.deepEqual(inspectStl(Buffer.from(entries[name + '.stl'])), inspected);
+
+  await format.selectOption('3mf');
   const { bytes } = await download(button('Download 3MF'));
   const packageFiles = unzipSync(bytes);
   const xml = new TextDecoder().decode(packageFiles['3D/3dmodel.model']);
@@ -105,8 +118,18 @@ export async function batchSupportWorkflow(page) {
   assert.equal([...xml.matchAll(/<component objectid=/g)].length, 6);
   const labels = new TextDecoder().decode(packageFiles['Metadata/model_settings.config']);
   assert.match(labels, /<part id="\d+" subtype="normal_part"><metadata key="name" value="wing-c-supports"\/>/);
-  const { parts: components } = readThreeMf(bytes);
+  const components = [...readThreeMf(bytes).parts];
   for (const { name, mesh } of components) {
+    assert.deepEqual(inspectStl(Buffer.from(writeBinaryStl(mesh, 3))), stls.get(name));
+  }
+  assert.equal(components.length, stls.size);
+  await page.getByLabel('3MF grouping', { exact: true }).selectOption('assembly');
+  const assembly = await download(button('Download 3MF'));
+  const assemblyXml = new TextDecoder().decode(unzipSync(assembly.bytes)['3D/3dmodel.model']);
+  assert.equal([...assemblyXml.matchAll(/<item objectid=/g)].length, 1);
+  assert.equal([...assemblyXml.matchAll(/<component objectid=/g)].length, stls.size);
+  const { parts: assembled } = readThreeMf(assembly.bytes);
+  for (const { name, mesh } of assembled) {
     assert.deepEqual(inspectStl(Buffer.from(writeBinaryStl(mesh, 3))), stls.get(name));
     stls.delete(name);
   }

@@ -23,8 +23,8 @@ function Shortcut({ action, children }: { action: string; children: ReactNode })
 }
 
 /** Keep navigation and history visible while switching the shortcuts for the active tool. */
-export function Shortcuts({ mode, pickingFace, localAvailable }: {
-  mode: 'model' | 'cutter' | 'support'; pickingFace: boolean; localAvailable: boolean;
+export function Shortcuts({ mode, pickingFace, localAvailable, shape }: {
+  mode: 'model' | 'cutter' | 'support'; pickingFace: boolean; localAvailable: boolean; shape: boolean;
 }) {
   const [open, setOpen] = useState(() => window.matchMedia('(min-width: 761px) and (min-height: 481px)').matches);
   const cutter = mode === 'cutter';
@@ -49,12 +49,18 @@ export function Shortcuts({ mode, pickingFace, localAvailable }: {
       <section>
         <h3>{pickingFace ? 'Place face' : cutter ? 'Cutter' : support ? 'Support' : 'Model'}</h3>
         <dl>
-          {pickingFace ? <Shortcut action="Place highlighted plane"><Mouse button="left" /> Click</Shortcut> : <>
+          {pickingFace ? <Shortcut action="Place highlighted plane"><Mouse button="left" /> Click</Shortcut> : cutter && shape ? <>
+            <Shortcut action="Place / Move point"><Mouse button="left" /> Click or drag</Shortcut>
+            <Shortcut action="Close outline"><kbd>Enter</kbd></Shortcut>
+            <Shortcut action="Remove last point"><kbd>Backspace</kbd></Shortcut>
+            <Shortcut action="Apply cut">{command} <span>+</span> <kbd>Enter</kbd></Shortcut>
+            <Shortcut action="Return to plane cut"><kbd>Q</kbd></Shortcut>
+          </> : <>
             <Shortcut action={cutter ? 'Move / Rotate plane' : 'Move / Rotate parts'}><kbd>G</kbd> <span>/</span> <kbd>R</kbd></Shortcut>
             {cutter ? <>
               <Shortcut action="Free rotate plane">{shift} <span>+</span> <Mouse button="left" /> Drag</Shortcut>
               {localAvailable && <Shortcut action="Global or Local / Size region"><kbd>L</kbd> <span>/</span> <kbd>S</kbd></Shortcut>}
-              <Shortcut action="Draw cut"><kbd>K</kbd></Shortcut>
+              <Shortcut action="Draw cut / Surface outline"><kbd>K</kbd> <span>/</span> <kbd>Q</kbd></Shortcut>
               <Shortcut action="Apply cut">{command} <span>+</span> <kbd>Enter</kbd></Shortcut>
             </> : <>
               <Shortcut action="Toggle part selection">{shift} <span>+</span> <Mouse button="left" /> Click</Shortcut>

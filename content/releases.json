@@ -1,0 +1,25 @@
+{
+  "items": [
+    {
+      "date": "2026-11-29",
+      "title": "Shared support trunks and aligned exports",
+      "summary": "Review support coverage, draw cuts in either scope, and choose how to group the parts you send to the slicer.",
+      "changes": [
+        "Auto prepare compares plate orientations using sampled coverage and estimated support volume.",
+        "Nearby support stems can share a wider trunk where clearance permits. The preview shows missed contacts in red and reports coverage, stem count, and volume.",
+        "Press K to draw a Global or Local cut. After a cut produces a closed pair, preview a round peg and socket before moving the pieces.",
+        "Group 3MF by model and support pair or keep the whole selection in one assembly. Download aligned STLs together in a ZIP."
+      ]
+    },
+    {
+      "date": "2026-11-28",
+      "title": "Support workspace update",
+      "summary": "Batch support preparation, aligned exports, and a more compact print-prep workspace.",
+      "changes": [
+        "Set nozzle size and placement, then preview and apply supports from the top of the dock.",
+        "Use separate named support parts in 3MF assemblies or download matching STL files.",
+        "Drop a selection to the plate from the viewport toolbar or with P."
+      ]
+    }
+  ]
+}

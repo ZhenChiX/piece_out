@@ -16,18 +16,32 @@ piece_out/
 │   ├── EDITOR-RELEASE.md    Current workflow, limits, repair and release checks
 │   ├── EDITOR-UPDATE.md      Earlier STL editing evidence
 │   ├── LOCAL-SETUP.md        Native and Docker setup, checks, and troubleshooting
+│   ├── PUBLIC-SITE-CMS.md   Site preview, CMS editing, and publishing
 │   ├── NEXT-FEATURES.md      Guided cutting and hybrid-support research and estimates
 │   └── M0-PROTOTYPE.md       Spike procedure, evidence, and remaining decisions
-├── index.html                Browser entry HTML
+├── index.html                Public homepage template
+├── app/index.html            Print-prep editor entry at /app/
+├── admin/index.html          CMS entry at /admin/
+├── content/                  CMS-managed homepage, FAQ, and release JSON
+├── public/site-media/        CMS-managed public images
 ├── package.json              Commands and pinned dependencies
 ├── package-lock.json         Exact dependency resolution for npm ci
 ├── tsconfig.json             Strict TypeScript configuration
-├── vite.config.js            Relative assets and ES module worker build
+├── vite.config.js            Static entries, relative assets, and ES module workers
 ├── src/
 │   ├── main.tsx              Mounts the React editor
 │   ├── style.css             Workspace layout, colors, and control states
+│   ├── site/                 Shared homepage rendering and Sveltia CMS preview
 │   ├── ui/
 │   │   ├── App.tsx           Editor controls, scene transactions, and downloads
+│   │   ├── ConnectorTools.tsx  Auto and manual connector placement, dimensions, and fit
+│   │   ├── CutTools.tsx      Cutter modes, contour margin, surface outline, and split review
+│   │   ├── cutAids.ts       Footprint, sketch volume, and connector marker drawing
+│   │   ├── cutDisplay.ts     Display poses and seam outlines for the validated cut assets
+│   │   ├── useCutPreview.ts  Debounced cut review, cancellation, and stale-result guards
+│   │   ├── useCutOutline.ts  Coalesced outline previews during cutter moves
+│   │   ├── useSurfacePick.ts  Original part indexing session and ray replies
+│   │   ├── ExportTools.tsx   Format, assembly grouping, and download controls
 │   │   ├── InspectorFields.tsx  Commit numeric XYZ and region edits on Enter or blur
 │   │   ├── Icon.tsx          Shared interface icons
 │   │   ├── Shortcuts.tsx     Active tool shortcuts and mouse and keyboard glyphs
@@ -52,8 +66,18 @@ piece_out/
 │       ├── stl.ts           Binary STL I/O, exact welding, and size limits
 │       ├── kernel.ts        Manifold adapter and split validity checks
 │       ├── plane.ts         Shared preset basis, rotation, projections, and signed plane offsets
-│       ├── localCut.ts      Scoped caps and connected-half selection
-│       ├── cutGuide.ts      Cross-section matching and Local footprint from a viewport stroke
+│       ├── localCut.ts      Scoped caps and picked connected-piece selection
+│       ├── cutGuide.ts      Stroke guidance, closed contour tracking, and nearby seam search
+│       ├── cutOutline.ts    Ordered seam loops and polygon offset for display
+│       ├── contour.worker.ts  Lightweight posed section preview
+│       ├── shapeDraft.ts    Shared outline and depth validation
+│       ├── surfacePick.worker.ts  Full-resolution visible surface hits and occlusion
+│       ├── shapeCut.ts      Bounded solid cutter and both partition outputs
+│       ├── cutFaces.ts      New cap provenance, rectangle tests, and seam outlines
+│       ├── connectors.ts    Candidate seats, closed peg and socket geometry, and fit checks
+│       ├── connectorSettings.ts  Connector dimensions and shared validation
+│       ├── exportLayout.ts  Shared assembly grouping for the export dock and 3MF writer
+│       ├── stlArchive.ts    ZIP packaging for aligned STL downloads
 │       ├── openCut.ts       Global and Local surface clipping, seam selection, and cap validation
 │       ├── repair.ts        Edge diagnostics, winding, seam stitching and local hole patches
 │       ├── overhang.ts      Posed geometric normals and overhang area above the plate
@@ -62,14 +86,21 @@ piece_out/
 │       ├── supportContacts.ts   Contact grid sampling on the exact posed overhang mesh
 │       ├── supportCollision.ts  BVH checks for swept limbs, stems, feet, and needles
 │       ├── supportGeometry.ts   Horizontal ring profiles and watertight lofts for the tree
-│       ├── supports.ts          Plate-root routing, branch reuse, and output mesh construction
+│       ├── supportRoutes.ts     Collision-checked, layered detours to the plate
+│       ├── supportMerge.ts      Shared trunks that preserve routed upper branches
+│       ├── organicSupports.ts   Organic contact caps, descending forks, and rooted branch reuse
+│       ├── supports.ts          Hybrid routing, shared plan ranking, and mesh fusion
 │       ├── preview.ts       Exact display geometry and lightweight view buffers
 │       ├── sample.ts        Built-in lathed STL fixture
 │       └── transform.ts     Pivot-relative rotation, world translation, and bounds
 └── scripts/
+    ├── site-content.mjs     Validates CMS content and renders the public HTML
+    ├── public-site-workflow.mjs  Browser checks for CMS edits, preview, and editor routing
     ├── fixture.mjs           Deterministic small and dense STL fixture generator
     ├── editor-interactions.mjs  Mouse focus, transformed exports, and desktop viewport checks
     ├── prototype-workflow.mjs  Support, guided Local cutting, and partial cleanup browser checks
+    ├── contour-shape-workflow.mjs  Tracked Local, direct connector placement, and shape export
+    ├── contour-shape.test.mjs  Contours, depth, cavity-aware fit, and mesh closure
     ├── stl-evidence.mjs      Independent checks of exported STL bytes
     ├── geometry.test.mjs    Geometry and invalid-input tests without the UI
     ├── supports.test.mjs    Plate contact, shared routes, gaps, collision, and output topology
@@ -80,12 +111,13 @@ piece_out/
 
 | Change | Start here | Verify |
 | --- | --- | --- |
+| Edit public copy, images, FAQ, or release notes | Use `/admin/` or edit `content/` and `public/site-media/`. The public build and CMS preview share `index.html`, `src/site/public.css`, and `src/site/home.ts`. `src/site/admin.ts` owns the form and `scripts/site-content.mjs` validates publishable files. | Run `npm run build` and `npm run test:site`. Check both CMS preview widths, then open the homepage and editor on the branch preview. |
 | Add or change an import or output format | `modelFiles.ts` routes input and retains provenance. Format modules parse or serialize, `mesh.worker.ts` owns export dispatch, and `App.tsx` exposes the choices. | Round-trip named geometry, world placement, units, malformed inputs, and size limits. |
 | Change face placement or orientation | `placementPlanes.ts` estimates selectable planes from full-detail asset buffers. `placementPreview.ts` resolves hover and click to one plane. `placement.ts` computes the pose and plate contact in mm. | Check flat and curved placement, exported minimum Z, and undo. |
 | Change caps, allowable mesh defects, or cut tolerance | `kernel.ts` validates closed partitions. `openCut.ts` finds connected components on the detach side, scopes their seams, and validates both caps. `repair.ts` handles defect diagnostics and local fixes. | Inspect exported topology, winding, bounds, and volume with independent fixtures. |
-| Change plane orientation or footprint | `mesh/plane.ts` defines the frame and placement. `kernel.ts` performs global splits. `localCut.ts` measures seam footprints in that frame. | Rotate and translate the prong fixture, then independently inspect exported caps and neighboring geometry. |
-| Change Draw cut or Support inspection | `viewportTools.ts` samples a gesture on the visible part. `cutGuide.ts` fits the section on the posed mesh. `surfaceOverlay.ts` shades the preview. `overhang.ts` measures the selected part above Z = 0. | Check nearby contours, a broken seam, angle and plate contact, then run the browser prototype workflow. |
-| Change automatic support settings or routing | `supportSettings.ts` defines nozzle presets, reference process dimensions, and geometry limits. `supportPlacement.ts` proposes a pose, `supportContacts.ts` samples the posed mesh, and `supports.ts` uses `supportGeometry.ts` and `supportCollision.ts` to build and check routes. `mesh.worker.ts` owns batch spacing checks and routes with prior drafts as obstacles. `SupportTools.tsx` owns the control layout and `WorkflowGuide.tsx` owns the header guide. `ControlTooltip.tsx` renders shared hover and focus descriptions for the editor. | Check the built-in sample, a sparse underside, foot clearance, an obstructed route, and STL and 3MF exports. |
+| Change plane orientation or footprint | `mesh/plane.ts` defines the frame and placement. `cutGuide.ts` tracks a section and `cutOutline.ts` draws the offset footprint. `localCut.ts` matches the picked loop to a connected component using generated cap boundaries. | Rotate and translate the prong fixture, then independently inspect exported caps and neighboring geometry. |
+| Change Draw cut, Surface outline, or previews | `viewportTools.ts` samples a gesture in the viewport. `surfacePick.worker.ts` confirms visible model hits and `shapeDraft.ts` projects them into the fixed sketch view. `useCutOutline.ts` queues the latest contour preview. `useCutPreview.ts` sends the settled draft to the cut worker. `shapeCut.ts` creates the depth-limited cutter. `cutDisplay.ts` places and colors the verified outputs. | Check neighboring seams, a broken seam, a hollow piece, connector fit, background and occluded picks, depth-limited cuts, and preview invalidation after an edit. |
+| Change automatic support settings or routing | `supportSettings.ts` owns both styles' presets and limits. `supportPlacement.ts` shortlists poses and `supportContacts.ts` adapts the sample grid. `supports.ts` routes Hybrid branches and needles, ranks plans, and fuses both styles. `organicSupports.ts` routes Organic forks and fits caps below slopes. Both call `supportRoutes.ts` for detours. `mesh.worker.ts` compares poses, checks spacing, and verifies exports. `SupportTools.tsx` renders controls and coverage, and `Viewport.tsx` draws missed contact markers. | Check a zero-support pose, a wide underside, a blocked shelf, a fully obstructed part, and STL and 3MF exports. |
 | Change mouse focus, movement, or resizing | `ui/viewportTools.ts` resolves ownership and returns live poses. `Viewport.tsx` draws the handles. `App.tsx` commits scene edits. | Run the mouse-driven production tests, including Shift selection, Escape during a drag, and group export. |
 | Change preview quality or mesh memory cost | `preview.ts` owns display simplification. `stl.ts` owns parser allocations. The scene owns immutable full-resolution assets. The worker owns temporary kernel allocations. | Record timings, memory, output volume, and viewport responsiveness on both dense fixtures. |
 | Add undo, cancellation behavior, or persistent state | `scene.ts` owns history and asset accounting. `useMeshJobs.ts` owns cancellation and worker lifecycle. | Cancel an active job, confirm the last result persists, then run a second cut. |
@@ -95,9 +127,11 @@ piece_out/
 
 1. **Import.** The UI passes an immutable browser `File` and a conversion factor in millimeters per file unit. The worker validates limits and decodes float32 XYZ positions, uint32 triangle indices, and bounds. 3MF instances compose transforms before unit conversion. OBJ uses named face ranges. Exact coincident positions share indices within each part. The worker retains a binary STL source per part and keeps original STL or eligible text input for unit correction.
 2. **Inspect.** Manifold checks whether the input is a closed solid that can be cut. The worker calculates edge diagnostics for rejected inputs. The viewport receives exact indexed draw geometry and a compact preview. Their appearance is independent of the worker's full-resolution edit input.
-3. **Rotate and cut.** Each part has a stable ID, display name, original filename, immutable asset, XYZ rotation in degrees, and world translation in mm. The viewport and worker rotate about the same bounds-center pivot before translating. **Place face** passes an outward unit normal and a contact point from the full mesh in unposed asset coordinates. The worker measures exact Z contact. Solid cuts validate status and volume before committing. A surface cut first tries repair. The fallback clips posed triangles, validates matching directed seams, and flags defects that remain. In Local mode the worker uses the U/V rectangle to select complete component seams and copies excluded source facets unchanged. The cutter and cap planes use signed offsets along their normal in mm.
+3. **Rotate and cut.** Each part has a stable ID, display name, original filename, immutable asset, XYZ rotation in degrees, and world translation in mm. The viewport and worker rotate about the same bounds-center pivot before translating. **Place face** passes an outward unit normal and a contact point from the full mesh in unposed asset coordinates. The worker measures exact Z contact. Solid cuts validate status and volume before committing. A surface cut first tries repair. The fallback clips posed triangles, validates matching directed seams, and flags defects that remain. Local can select a whole component from a picked contour or use a U/V rectangle. The surface cutter copies excluded source facets unchanged. The cutter and cap planes use signed offsets along their normal in mm.
 4. **Repair or export.** Repair cleans faces, stitches collinear T-junctions and patches supported boundary loops in source mm. The worker validates the canonical candidate before Apply. Native millimeter STL can reuse original bytes. When a rigid pose or unit conversion is needed, the worker writes full posed coordinates. The 3MF writer streams named parts into one build and groups linked model and support meshes into identity components. STL downloads preserve the same world millimeters.
-5. **Prepare supports.** The worker receives one target, posed obstacles, and validated settings. Overhang angles are from the plate. Branch and needle angles are from vertical. The worker uses world millimeters for contact sampling, routes, and the independent result mesh. The editor previews that mesh and its proposed target pose before committing. The support part stores its target ID for selection export and stale-support cleanup.
-6. **Commit and recover.** A worker handles one job and is terminated after completion or cancellation. The scene owns the retained files and buffer references. Undo and redo share unchanged assets and restore named scene revisions. Undoing a cut also restores its cutter draft.
+5. **Prepare supports.** The worker receives target parts, obstacles, and validated settings. Overhang angles are from the plate. Branch and needle angles are from vertical. Contact samples, missed positions, and support geometry use posed world millimeters. The editor previews the resulting mesh, missed contacts, and proposed pose together. The support part stores its target ID for selection export and stale-support cleanup.
+6. **Commit and recover.** Each edit job has a worker that terminates after completion or cancellation. The contour preview uses one temporary worker for the active part and coalesces repeated moves. The scene owns the retained files and buffer references. Undo and redo share unchanged assets and restore named scene revisions. Undoing a cut also restores its cutter draft.
 
 The STL encoder accepts interleaved kernel vertex properties using the supplied stride. Source and exact preview positions have a stride of three. Keep future precision conversions explicit at this boundary.
+
+Contour drafts store a landmark in posed world millimeters. The exact job matches section probes to the cap. The display margin controls the footprint. Surface picking checks the ray against the original posed mesh and nearer visible meshes. Undo retains the confirmed anchors in world millimeters. The cutter uses their U/V projections in the fixed sketch frame and near/far millimeters relative to it. Both geometry jobs return two independently editable assets in world coordinates. Connector centers use U/V millimeters relative to the cap bounds center. The worker reports the fitted dimensions separately from the requested dimensions.
