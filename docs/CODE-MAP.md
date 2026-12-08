@@ -38,7 +38,7 @@ piece_out/
 │   │   ├── CutTools.tsx      Cutter modes, contour margin, surface outline, and split review
 │   │   ├── cutAids.ts       Footprint, sketch volume, and connector marker drawing
 │   │   ├── cutDisplay.ts     Display poses and seam outlines for the validated cut assets
-│   │   ├── useCutPreview.ts  Debounced cut review, cancellation, and stale-result guards
+│   │   ├── useCutPreview.ts  Automatic or requested verification, cancellation, and stale-result guards
 │   │   ├── useCutOutline.ts  Coalesced outline previews during cutter moves
 │   │   ├── useSurfacePick.ts  Original part indexing session and ray replies
 │   │   ├── ExportTools.tsx   Format, assembly grouping, and download controls
@@ -49,7 +49,7 @@ piece_out/
 │   │   ├── Viewport.tsx      Rendering, camera, selection shading, and cutter display
 │   │   ├── viewportTools.ts  Pointer routing, gizmos, live poses, and captured drags
 │   │   ├── placementPreview.ts  Translucent placement overlays and ray picking
-│   │   ├── surfaceOverlay.ts  World-space shading for cut sides, seams, and overhangs
+│   │   ├── surfaceOverlay.ts  World-space shading for cut sides, scoped bands, and overhangs
 │   │   ├── scene.ts          Part IDs, memory-bounded history, and plane defaults
 │   │   └── useMeshJobs.ts    Worker transactions, cancellation, and errors
 │   └── mesh/
@@ -67,11 +67,14 @@ piece_out/
 │       ├── kernel.ts        Manifold adapter and split validity checks
 │       ├── plane.ts         Shared preset basis, rotation, projections, and signed plane offsets
 │       ├── localCut.ts      Scoped caps and picked connected-piece selection
+│       ├── localConnections.ts  Connected output groups after rejoining unselected seams
+│       ├── localRejoin.ts   Match opposed caps and reconnect solid components across the plane
+│       ├── cutPrecision.ts  Float32 STL validation and bounded plane retries
 │       ├── cutGuide.ts      Stroke guidance, tracking picked sections, and nearby seam search
 │       ├── cutSections.ts   Material sections, hollow rims, and tracking landmarks
 │       ├── contourSelection.ts  Match exact cap sections and report unapproved attachments
 │       ├── sectionIndex.ts  Posed triangle index for fast contour previews
-│       ├── cutOutline.ts    Ordered seam loops and polygon offset for display
+│       ├── cutOutline.ts    Ordered seam loops, contour masks, and polygon offset for display
 │       ├── contour.worker.ts  Prepares one posed mesh index and traces the latest section
 │       ├── shapeDraft.ts    Shared outline and depth validation
 │       ├── surfacePick.worker.ts  Full-resolution visible surface hits and occlusion
@@ -137,6 +140,8 @@ piece_out/
 
 The STL encoder accepts interleaved kernel vertex properties using the supplied stride. Source and exact preview positions have a stride of three. Keep future precision conversions explicit at this boundary.
 
-Contour drafts store one landmark per approved material section in posed world millimeters. The trace returns U/V millimeter loops, grouped by nesting so a hollow rim follows its outer ring. The exact solid and open-mesh jobs match section probes to the caps of the candidate components. When one needs an extra seam, the worker returns its landmark and world-space line segments in a `cut-attached` reply. Both output assets become available after every required seam is approved. The display margin affects only the outline, and Undo restores the approved landmarks with the draft.
+Contour drafts store one landmark per approved material section in posed world millimeters. The trace returns U/V millimeter loops, grouped by nesting so a hollow rim follows its outer ring. Local and Contour can both rejoin components across unselected seams. The solid cutter matches opposed cap sections. The surface cutter pairs directed rim segments from shared intersection IDs. The resulting connectivity groups determine which material moves together. When an additional attachment prevents separation, the worker returns its landmark and world-space line segments in a `cut-attached` reply. Undo restores the approved landmarks and the accepted plane with the draft.
+
+The contour worker sends an 8-bit mask in its traced plane's U/V coordinates along with the seam. The viewport moves that guide with the current plane until the next trace arrives. Display margin changes affect only the footprint. Dense plane drafts use this guide until the user asks the cut worker to verify or split. Output validation checks the stored float32 facets and exact STL vertex welds before encoding files.
 
 Surface outline picking checks the ray against the original posed mesh and nearer visible meshes. Undo retains the confirmed anchors in world millimeters. The cutter uses their U/V projections in the fixed sketch frame and near/far millimeters relative to it. The geometry job returns two independently editable assets in world coordinates. Connector centers use U/V millimeters relative to the cap bounds center. The worker reports the fitted dimensions separately from the requested dimensions.

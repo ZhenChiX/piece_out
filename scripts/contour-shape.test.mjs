@@ -5,15 +5,17 @@ import { defaultConnector } from '../src/mesh/connectorSettings.ts';
 import { cutFace, sourceFaceIds } from '../src/mesh/cutFaces.ts';
 import { findNearbySection, suggestCutRegion, trackedSections } from '../src/mesh/cutGuide.ts';
 import { ContourAttachmentError } from '../src/mesh/contourSelection.ts';
-import { cutOutline, seamLoops } from '../src/mesh/cutOutline.ts';
+import { CONTOUR_MASK_SIZE, contourMask, cutOutline, seamLoops } from '../src/mesh/cutOutline.ts';
+import { CutPrecisionError, precisionCutPlanes, verifyCutStl } from '../src/mesh/cutPrecision.ts';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
 import { splitOpenSurface } from '../src/mesh/openCut.ts';
 import { meshHealth } from '../src/mesh/repair.ts';
 import { splitShape } from '../src/mesh/shapeCut.ts';
 import { removeShapePoint, setShapeAnchor, shapeProblem } from '../src/mesh/shapeDraft.ts';
-import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
-import { makeOpenProngsFixture, makeProngsFixture } from './fixture.mjs';
+import { readBinaryStl, weldStlOutput, writeBinaryStl } from '../src/mesh/stl.ts';
+import { planeFrame } from '../src/mesh/plane.ts';
+import { makeOpenProngsFixture, makeProngsFixture, makeReturningBranchesFixture, makeWaistFixture } from './fixture.mjs';
 
 const kernel = await loadKernel();
 const plane = { axis: 'Z', offset: 6 };
@@ -96,6 +98,84 @@ test('a bridge stays attached until its second cut seam is explicitly picked', (
   } finally { source.body.delete(); }
 });
 
+test('Contour and Local split at only the middle seam when both pieces return across the plane', () => {
+  const mesh = parse(makeReturningBranchesFixture());
+  const source = createSolid(kernel, mesh, true);
+  const originals = sourceFaceIds(source);
+  try {
+    for (const mode of [undefined, 'pick']) {
+      const draft = { ...plane, region: suggestCutRegion(mesh, plane, [[12, 0, 6]], 'auto', mode) };
+      const matches = mode && trackedSections(mesh, draft).matches;
+      const { halves, detached } = splitLocal(kernel, source, draft, originals, matches);
+      try {
+        assert.equal(detached, 'negative');
+        assert.deepEqual(halves[0].boundingBox(), { min: [10, 0, 0], max: [24, 6, 16] });
+        assert.deepEqual(halves[1].boundingBox(), { min: [0, 0, 0], max: [14, 6, 13] });
+        assert.deepEqual(halves.map((half) => half.volume()), [732, 564]);
+        for (const half of halves) {
+          const face = cutFace(half, plane, originals);
+          assert.deepEqual(face.footprint, [10, 0, 14, 6]);
+          assert.equal(seamLoops(face.seam, plane).length, 1);
+        }
+        checkRoundTrip(halves);
+      } finally { halves.forEach((half) => half.delete()); }
+      const open = { ...mesh, indices: mesh.indices.slice(3) };
+      const surface = splitOpenSurface(kernel, open, draft);
+      assert.equal(surface.detached, 'negative');
+      assert.equal(seamLoops(surface.seam, draft).length, 1);
+      assert.deepEqual(surface.halves.map((half) => meshHealth(half).health.boundary), [0, 3]);
+    }
+  } finally { source.body.delete(); }
+});
+
+test('a waist seam leaves both hanging arms attached to the torso below the plane', () => {
+  const waist = { ...plane, offset: 8 };
+  const mesh = parse(makeWaistFixture());
+  const source = createSolid(kernel, mesh, true);
+  const originals = sourceFaceIds(source);
+  try {
+    for (const mode of [undefined, 'pick']) {
+      const draft = { ...waist, region: suggestCutRegion(mesh, waist, [[0, -3, 8]], 'auto', mode) };
+      const { halves, detached } = splitLocal(kernel, source, draft, originals, mode && trackedSections(mesh, draft).matches);
+      try {
+        assert.equal(detached, 'negative');
+        assert.deepEqual(halves[0].boundingBox(), { min: [-14, -3, 3], max: [14, 3, 18] });
+        assert.deepEqual(halves[1].boundingBox(), { min: [-5, -3, 0], max: [5, 3, 8] });
+        assert.deepEqual(halves.map((half) => half.volume()), [1560, 480]);
+        for (const half of halves) assert.deepEqual(cutFace(half, waist, originals).footprint, [-5, -3, 5, 3]);
+        checkRoundTrip(halves);
+      } finally { halves.forEach((half) => half.delete()); }
+    }
+  } finally { source.body.delete(); }
+});
+
+test('the indexed STL check agrees with byte decoding at a tilted contour precision collision', () => {
+  const mesh = parse(makeProngsFixture());
+  const source = createSolid(kernel, mesh, true);
+  const precise = { ...plane, rotation: [-5.602363, -2.339818, 147.8361], offset: 4.415415292232625 };
+  const { n } = planeFrame(precise);
+  const z = (precise.offset - 4 * n[0] - n[1]) / n[2];
+  const draft = { ...precise, region: suggestCutRegion(mesh, precise, [[4, 1, z]], 'auto', 'pick') };
+  function check(draft) {
+    const { halves } = splitLocal(kernel, source, draft, sourceFaceIds(source), trackedSections(mesh, draft).matches);
+    try {
+      for (const half of halves) {
+        const output = half.getMesh();
+        const indexed = { positions: output.vertProperties, indices: output.triVerts };
+        assert.deepEqual(weldStlOutput(indexed, output.numProp).mesh, parse(encoded(half)));
+        verifyCutStl(kernel, indexed, output.numProp);
+      }
+    } finally { halves.forEach((half) => half.delete()); }
+  }
+  try {
+    assert.throws(() => check(draft), CutPrecisionError);
+    const [above, below] = precisionCutPlanes(draft, 20);
+    assert.throws(() => check(above), CutPrecisionError);
+    assert.equal(below.region, draft.region);
+    check(below);
+  } finally { source.body.delete(); }
+});
+
 test('picking the inner rim of a hollow part selects one material seam and preserves its bore', () => {
   const outer = kernel.Manifold.cube([20, 20, 16], true);
   const bore = kernel.Manifold.cylinder(24, 4, 4, 32, true);
@@ -107,6 +187,12 @@ test('picking the inner rim of a hollow part selects one material seam and prese
   const { sections, matches } = trackedSections(mesh, draft);
   assert.equal(sections.length, 1);
   assert.equal(sections[0].length, 2);
+  const { pixels, bounds } = contourMask(sections.flat());
+  const size = CONTOUR_MASK_SIZE;
+  const sample = (x, y) => pixels[Math.floor((y - bounds[1]) * size / (bounds[3] - bounds[1])) * size +
+    Math.floor((x - bounds[0]) * size / (bounds[2] - bounds[0]))];
+  assert.equal(sample(0, 0), 0);
+  assert.equal(sample(8, 0), 255);
   const originals = sourceFaceIds(source);
   const { halves } = splitLocal(kernel, source, draft, originals, matches);
   try {

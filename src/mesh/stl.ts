@@ -120,6 +120,41 @@ export function readBinaryStl(bytes: ArrayBuffer, millimetersPerUnit: number): P
   return { positions: vertices.positions(), indices, bounds: { min, max }, degenerate: zeroArea > 0, zeroArea };
 }
 
+/** Mirror the lossless millimeter STL round trip for float32 kernel output.
+ * Weld each referenced vertex once and retain every output facet and its winding. */
+export function weldStlOutput({ positions, indices }: IndexedMesh, stride: number) {
+  const vertices = new VertexIndex();
+  const remap = new Uint32Array(positions.length / stride);
+  const triangles = new Uint32Array(indices.length);
+  const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  let zeroArea = 0, referenced = 0, volumeTimesSix = 0;
+  const [originX, originY, originZ] = positions.subarray(indices[0] * stride, indices[0] * stride + 3);
+  for (let i = 0; i < indices.length; i += 3) {
+    for (let corner = i; corner < i + 3; corner++) {
+      const id = indices[corner];
+      if (!remap[id]) {
+        const start = id * stride;
+        const x = millimeterCoordinate(positions[start]);
+        const y = millimeterCoordinate(positions[start + 1]);
+        const z = millimeterCoordinate(positions[start + 2]);
+        min[0] = Math.min(min[0], x); max[0] = Math.max(max[0], x);
+        min[1] = Math.min(min[1], y); max[1] = Math.max(max[1], y);
+        min[2] = Math.min(min[2], z); max[2] = Math.max(max[2], z);
+        remap[id] = vertices.add(x, y, z) + 1;
+        referenced++;
+      }
+      triangles[corner] = remap[id] - 1;
+    }
+    const a = indices[i] * stride;
+    const [nx, ny, nz] = facetNormal(positions, a, indices[i + 1] * stride, indices[i + 2] * stride);
+    if (nx === 0 && ny === 0 && nz === 0) zeroArea++;
+    volumeTimesSix += nx * (positions[a] - originX) + ny * (positions[a + 1] - originY) + nz * (positions[a + 2] - originZ);
+  }
+  const coordinates = vertices.positions();
+  const mesh: ParsedStl = { positions: coordinates, indices: triangles, bounds: { min, max }, degenerate: zeroArea > 0, zeroArea };
+  return { mesh, mergedVertices: referenced - coordinates.length / 3, volume: volumeTimesSix / 6 };
+}
+
 /** Reject invalid units before multiplying source coordinates. */
 export function checkScale(scale: number): void {
   if (!Number.isFinite(scale) || scale <= 0) throw new Error('Enter a positive unit conversion.');

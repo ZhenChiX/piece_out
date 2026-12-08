@@ -28,8 +28,7 @@ p, h1, h2, dl, dd { margin: 0; }
 .brand-icon { display: grid; place-items: center; color: var(--accent); }
 .brand-accent { color: var(--accent); }
 .header-divider { width: 1px; height: 21px; background: var(--line); }
-.privacy { color: var(--muted); font-size: 13px; }
-.privacy { display: flex; align-items: center; gap: 7px; margin-left: auto; white-space: nowrap; }
+.privacy { display: flex; align-items: center; gap: 7px; margin-left: auto; white-space: nowrap; color: var(--muted); font-size: 13px; }
 .privacy svg { color: var(--green); }
 
 .app-shell { display: flex; flex-direction: column; height: 100dvh; }
@@ -160,7 +159,6 @@ p, h1, h2, dl, dd { margin: 0; }
 /* Scene editing controls and shortcuts share the viewport's existing toolbar styling. */
 .quality-control { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
 .quality-control select { background: #131511; color: #eeeade; border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; }
-.viewport { overflow: visible; }
 .viewport-top { border-radius: 11px 11px 0 0; }
 .viewport-bottom { border-radius: 0 0 11px 11px; }
 .viewport-bottom p { margin-left: auto; }

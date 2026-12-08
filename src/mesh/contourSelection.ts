@@ -16,6 +16,19 @@ export class ContourAttachmentError extends Error {
   }
 }
 
+export function sectionEdges(section: MaterialSection): [Vec2, Vec2][] {
+  return section.flatMap((loop) => loop.map((point, index): [Vec2, Vec2] => [point, loop[(index + 1) % loop.length]]));
+}
+
+/** Return only complete material sections from a cap perimeter. */
+export function capSections(edges: [Vec2, Vec2][]): MaterialSection[] {
+  const loops = loopsFromEdges(edges);
+  if (loops.reduce((count, loop) => count + loop.length, 0) !== edges.length) {
+    throw new Error('The picked component has an incomplete cut seam. Move the plane or repair the mesh.');
+  }
+  return materialSections(loops);
+}
+
 /** Picked seams must account for every material section of a detached component.
  * Test its actual cap perimeter so a second rim of a bore belongs to the same seam. */
 export function inspectContourCap(edges: [Vec2, Vec2][], matches: SectionMatch[]): {
@@ -23,14 +36,10 @@ export function inspectContourCap(edges: [Vec2, Vec2][], matches: SectionMatch[]
 } | null {
   const possible = matches.flatMap((match, index) => matchesSection(match, edges) ? [index] : []);
   if (!possible.length) return null;
-  const loops = loopsFromEdges(edges);
-  if (loops.reduce((count, loop) => count + loop.length, 0) !== edges.length) {
-    throw new Error('The picked component has an incomplete cut seam. Move the plane or repair the mesh.');
-  }
   const matched: number[] = [];
   const additional: MaterialSection[] = [];
-  for (const section of materialSections(loops)) {
-    const boundary = section.flatMap((loop) => loop.map((point, index): [Vec2, Vec2] => [point, loop[(index + 1) % loop.length]]));
+  for (const section of capSections(edges)) {
+    const boundary = sectionEdges(section);
     const approvals = possible.filter((index) => matchesSection(matches[index], boundary));
     if (approvals.length > 1 || approvals.some((index) => matched.includes(index))) throw new Error(ambiguousSeam);
     if (approvals.length) matched.push(approvals[0]);

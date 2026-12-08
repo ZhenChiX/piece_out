@@ -6,6 +6,7 @@ import { ambiguousSeam, ContourAttachmentError, inspectContourCap } from './cont
 import type { MaterialSection } from './cutSections.ts';
 import { splitSolid, verifyPartition } from './kernel.ts';
 import type { Solid } from './kernel.ts';
+import { rejoinLocalCut } from './localRejoin.ts';
 import { noCutSeam, partialCutSeam, planeFrame, validateCutRegion } from './plane.ts';
 import type { CutRegion, CutSide, Plane } from './types.ts';
 
@@ -33,16 +34,23 @@ export function splitLocal(kernel: ManifoldToplevel, source: Solid, plane: Plane
   validateCutRegion(plane.region);
   const halves = splitSolid(source, plane);
   const components: Manifold[] = [];
+  const bySide = new Map<number, Manifold[]>();
   const cavityPieces: Manifold[] = [];
   let result: [Manifold, Manifold] | undefined;
+  function decompose(index: number): Manifold[] {
+    const existing = bySide.get(index);
+    if (existing) return existing;
+    const pieces = halves[index].decompose();
+    components.push(...pieces);
+    bySide.set(index, pieces);
+    return pieces;
+  }
   try {
     const sides = plane.region.side === 'auto' ? [0, 1] : [plane.region.side === 'negative' ? 1 : 0];
     const candidates = sides.map((index): Candidate => {
       const candidate: Candidate = { index, detached: [], retained: [halves[1 - index]], partial: false,
         cavity: false, volume: 0, picked: new Set(), additional: [] };
-      const pieces = halves[index].decompose();
-      components.push(...pieces);
-      for (const piece of pieces) {
+      for (const piece of decompose(index)) {
         const volume = piece.volume();
         const scope = matches ? volume > 0 ? contourScope(piece, plane, originals, matches, candidate) : 'outside'
           : scopeCap(piece, plane, originals);
@@ -71,6 +79,14 @@ export function splitLocal(kernel: ManifoldToplevel, source: Solid, plane: Plane
     });
     const best = candidates.filter(({ detached, picked }) => detached.length && (!matches || picked.size === matches.length))
       .sort((a, b) => a.additional.length - b.additional.length || a.volume - b.volume)[0];
+    if ((!best || best.additional.length) && (matches || candidates.some(({ partial }) => partial))) {
+      const scoped = rejoinLocalCut(kernel, source, plane, originals, [decompose(0), decompose(1)], matches);
+      if (scoped) {
+        result = scoped.halves;
+        verifyPartition(source, result);
+        return scoped;
+      }
+    }
     if (!best) throw new Error(matches ? matches.length > 1 ? 'The picked seams do not bound a piece on this side. Choose a detach side or move the plane.'
       : lostSection : candidates.some(({ partial }) => partial) ? partialCutSeam : noCutSeam);
     if (best.additional.length) throw new ContourAttachmentError(plane, best.additional);

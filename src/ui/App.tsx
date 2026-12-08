@@ -11,7 +11,7 @@ import type { SupportConfiguration, SupportNozzle, SupportProfile, SupportStyle 
 import { centerOf, rotatedBounds, rotationMatrix, transformPoint } from '../mesh/transform.ts';
 import { RegionFields, VectorFields } from './InspectorFields.tsx';
 import type { CutAction, CutStroke, Pose, Tool } from './viewportTools.ts';
-import type { Axis, ConnectorSettings, CutJob, CutRegion, ExportFormat, FaceAnchor, Job, MeshAsset, OverhangStats, PartPose, Plane, RepairReport, ScenePart, SeamAnchor, ShapeCut, SupportStats, ThreeMfLayout, Vec2, Vec3 } from '../mesh/types.ts';
+import type { Axis, ConnectorSettings, CutJob, CutRegion, CutResult, ExportFormat, FaceAnchor, Job, MeshAsset, OverhangStats, PartPose, Plane, RepairReport, ScenePart, SeamAnchor, ShapeCut, SupportStats, ThreeMfLayout, Vec2, Vec3 } from '../mesh/types.ts';
 import { ControlTooltip, hint } from './ControlTooltip.tsx';
 import { ConnectorTools } from './ConnectorTools.tsx';
 import { ContourTools, CutMethods, CutReview, ShapeTools } from './CutTools.tsx';
@@ -61,6 +61,7 @@ const countFormat = new Intl.NumberFormat('en-US');
 const measureFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
 const durationFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const stlMillions = Math.round((MAX_MODEL_FILE_BYTES - stlBytes(0)) / (stlBytes(1) - stlBytes(0)) / 1_000_000);
+const AUTOMATIC_CUT_PREVIEW_TRIANGLES = 250_000;
 
 /** Deliver the exact worker output using the browser's native download system. */
 function download(file: File): void {
@@ -218,15 +219,19 @@ export function App() {
     kind: 'cut', plane, targets: planeTargets.map(targetOf), allowOpen: Boolean(openTarget),
     connector: requestedConnector,
   } : null, [planeReady, shapeReady, shape, active, planeDragging, plane, openTarget, planeTargets, requestedConnector]);
-  const preview = useCutPreview(cutRequest);
+  const automaticPreview = shapeMode || planeTargets.reduce((sum, target) => sum + target.asset.inspection.triangles, 0) <=
+    AUTOMATIC_CUT_PREVIEW_TRIANGLES;
+  const preview = useCutPreview(cutRequest, automaticPreview);
   const visibleParts = useMemo(() => solo && selection.length ? parts.filter(({ id, supportFor }) =>
     selection.includes(id) || Boolean(supportFor && selection.includes(supportFor))) : parts, [solo, selection, parts]);
   const surfacePick = useSurfacePick(cutter && shapeMode ? active : null, visibleParts);
   const cutIssue = preview.error ?? preview.result?.connectorIssue;
   const reviewedCut = seamPicking ? undefined : preview.result;
   const cutReady = Boolean(reviewedCut && !cutIssue);
+  const manualPreview = Boolean(!automaticPreview && cutRequest && !seamPicking && !preview.pending &&
+    !preview.stopped && !preview.attached && !preview.result && !cutIssue);
   // The guide follows the editable plane and never supplies pieces to Split.
-  const livePlane = planeReady && showPlane && !contourMode && !preview.result && !cutIssue && !preview.stopped ? plane : null;
+  const livePlane = planeReady && showPlane && !preview.result && !cutIssue && !preview.stopped ? plane : null;
   const cutGuideTargets = useMemo(() => {
     if (!livePlane) return undefined;
     const { n } = planeFrame(livePlane);
@@ -242,15 +247,14 @@ export function App() {
   const contourVisible = Boolean(contourPart && planePlaced && showPlane && tool !== 'draw' && plane.region?.snap);
   const contourTarget = useMemo(() => contourPart ? targetOf(contourPart) : null, [contourPart]);
   const contourRequest = useMemo(() => contourVisible && plane.region ? {
-    plane: { ...plane, region: plane.region }, margin: contourMargin,
+    plane: { ...(reviewedCut?.plane ?? plane), region: plane.region }, margin: contourMargin, moving: planeDragging,
     seam: cutFace?.seam,
-  } : null, [contourVisible, plane, contourMargin, cutFace?.seam]);
+  } : null, [contourVisible, plane, contourMargin, cutFace?.seam, planeDragging, reviewedCut?.plane]);
   const contour = useCutOutline(contourTarget, contourRequest);
   const checkingContour = contourVisible && !preview.result && !preview.attached && !cutIssue && !preview.stopped;
-  const cutGuideLabel = cutGuideTargets?.size ? plane.region ? 'Live seam guide' : 'Live plane guide'
-    : checkingContour
-      ? contour?.current ? contour.outline ? 'Tracked seam guide' : null : 'Updating tracked seam…'
-      : null;
+  const cutGuideLabel = contourMode ? checkingContour
+    ? contour?.outline ? 'Tracked seam guide' : 'Updating tracked seam…' : null
+    : cutGuideTargets?.size ? plane.region ? 'Live seam guide' : 'Live plane guide' : null;
   const spread = separateCut && bounds ? Math.max(requestedConnector?.depth ?? 0,
     Math.min(20, Math.max(...bounds.max.map((value, i) => value - bounds.min[i])) * 0.07)) + 1 : 0;
   const cutView = useMemo(() => reviewedCut && cutDisplay(parts, reviewedCut, spread), [parts, reviewedCut, spread]);
@@ -564,10 +568,14 @@ export function App() {
     setSeparateCut(false);
   }
 
-  /** Commit the exact worker assets on screen, including the optional peg and socket. */
+  /** Dense drafts can go directly from the live guide to a verified split. */
   function split(): void {
-    const result = preview.result;
-    if (!cutReady || !result) return;
+    if (cutReady && preview.result) applyCut(preview.result);
+    else if (manualPreview) preview.check(requestedConnector ? undefined : applyCut);
+  }
+
+  /** Commit only the worker's full-resolution, validated meshes. */
+  function applyCut(result: CutResult): boolean {
     const scene = historyRef.current.present;
     const outputs = new Map(result.results.map(({ id, pieces }) => {
       const original = scene.parts.find((part) => part.id === id)!.originalName;
@@ -578,7 +586,7 @@ export function App() {
       parts: scene.parts.flatMap((part) => outputs.get(part.id) ?? [part]), selection: ids,
       cut: { plane: result.plane, cutMs: result.cutMs, exportMs: result.exportMs, outputs: ids,
         connector: result.shape ? undefined : requestedConnector, shape: result.shape, margin: contourMargin },
-    }, result.shape ? 'shape cut' : result.plane.region ? 'local cut' : 'global cut')) return;
+    }, result.shape ? 'shape cut' : result.plane.region ? 'local cut' : 'global cut')) return false;
     setMode('model');
     setTool('move');
     setCutPick(null);
@@ -592,6 +600,7 @@ export function App() {
       notices.push('Both cut faces are capped. Some pieces still have mesh defects. Check them in your slicer before printing.');
     }
     if (notices.length) jobs.setNotice({ kind: 'info', text: notices.join(' ') });
+    return true;
   }
 
   /** Prepare a proposed repair. The source is replaced only after Apply repair. */
@@ -977,7 +986,7 @@ export function App() {
             </div>
             <Viewport parts={shownParts} selection={viewSelection} cutDisplay={cutView} quality={quality} cutter={cutter} tool={tool} snap={snap}
               cutOutline={contour?.outline} suggestedSeams={showPlane ? preview.attached?.suggestions : undefined}
-              cutGuideTargets={cutGuideTargets} liveCutGuide={Boolean(cutGuideTargets?.size || checkingContour)}
+              cutGuideTargets={cutGuideTargets} liveCutGuide={(planeDragging || preview.pending) && Boolean(cutGuideTargets?.size)}
               cutAction={cutAction} shape={cutter && shapeMode && !separateCut ? shape : null}
               connectorMarker={connectorMarker} pendingContour={contourMode && !plane.region?.snap}
               contourMargin={contourMargin} onMargin={setContourMargin} onConnector={pickConnector} onSeam={pickSeam}
@@ -1137,6 +1146,12 @@ export function App() {
                       {bounds && high > low && <input className="range" type="range" aria-label="Plane position"
                         {...hint('Move the plane through the selection along its normal.')} min={low} max={high} step={(high - low) / 1000}
                         value={Number.isFinite(plane.offset) ? plane.offset : (low + high) / 2}
+                        onPointerDown={(event) => {
+                          if (event.button !== 0) return;
+                          event.currentTarget.setPointerCapture(event.pointerId);
+                          setPlaneDragging(true);
+                        }} onPointerUp={() => setPlaneDragging(false)}
+                        onPointerCancel={() => setPlaneDragging(false)} onLostPointerCapture={() => setPlaneDragging(false)}
                         disabled={busy} onChange={(event) => editPlane({ ...plane, offset: event.target.valueAsNumber })} />}
                       <div className="field range-value">
                         <input id="cut-position" type="number" step="any" disabled={!bounds || busy} {...hint('Set the plane offset along its normal.')}
@@ -1323,13 +1338,17 @@ export function App() {
                   onClick={() => applyRepair(activeRepair)}>{activeRepair.asset.inspection.problem ? 'Apply cleanup' : 'Apply repair'}</button>
               </div> : <>
                 {cutter && !busy && cutHint && <p className="tool-note">{cutHint}</p>}
-                {cutter && preview.pending && !preview.progress && <p className="tool-note" role="status">Checking the cut preview…</p>}
+                {cutter && preview.pending && !preview.progress && <p className="tool-note" role="status">Checking the cut…</p>}
                 {cutter && preview.stopped && <button type="button" className="text-button" onClick={preview.retry}><Icon name="redo" size={15} /> Resume cut preview</button>}
                 {cutter && openTarget && !busy && cutIssue && <button type="button" className="text-button"
                   onClick={() => switchMode('model')}><Icon name="model" size={15} /> Review mesh repairs</button>}
-                <button type="button" className="button primary" disabled={cutter ? !cutReady : !canEnterCutter}
+                {manualPreview && !requestedConnector && <button type="button" className="text-button" onClick={() => preview.check()}
+                  {...hint('Check and show both full pieces before committing the cut.')}><Icon name="frame" size={15} /> Preview pieces</button>}
+                <button type="button" className="button primary" disabled={cutter ? !cutReady && !manualPreview : !canEnterCutter}
                   onClick={cutter ? split : toggleCutter}
-                  {...hint(cutter && preview.pending ? 'Wait for the highlighted preview before splitting.' : undefined)}><Icon name="cut" /> {cutter ? openTarget ? 'Cut open mesh' : 'Split model' : 'Edit cutting plane'} <Icon name="arrow" size={16} /></button>
+                  {...hint(manualPreview && !requestedConnector ? 'Validate and split the full-resolution mesh.' : undefined)}>
+                  <Icon name="cut" /> {cutter ? manualPreview && requestedConnector ? 'Preview pieces' : openTarget ? 'Cut open mesh' : 'Split model'
+                    : 'Edit cutting plane'} <Icon name="arrow" size={16} /></button>
               </>}
             </div>}
           </aside>

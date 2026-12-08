@@ -1,8 +1,8 @@
 import {
-  BufferAttribute, BufferGeometry, DoubleSide, Group, LineBasicMaterial, LineSegments, Mesh,
-  MeshBasicMaterial, Points, PointsMaterial, ShapeUtils, Vector2,
+  BufferAttribute, BufferGeometry, DoubleSide, Group, LineBasicMaterial, LineSegments, Matrix4, Mesh,
+  MeshBasicMaterial, Points, PointsMaterial, ShapeUtils, Vector2, Vector3,
 } from 'three';
-import { planeFrame, pointOnPlane } from '../mesh/plane.ts';
+import { dot, planeFrame, pointOnPlane } from '../mesh/plane.ts';
 import { outlineProblem } from '../mesh/shapeDraft.ts';
 import type { OutlinePreview } from '../mesh/contour.worker.ts';
 import type { IndexedMesh, Plane, ShapeCut, SuggestedSeam, Vec2, Vec3 } from '../mesh/types.ts';
@@ -40,6 +40,25 @@ export function addContour(group: Group, outline: OutlinePreview, showSeam: bool
   if (outline.fill) fill(group, outline.fill, outlineColor, 0.16);
   if (outline.edge) wires(group, outline.edge, outlineColor, 0.8);
   if (showSeam) wires(group, outline.seam, seamColor, 0.95);
+}
+
+/** Move cached draw geometry with the plane while the worker traces its next seam. */
+export function moveContour(group: Group, from: Plane, to: Plane | null): void {
+  const anchor = to?.region?.snap?.anchor;
+  if (!to || !anchor || from === to) {
+    group.matrix.identity();
+    group.matrixWorldNeedsUpdate = true;
+    return;
+  }
+  const at = (plane: Plane) => {
+    const { u, v, n } = planeFrame(plane);
+    const lift = plane.offset - dot(anchor, n);
+    const normal = new Vector3(...n);
+    return new Matrix4().makeBasis(new Vector3(...u), new Vector3(...v), normal)
+      .setPosition(new Vector3(...anchor).addScaledVector(normal, lift));
+  };
+  group.matrix.multiplyMatrices(at(to), at(from).invert());
+  group.matrixWorldNeedsUpdate = true;
 }
 
 export function addSuggestedSeams(group: Group, suggestions: SuggestedSeam[]): void {

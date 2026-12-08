@@ -563,7 +563,10 @@ test('local surface cut detaches an intact prong and preserves four open edges a
   assert.deepEqual(neighboringFacets(parse(Buffer.from(writeBinaryStl(wider.halves[1])))), neighboringFacets(source));
   assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, width: 2 } }), /part of a cut seam/);
   assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, u: 16 } }), /seam is open/);
-  assert.throws(() => splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, side: 'negative' } }), /part of a cut seam/);
+  const negativeSide = splitOpenSurface(kernel, source, { ...plane, region: { ...plane.region, side: 'negative' } });
+  assert.equal(negativeSide.detached, 'negative');
+  assert.deepEqual(neighboringFacets(negativeSide.halves[1]), neighboringFacets(source));
+  assert.equal(meshHealth(negativeSide.halves[0]).health.boundary, 0);
 });
 
 test('seal patches a small folded four-edge opening without moving the original vertices', () => {

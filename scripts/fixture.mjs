@@ -138,6 +138,29 @@ export function makeProngsFixture(open = false, bridge = false) {
   for (let x = 0; x < 5; x++) for (let y = 0; y < 3; y++) cells.push([x, y, 0]);
   cells.push([1, 1, 1], [3, 1, 1]);
   if (bridge) cells.push([1, 1, 2], [2, 1, 2], [3, 1, 2]);
+  return cellMesh(coordinates, cells, (cell, axis, sign, triangle) =>
+    open && cell[0] === 3 && cell[2] === 1 && sign > 0 && axis === triangle);
+}
+
+/** Three crossings at Z = 6. The middle seam separates two pieces that each wrap across the plane. */
+export function makeReturningBranchesFixture() {
+  return cellMesh([[0, 4, 10, 14, 20, 24], [0, 6], [0, 3, 13, 16]], [
+    [0, 0, 0], [1, 0, 0], [2, 0, 0], [4, 0, 0],
+    [0, 0, 1], [2, 0, 1], [4, 0, 1],
+    [2, 0, 2], [3, 0, 2], [4, 0, 2],
+  ]);
+}
+
+/** A torso with two hanging arms. Z = 8 crosses all three, but the arms join the torso only above it. */
+export function makeWaistFixture() {
+  const cells = [];
+  for (let z = 0; z < 5; z++) cells.push([2, 0, z]);
+  for (const x of [0, 4]) for (let z = 1; z < 5; z++) cells.push([x, 0, z]);
+  cells.push([1, 0, 4], [3, 0, 4]);
+  return cellMesh([[-14, -10, -5, 5, 10, 14], [-3, 3], [0, 3, 5, 10, 14, 18]], cells);
+}
+
+function cellMesh(coordinates, cells, omitted = () => false) {
   const occupied = new Set(cells.map((cell) => cell.join(',')));
   const faces = [];
   for (const cell of cells) for (let axis = 0; axis < 3; axis++) for (const sign of [-1, 1]) {
@@ -152,12 +175,9 @@ export function makeProngsFixture(open = false, bridge = false) {
       vertex[v] = coordinates[v][cell[v] + j];
       return vertex;
     });
-    const defective = open && cell[0] === 3 && cell[2] === 1 && sign > 0;
-    if (!defective || axis !== 0) faces.push([0, 1, 2].map((i) => corners[i]));
-    if (!defective || axis !== 1) faces.push([0, 2, 3].map((i) => corners[i]));
-    if (sign < 0) {
-      faces.at(-1).reverse();
-      faces.at(-2).reverse();
+    for (const [triangle, face] of [[0, [0, 1, 2]], [1, [0, 2, 3]]]) {
+      if (omitted(cell, axis, sign, triangle)) continue;
+      faces.push((sign < 0 ? face.slice().reverse() : face).map((i) => corners[i]));
     }
   }
   const bytes = Buffer.alloc(84 + faces.length * 50);

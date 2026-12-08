@@ -6,7 +6,6 @@ import { MAX_MODEL_FILE_BYTES, MODEL_FILE_LIMIT } from './budget.ts';
 import { decimal } from './asciiStl.ts';
 import { indexMesh, MeshValues } from './meshData.ts';
 import { MAX_OUTPUT_TRIANGLES, millimeterCoordinate } from './stl.ts';
-import type { ParsedStl } from './stl.ts';
 import type { IndexedMesh } from './types.ts';
 
 const PRODUCTION = 'http://schemas.microsoft.com/3dmanufacturing/production/2015/06';

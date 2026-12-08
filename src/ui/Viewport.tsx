@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AmbientLight, Box3, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, EdgesGeometry,
-  GridHelper, Group, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, MOUSE,
-  PerspectiveCamera, Points, PointsMaterial, Scene, Sphere, Vector3, WebGLRenderer,
+  AmbientLight, Box3, BufferAttribute, BufferGeometry, Color, DataTexture, DirectionalLight, DoubleSide, EdgesGeometry,
+  GridHelper, Group, LinearFilter, LineBasicMaterial, LineSegments, Mesh, MeshBasicMaterial, MeshStandardMaterial, MOUSE,
+  PerspectiveCamera, Points, PointsMaterial, RedFormat, Scene, Sphere, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { centerOf } from '../mesh/transform.ts';
 import { planeCenter, planeFrame } from '../mesh/plane.ts';
+import { CONTOUR_MASK_SIZE } from '../mesh/cutOutline.ts';
 import type { OutlinePreview } from '../mesh/contour.worker.ts';
 import { bindTools, xyzQuaternion } from './viewportTools.ts';
 import type { Pose, ToolProps } from './viewportTools.ts';
@@ -16,7 +17,7 @@ import type { CutDisplay } from './cutDisplay.ts';
 import { sceneBounds } from './scene.ts';
 import { createPlacementPreview } from './placementPreview.ts';
 import { createSurfaceOverlay, installSurfaceOverlay, previewColors, updateCutGuide, updateSurfaceOverlay } from './surfaceOverlay.ts';
-import { addConnectorMarker, addContour, addShape, addSuggestedSeams } from './cutAids.ts';
+import { addConnectorMarker, addContour, addShape, addSuggestedSeams, moveContour } from './cutAids.ts';
 import type { ConnectorMarker } from './cutAids.ts';
 
 export type Quality = 'Auto' | 'Full' | 'Fast';
@@ -31,7 +32,6 @@ type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
 type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
 type ViewState = {
-  renderer: WebGLRenderer;
   camera: PerspectiveCamera;
   controls: OrbitControls;
   gizmo: TransformControls;
@@ -41,6 +41,8 @@ type ViewState = {
   models: Group;
   parts: Map<string, ViewPart>;
   plane: Group;
+  contour: Group;
+  contourMask: DataTexture;
   placement: ReturnType<typeof createPlacementPreview> | null;
   floor: GridHelper | null;
   corners: Vector3[];
@@ -231,15 +233,19 @@ export function Viewport(props: Props) {
     const pivot = new Group();
     const models = new Group();
     const plane = new Group();
+    const contour = new Group();
+    contour.matrixAutoUpdate = false;
+    const mask = new DataTexture(null, CONTOUR_MASK_SIZE, CONTOUR_MASK_SIZE, RedFormat);
+    mask.minFilter = mask.magFilter = LinearFilter;
     const connectorGhost = new Group();
     const key = new DirectionalLight(0xfff4df, 2.5);
     const fill = new DirectionalLight(0xc7d5ee, 1.1);
     key.position.set(3, -5, 7);
     fill.position.set(-5, 5, 1);
-    scene.add(new AmbientLight(0xe0e8db, 1.15), key, fill, models, plane, connectorGhost, pivot, gizmo.getHelper());
+    scene.add(new AmbientLight(0xe0e8db, 1.15), key, fill, models, plane, contour, connectorGhost, pivot, gizmo.getHelper());
     let renderFrame: number | null = null;
     const state: ViewState = {
-      renderer, camera, controls, gizmo, pivot, models, plane, placement: null, parts: new Map(), floor: null,
+      camera, controls, gizmo, pivot, models, plane, contour, contourMask: mask, placement: null, parts: new Map(), floor: null,
       hovered: null, corners: [], orbiting: false, dragging: () => false,
       // A plane edit can update several gizmo properties together. Draw the latest state once.
       render: () => {
@@ -342,6 +348,8 @@ export function Viewport(props: Props) {
       }
       state.floor?.dispose();
       clearPlane(plane);
+      clearPlane(contour);
+      mask.dispose();
       clearPlane(connectorGhost);
       renderer.dispose();
       renderer.domElement.remove();
@@ -405,16 +413,31 @@ export function Viewport(props: Props) {
 
   useEffect(() => {
     const state = graph.current;
-    if (!state || !props.cutOutline && !props.suggestedSeams && !props.shape && !props.connectorMarker) return;
+    const outline = props.cutOutline;
+    if (!state || !outline) return;
+    addContour(state.contour, outline, !props.cutDisplay);
+    state.render();
+    return () => { clearPlane(state.contour); state.render(); };
+  }, [props.cutOutline, props.cutDisplay]);
+
+  useEffect(() => {
+    const state = graph.current;
+    if (!state || !props.cutOutline?.mask) return;
+    state.contourMask.image.data = props.cutOutline.mask.pixels;
+    state.contourMask.needsUpdate = true;
+  }, [props.cutOutline?.mask]);
+
+  useEffect(() => {
+    const state = graph.current;
+    if (!state || !props.suggestedSeams && !props.shape && !props.connectorMarker) return;
     const aids = new Group();
-    if (props.cutOutline) addContour(aids, props.cutOutline, !props.cutDisplay);
     if (props.suggestedSeams) addSuggestedSeams(aids, props.suggestedSeams);
     if (props.shape) addShape(aids, props.shape);
     if (props.connectorMarker) addConnectorMarker(aids, props.connectorMarker);
     state.models.parent?.add(aids);
     state.render();
     return () => { aids.removeFromParent(); clearPlane(aids); state.render(); };
-  }, [props.cutOutline, props.suggestedSeams, props.shape, props.connectorMarker, props.cutDisplay]);
+  }, [props.suggestedSeams, props.shape, props.connectorMarker]);
 
   useEffect(() => {
     const state = graph.current;
@@ -470,12 +493,15 @@ export function Viewport(props: Props) {
     if (!state) return;
     if (props.cutter || props.locked || props.pickingFace) state.hovered = null;
     highlight(state, props);
+    const outline = props.cutOutline;
+    if (outline) moveContour(state.contour, outline.plane, props.cutDisplay ? outline.plane : props.plane);
+    const guide = outline?.mask && { from: outline.plane, mask: outline.mask, texture: state.contourMask };
     for (const part of props.parts) {
       const view = state.parts.get(part.id);
       if (!view) continue;
       const selected = props.selection.includes(part.id);
       updateSurfaceOverlay(view.overlay, selected && !part.supportFor ? props.overhang : null);
-      updateCutGuide(view.overlay, props.cutGuideTargets?.has(part.id) ? props.plane : null);
+      updateCutGuide(view.overlay, props.cutGuideTargets?.has(part.id) ? props.plane : null, guide);
     }
     if (state.floor?.material instanceof LineBasicMaterial) {
       // Keep the plate visible through navigation and subdued behind the cutter.
@@ -515,7 +541,7 @@ export function Viewport(props: Props) {
     }
     state.render();
   }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap, props.cutterBounds,
-    props.pickingFace, props.overhang, props.cutDisplay, props.cutAction, props.pendingContour, props.cutGuideTargets, props.liveCutGuide]);
+    props.pickingFace, props.overhang, props.cutDisplay, props.cutAction, props.pendingContour, props.cutGuideTargets, props.liveCutGuide, props.cutOutline]);
 
   useEffect(() => {
     const state = graph.current;

@@ -32,6 +32,16 @@ export function matchesSection({ probes, epsilon }: SectionMatch, edges: Iterabl
   return false;
 }
 
+/** Sample the outside rim at three points, independently of cap triangulation. */
+export function sectionMatch(loop: Vec2[], epsilon: number): SectionMatch {
+  const probes = [0, 1 / 3, 2 / 3].map((fraction): Vec2 => {
+    const i = Math.floor(loop.length * fraction);
+    const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
+    return [(ax + bx) / 2, (ay + by) / 2];
+  });
+  return { probes, epsilon };
+}
+
 function sectionDistances({ positions, indices }: IndexedMesh, plane: Plane, n: Vec3, triangles?: number[]): Float64Array {
   if (!Number.isFinite(plane.offset) || !n.every(Number.isFinite)) throw new Error('Draw a valid cut line.');
   const distances = new Float64Array(positions.length / 3);
@@ -213,14 +223,8 @@ export function trackedSections(mesh: IndexedMesh, plane: Plane & { region: CutR
     const section = groups.find((group) => group.includes(rim))!;
     if (sections.includes(section)) throw new Error('Picked seams meet at this plane. Move the plane or remove an added seam.');
     sections.push(section);
-    const loop = section[0];
-    const probes = [0, 1 / 3, 2 / 3].map((fraction): Vec2 => {
-      const i = Math.floor(loop.length * fraction);
-      const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
-      return [(ax + bx) / 2, (ay + by) / 2];
-    });
     const epsilon = Math.max(0.0003, Math.max(Math.abs(plane.offset), ...pick.anchor.map(Math.abs)) * 1.2e-6);
-    return { probes, epsilon };
+    return sectionMatch(section[0], epsilon);
   });
   return { sections, matches };
 }

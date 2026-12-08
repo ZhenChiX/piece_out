@@ -1,9 +1,50 @@
 import type { ManifoldToplevel } from 'manifold-3d';
 import { projectedSeam } from './cutFaces.ts';
+import { sectionBounds } from './cutSections.ts';
 import { planeFrame, pointOnPlane } from './plane.ts';
+import type { CutFootprint } from './plane.ts';
 import type { CutOutline, Plane, Vec2 } from './types.ts';
 
 export const outlineMargin = { min: 0.05, max: 20, step: 0.05 };
+export const CONTOUR_MASK_SIZE = 160;
+export type ContourMask = { pixels: Uint8Array; bounds: CutFootprint };
+
+/** Rasterize the picked material in U/V millimeters for the GPU guide. Scanline
+ * parity preserves bores, and the display padding never enters the mask. */
+export function contourMask(loops: Vec2[][]): ContourMask {
+  const bounds: CutFootprint = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const loop of loops) {
+    const [left, bottom, right, top] = sectionBounds(loop);
+    bounds[0] = Math.min(bounds[0], left); bounds[1] = Math.min(bounds[1], bottom);
+    bounds[2] = Math.max(bounds[2], right); bounds[3] = Math.max(bounds[3], top);
+  }
+  const size = CONTOUR_MASK_SIZE;
+  const pad = Math.max(0.0001, (bounds[2] - bounds[0]) / size, (bounds[3] - bounds[1]) / size);
+  bounds[0] -= pad; bounds[1] -= pad;
+  bounds[2] += pad; bounds[3] += pad;
+  const pixels = new Uint8Array(size * size);
+  const dx = (bounds[2] - bounds[0]) / size, dy = (bounds[3] - bounds[1]) / size;
+  const crossings = Array.from({ length: size }, (): number[] => []);
+  for (const loop of loops) for (let i = 0; i < loop.length; i++) {
+    const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
+    if (ay === by) continue;
+    const first = Math.max(0, Math.ceil((Math.min(ay, by) - bounds[1]) / dy - 0.5));
+    const end = Math.min(size, Math.ceil((Math.max(ay, by) - bounds[1]) / dy - 0.5));
+    for (let row = first; row < end; row++) {
+      const y = bounds[1] + (row + 0.5) * dy;
+      crossings[row].push(ax + (bx - ax) * (y - ay) / (by - ay));
+    }
+  }
+  for (const [row, points] of crossings.entries()) {
+    points.sort((a, b) => a - b);
+    for (let i = 0; i + 1 < points.length; i += 2) {
+      const start = Math.max(0, Math.floor((points[i] - bounds[0]) / dx));
+      const end = Math.min(size, Math.ceil((points[i + 1] - bounds[0]) / dx));
+      pixels.fill(255, row * size + start, row * size + end);
+    }
+  }
+  return { bounds, pixels };
+}
 
 /** Recover ordered loops from the finished cap perimeter, including every hole and
  * disconnected seam belonging to the selected component. Coordinates are U/V mm. */

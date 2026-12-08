@@ -13,11 +13,11 @@ export function useCutOutline(target: Target | null, request: OutlineRequest | n
     if (!target) return;
     const worker = new Worker(new URL('../mesh/contour.worker.ts', import.meta.url), { type: 'module' });
     let sent: OutlineRequest | null = null, inFlight = false;
-    let seam: Float32Array | undefined;
+    let outline: OutlinePreview | undefined;
     send.current = () => {
       const draft = latest.current;
       if (!draft || inFlight || draft === sent) return;
-      seam = undefined;
+      outline = undefined;
       worker.postMessage({ kind: 'outline', request: draft } satisfies OutlineMessage);
       sent = draft;
       inFlight = true;
@@ -25,12 +25,12 @@ export function useCutOutline(target: Target | null, request: OutlineRequest | n
     worker.onmessage = ({ data }: MessageEvent<OutlineReply>) => {
       if (!sent) return;
       if (data.kind === 'seam') {
-        seam = data.seam;
-        if (!sent.seam) setResult({ target, draft: sent, outline: { seam } });
-        return;
+        outline = { plane: sent.plane, seam: data.seam, mask: data.mask };
+        if (!sent.seam) setResult({ target, draft: sent, outline });
+        if (!data.complete) return;
       }
-      if (data.kind === 'footprint' && seam) setResult({ target, draft: sent, outline: { ...data.footprint, seam } });
-      if (data.kind === 'error') setResult({ target, draft: sent, outline: seam ? { seam } : undefined, issue: data.issue });
+      if (data.kind === 'footprint' && outline) setResult({ target, draft: sent, outline: { ...outline, ...data.footprint } });
+      if (data.kind === 'error') setResult({ target, draft: sent, outline, issue: data.issue });
       inFlight = false;
       send.current?.();
     };
@@ -45,6 +45,5 @@ export function useCutOutline(target: Target | null, request: OutlineRequest | n
   useEffect(() => { send.current?.(); }, [request]);
 
   if (!request || result?.target !== target || result.draft.plane.region.snap !== request.plane.region.snap) return null;
-  const current = result.draft === request;
-  return { outline: result.outline, issue: current ? result.issue : undefined, current };
+  return { outline: result.outline, issue: result.draft === request ? result.issue : undefined };
 }

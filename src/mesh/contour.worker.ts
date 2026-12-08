@@ -1,17 +1,18 @@
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import { trackedSections } from './cutGuide.ts';
-import { contourFootprint, outlineSegments, seamLoops } from './cutOutline.ts';
+import { contourFootprint, contourMask, outlineSegments, seamLoops } from './cutOutline.ts';
+import type { ContourMask } from './cutOutline.ts';
 import { loadKernel } from './kernel.ts';
 import { createSectionIndex } from './sectionIndex.ts';
 import { readBinaryStl } from './stl.ts';
 import { rotationMatrix, transformPositions } from './transform.ts';
 import type { CutOutline, CutRegion, Plane, Target } from './types.ts';
 
-export type OutlineRequest = { plane: Plane & { region: CutRegion }; margin: number; seam?: Float32Array };
-export type OutlineReply = { kind: 'seam'; seam: Float32Array }
+export type OutlineRequest = { plane: Plane & { region: CutRegion }; margin: number; seam?: Float32Array; moving: boolean };
+export type OutlineReply = { kind: 'seam'; seam: Float32Array; mask: ContourMask; complete: boolean }
   | { kind: 'footprint'; footprint: Omit<CutOutline, 'seam'> }
   | { kind: 'error'; issue: string };
-export type OutlinePreview = Pick<CutOutline, 'seam'> & Partial<Omit<CutOutline, 'seam'>>;
+export type OutlinePreview = { plane: Plane; mask: ContourMask } & Pick<CutOutline, 'seam'> & Partial<Omit<CutOutline, 'seam'>>;
 export type OutlineMessage = { kind: 'prepare'; target: Target } | { kind: 'outline'; request: OutlineRequest };
 const worker = self as DedicatedWorkerGlobalScope;
 let prepared: ReturnType<typeof prepare> | undefined;
@@ -36,7 +37,7 @@ worker.onmessage = async ({ data }: MessageEvent<OutlineMessage>) => {
     return;
   }
   try {
-    const { plane, margin, seam } = data.request;
+    const { plane, margin, seam, moving } = data.request;
     let loops;
     if (seam) loops = seamLoops(seam, plane);
     else {
@@ -47,7 +48,10 @@ worker.onmessage = async ({ data }: MessageEvent<OutlineMessage>) => {
     if (!loops.length) throw new Error('The cut has no closed outline to expand.');
     // Draw the traced seam before offsetting and triangulating its padded footprint.
     const line = outlineSegments(plane, loops);
-    worker.postMessage({ kind: 'seam', seam: line } satisfies OutlineReply, [line.buffer] as Transferable[]);
+    const mask = contourMask(loops);
+    worker.postMessage({ kind: 'seam', seam: line, mask, complete: moving } satisfies OutlineReply,
+      [line.buffer, mask.pixels.buffer] as Transferable[]);
+    if (moving) return;
     const footprint = contourFootprint(await (kernel ??= loadKernel(wasmUrl)), plane, loops, margin);
     worker.postMessage({ kind: 'footprint', footprint } satisfies OutlineReply, [
       footprint.edge.buffer, footprint.fill.positions.buffer, footprint.fill.indices.buffer,

@@ -348,6 +348,8 @@ async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
     const offset = page.getByRole('spinbutton', { name: 'Position (mm)' });
     const split = page.getByRole('button', { name: 'Split model' });
     await offset.fill(String(position));
+    assert.ok(await page.getByRole('button', { name: 'Preview pieces' }).isVisible());
+    assert.equal(await page.getByRole('progressbar', { name: 'Mesh job progress' }).count(), 0);
     await split.click();
     await waitFor(page, page.getByTestId('download-positive'));
 
@@ -387,6 +389,7 @@ async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
       await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
       await offset.fill('2.5');
+      await page.getByRole('button', { name: 'Preview pieces' }).click();
       await page.getByRole('status').getByText('Splitting and capping full mesh…').waitFor();
       const progress = page.getByRole('progressbar', { name: 'Mesh job progress' });
       assert.ok(Number(await progress.getAttribute('value')) > 0);

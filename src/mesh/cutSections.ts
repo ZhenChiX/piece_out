@@ -36,7 +36,7 @@ export function materialSections(loops: Vec2[][]): MaterialSection[] {
     }, 0);
     return { loop, bounds: sectionBounds(loop), parent: -1, area: Math.abs(twiceArea) };
   });
-  for (const [index, ring] of rings.entries()) {
+  for (const ring of rings) {
     const [left, bottom, right, top] = ring.bounds;
     let smallest = Infinity;
     for (const [candidate, other] of rings.entries()) {
