@@ -49,7 +49,7 @@ uniform vec3 guidePositive, guideNegative, guideSeam;
 #include <color_fragment>
 if (guideMode == 1) {
   float side = dot(previewWorld, guidePlane.xyz) - guidePlane.w;
-  diffuseColor.rgb = side >= 0.0 ? guidePositive : guideNegative;
+  diffuseColor.rgb = mix(diffuseColor.rgb, side >= 0.0 ? guidePositive : guideNegative, 0.72);
 }
 `).replace('#include <opaque_fragment>', `
 ${surface ? 'outgoingLight += selectionRim * vec3(0.3, 0.8, 1.0) * pow(1.0 - abs(dot(normalize(normal), normalize(vViewPosition))), 2.5);' : ''}

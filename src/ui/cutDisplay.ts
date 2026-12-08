@@ -1,5 +1,5 @@
 import { planeFrame } from '../mesh/plane.ts';
-import type { CutPreview, CutSide, Vec3 } from '../mesh/types.ts';
+import type { CutResult, CutSide, Vec3 } from '../mesh/types.ts';
 import type { ViewportPart } from './scene.ts';
 
 export type CutDisplay = {
@@ -8,13 +8,9 @@ export type CutDisplay = {
   seams: { positions: Float32Array; translation: Vec3 }[];
 };
 
-export function cutPieceId(id: string, side: CutSide): string {
-  return 'cut-' + id + '-' + side;
-}
-
 /** Show both pieces without editing the scene. An exploded view offsets only
  * the display, measured along the preview plane's world normal. */
-export function cutDisplay(result: CutPreview, separation: number): CutDisplay {
+export function cutDisplay(result: CutResult, separation: number): CutDisplay {
   const { n } = planeFrame(result.plane);
   const replacements = new Map<string, ViewportPart[]>();
   const sides = new Map<string, CutSide>();
@@ -26,7 +22,7 @@ export function cutDisplay(result: CutPreview, separation: number): CutDisplay {
       const distance = detached ? side === detached ? sign * separation : 0 : sign * separation / 2;
       const translation = n.map((value) => value * distance) as Vec3;
       if (seam && (separation || i === 0)) seams.push({ positions: seam, translation });
-      const previewId = cutPieceId(id, side);
+      const previewId = 'cut-' + id + '-' + side;
       sides.set(previewId, side);
       return { id: previewId, asset, side, rotation: [0, 0, 0], translation };
     }));

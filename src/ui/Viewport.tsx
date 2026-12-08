@@ -12,7 +12,7 @@ import { CONTOUR_MASK_SIZE } from '../mesh/cutOutline.ts';
 import type { OutlinePreview } from '../mesh/contour.worker.ts';
 import { bindTools, xyzQuaternion } from './viewportTools.ts';
 import type { Pose, ToolProps } from './viewportTools.ts';
-import type { Bounds, Detail, DrawAsset, PartPose, Plane, Preview, SuggestedSeam, Vec3 } from '../mesh/types.ts';
+import type { Bounds, Detail, MeshAsset, PartPose, Plane, Preview, SuggestedSeam, Vec3 } from '../mesh/types.ts';
 import type { CutDisplay } from './cutDisplay.ts';
 import { sceneBounds } from './scene.ts';
 import type { ViewportPart } from './scene.ts';
@@ -28,10 +28,10 @@ const NEUTRAL = 0xa5aaa5, POSITIVE = 0xc6ad91, NEGATIVE = 0x83a59b, SELECTED = 0
 const SUPPORT = 0x82c994;
 type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; gridParts: ViewportPart[]; overhang: number | null;
   cutDisplay?: CutDisplay; cutOutline?: OutlinePreview; suggestedSeams?: SuggestedSeam[]; connectorMarker?: ConnectorMarker; pendingContour: boolean;
-  cutGuideTargets?: ReadonlySet<string>; cutGuidePlane: Plane | null; liveCutGuide: boolean; livePieces: boolean;
+  cutGuideTargets?: ReadonlySet<string>; cutGuidePlane: Plane | null; liveCutGuide: boolean; liveOutline: boolean;
   supportResults?: { pose: PartPose; missed: Vec3[] }[] };
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
-type ViewPart = { group: Group; fast: Display; full: Display; asset: DrawAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
+type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
 type ViewState = {
   camera: PerspectiveCamera;
   controls: OrbitControls;
@@ -59,7 +59,7 @@ function disposeDisplay(display: Display): void {
 
 function disposePart({ fast, full }: ViewPart): void {
   disposeDisplay(full);
-  if (fast !== full) disposeDisplay(fast);
+  disposeDisplay(fast);
 }
 
 /** Remove the old plane and its outline before drawing the current cut rectangle. */
@@ -97,15 +97,14 @@ function createView(part: ViewportPart): ViewPart {
   const { bounds } = inspection;
   const size = Math.max(...bounds.max.map((value, axis) => value - bounds.min[axis]), 0.001);
   const overlay = createSurfaceOverlay();
-  const full = display(inspection.detail ?? inspection.preview, bounds, size, overlay);
-  const fast = inspection.preview && inspection.detail ? display(inspection.preview, bounds, size, overlay) : full;
+  const full = display(inspection.detail, bounds, size, overlay);
+  const fast = display(inspection.preview, bounds, size, overlay);
   const group = new Group();
   const center = new Vector3(...centerOf(bounds));
   group.position.copy(center);
   fast.position.copy(center).negate();
   full.position.copy(center).negate();
-  group.add(full);
-  if (fast !== full) group.add(fast);
+  group.add(full, fast);
   return { group, fast, full, asset: part.asset, overlay };
 }
 
@@ -117,7 +116,7 @@ function applyQuality(state: ViewState, { parts, selection, quality, overhang, c
   const ordered = [...parts].sort((a, b) => Number(selection.includes(b.id)) - Number(selection.includes(a.id)));
   for (const part of ordered) {
     const view = state.parts.get(part.id);
-    if (!view || view.fast === view.full) continue;
+    if (!view) continue;
     const triangles = part.asset.inspection.triangles;
     const selected = selection.includes(part.id);
     const fastGuide = liveCutGuide && selected && triangles > FAST_ORBIT_TRIANGLES && view.fast instanceof Mesh;
@@ -397,11 +396,10 @@ export function Viewport(props: Props) {
     state.models.parent?.add(state.floor);
   }, [props.gridParts]);
 
-  const showPreviewSeam = !props.livePieces || !props.cutOutline;
   useEffect(() => {
     const state = graph.current;
     const seams = props.cutDisplay?.seams;
-    if (!state || !seams?.length || !showPreviewSeam) return;
+    if (!state || !seams?.length) return;
     const outline = new Group();
     const material = new LineBasicMaterial({ color: previewColors.seam, depthWrite: false, transparent: true });
     for (const { positions, translation } of seams) {
@@ -418,9 +416,9 @@ export function Viewport(props: Props) {
       for (const line of outline.children as LineSegments[]) line.geometry.dispose();
       material.dispose();
     };
-  }, [props.cutDisplay, showPreviewSeam]);
+  }, [props.cutDisplay]);
 
-  const showContourSeam = !props.cutDisplay || props.livePieces;
+  const showContourSeam = !props.cutDisplay;
   useEffect(() => {
     const state = graph.current;
     const outline = props.cutOutline;
@@ -563,8 +561,8 @@ export function Viewport(props: Props) {
     state.render();
   }, [props.frame]);
 
-  const preview = props.cutDisplay ? props.livePieces ? 'scoped-live' : 'verified'
-    : props.cutGuideTargets?.size && !props.cutGuidePlane?.region ? 'global-live' : undefined;
+  const preview = props.cutDisplay ? 'verified' : props.liveOutline ? 'outline-live'
+    : props.cutGuideTargets?.size ? (props.cutGuidePlane?.region ? 'scoped-live' : 'global-live') : undefined;
   return <div ref={host} className="viewport-canvas" data-cut-preview={preview}>
     {unavailable && <p>WebGL 2 is unavailable. Mesh tools still work.</p>}
     <svg className="cut-stroke" aria-hidden="true"><polyline ref={trace} /></svg>

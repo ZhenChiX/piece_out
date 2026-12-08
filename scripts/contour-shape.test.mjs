@@ -6,8 +6,7 @@ import { cutFace, sourceFaceIds } from '../src/mesh/cutFaces.ts';
 import { findNearbySection, suggestCutRegion, trackedSections } from '../src/mesh/cutGuide.ts';
 import { ContourAttachmentError } from '../src/mesh/contourSelection.ts';
 import { CONTOUR_MASK_SIZE, contourMask, cutOutline, seamLoops } from '../src/mesh/cutOutline.ts';
-import { CutPrecisionError, precisionCutPlanes, verifyCutStl } from '../src/mesh/cutPrecision.ts';
-import { prepareCutPreview } from '../src/mesh/cutPreview.ts';
+import { CutPrecisionError, precisionCutOutlines, precisionCutPlanes, prepareCutStl, verifyCutStl } from '../src/mesh/cutPrecision.ts';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
 import { splitOpenSurface } from '../src/mesh/openCut.ts';
@@ -16,7 +15,8 @@ import { splitShape } from '../src/mesh/shapeCut.ts';
 import { removeShapePoint, setShapeAnchor, shapeProblem } from '../src/mesh/shapeDraft.ts';
 import { readBinaryStl, weldStlOutput, writeBinaryStl } from '../src/mesh/stl.ts';
 import { planeFrame } from '../src/mesh/plane.ts';
-import { makeOpenProngsFixture, makeProngsFixture, makeReturningBranchesFixture, makeWaistFixture } from './fixture.mjs';
+import { makeFixture, makeOpenProngsFixture, makeProngsFixture, makeReturningBranchesFixture, makeWaistFixture } from './fixture.mjs';
+import { inspectStl } from './stl-evidence.mjs';
 
 const kernel = await loadKernel();
 const plane = { axis: 'Z', offset: 6 };
@@ -150,46 +150,101 @@ test('a waist seam leaves both hanging arms attached to the torso below the plan
   } finally { source.body.delete(); }
 });
 
-test('the moving waist preview tracks the same complete torso through both offsets', async () => {
-  const mesh = parse(makeWaistFixture());
-  const draw = await prepareCutPreview(kernel, 'waist', mesh, [], false);
-  const waist = { ...plane, offset: 8 };
-  const region = suggestCutRegion(mesh, waist, [[0, -3, 8]], 'auto', 'pick');
-  for (const offset of [8, 9]) {
-    const { results: [result] } = draw({ plane: { ...waist, offset, region } });
-    assert.equal(result.detached, 'negative');
-    assert.deepEqual(result.pieces.map(({ inspection }) => inspection.bounds), [
-      { min: [-14, -3, 3], max: [14, 3, 18] }, { min: [-5, -3, 0], max: [5, 3, offset] },
-    ]);
-    assert.ok(result.pieces.every((piece) => !('source' in piece)));
-  }
-});
-
-test('the indexed STL check agrees with byte decoding at a tilted contour precision collision', () => {
+test('all closed cutters recover rounded collinear facets at the requested position', () => {
   const mesh = parse(makeProngsFixture());
   const source = createSolid(kernel, mesh, true);
   const precise = { ...plane, rotation: [-5.602363, -2.339818, 147.8361], offset: 4.415415292232625 };
   const { n } = planeFrame(precise);
   const z = (precise.offset - 4 * n[0] - n[1]) / n[2];
+  const originals = sourceFaceIds(source);
   const draft = { ...precise, region: suggestCutRegion(mesh, precise, [[4, 1, z]], 'auto', 'pick') };
-  function check(draft) {
-    const { halves } = splitLocal(kernel, source, draft, sourceFaceIds(source), trackedSections(mesh, draft).matches);
+  const local = { ...draft, region: { ...draft.region, snap: undefined } };
+  const outline = { plane: precise, points: [[-15, -15], [15, -15], [15, 15], [-15, 15]], near: 0, far: 100, closed: true };
+  function contour(draft) {
+    return splitLocal(kernel, source, draft, originals, trackedSections(mesh, draft).matches).halves;
+  }
+  function check(halves, mode) {
     try {
-      for (const half of halves) {
+      const repaired = halves.map((half) => {
         const output = half.getMesh();
         const indexed = { positions: output.vertProperties, indices: output.triVerts };
-        assert.deepEqual(weldStlOutput(indexed, output.numProp).mesh, parse(encoded(half)));
-        verifyCutStl(kernel, indexed, output.numProp);
+        const rounded = weldStlOutput(indexed, output.numProp);
+        assert.deepEqual(rounded.mesh, parse(encoded(half)));
+        if (rounded.mesh.degenerate) assert.throws(() => verifyCutStl(kernel, indexed, output.numProp), CutPrecisionError);
+        const safe = prepareCutStl(kernel, indexed, output.numProp);
+        const exported = parse(writeBinaryStl(safe.mesh, safe.stride));
+        assert.deepEqual(meshHealth(exported).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });
+        assert.deepEqual(exported.bounds, rounded.mesh.bounds);
+        const accepted = createSolid(kernel, exported);
+        try { assert.ok(Math.abs(accepted.volume - half.volume()) < 1e-5, mode + ' preserves the exported volume'); }
+        finally { accepted.body.delete(); }
+        return rounded.mesh.degenerate;
+      });
+      assert.ok(repaired.includes(true), mode + ' exercises the collinear-facet repair');
+      if (mode === 'Local' || mode === 'Contour') {
+        assert.ok(halves[0].boundingBox().max[0] < 10, mode + ' detaches the picked prong only');
+        assert.equal(halves[1].boundingBox().max[2], 14, mode + ' retains the other prong at its original height');
       }
     } finally { halves.forEach((half) => half.delete()); }
   }
   try {
-    assert.throws(() => check(draft), CutPrecisionError);
+    check(splitSolid(source, precise), 'Global');
+    check(splitLocal(kernel, source, local, originals).halves, 'Local');
+    check(contour(draft), 'Contour');
+    check(splitShape(kernel, source, outline), 'Surface outline');
     const [above, below] = precisionCutPlanes(draft, 20);
-    assert.throws(() => check(above), CutPrecisionError);
+    const failed = contour(above), passed = contour(below);
+    try {
+      const prepare = (half) => {
+        const output = half.getMesh();
+        return prepareCutStl(kernel, { positions: output.vertProperties, indices: output.triVerts }, output.numProp);
+      };
+      assert.throws(() => failed.map(prepare), CutPrecisionError, 'four-use welded edges must not be accepted as repaired');
+      passed.forEach(prepare);
+    } finally { [...failed, ...passed].forEach((half) => half.delete()); }
     assert.equal(below.region, draft.region);
-    check(below);
+    for (const candidate of precisionCutOutlines(outline, 20)) {
+      assert.equal(candidate.points, outline.points);
+      assert.equal(candidate.plane, outline.plane);
+      assert.ok(Math.abs(candidate.near - outline.near) <= 0.005);
+      assert.ok(Math.abs((candidate.far - candidate.near) - 100) < 1e-10);
+    }
   } finally { source.body.delete(); }
+});
+
+test('translated dense cuts reopen with matching bounds after rounded facet and vertex collisions', () => {
+  const mesh = parse(makeFixture({ divisions: 32, curved: true, power: 3, stretch: [1.4, 1, 0.6] }));
+  const input = createSolid(kernel, mesh);
+  const rotated = input.body.rotate([11, -3, 22]);
+  const posed = rotated.translate([90, -75, 220]);
+  input.body.delete();
+  rotated.delete();
+  const draft = { ...plane, rotation: [-5.602363, -2.339818, 147.8361], offset: 201.07282360058073 };
+  const { n: normal } = planeFrame(draft);
+  try {
+    const halves = splitSolid(sourceOf(posed), draft);
+    try {
+      let encodingCollision = false;
+      let combinedVolume = 0;
+      for (const half of halves) {
+        const output = half.getMesh();
+        const indexed = { positions: output.vertProperties, indices: output.triVerts };
+        const rounded = weldStlOutput(indexed, output.numProp);
+        encodingCollision ||= rounded.mesh.degenerate && rounded.mergedVertices > 0;
+        const accepted = prepareCutStl(kernel, indexed, output.numProp);
+        const file = Buffer.from(writeBinaryStl(accepted.mesh, accepted.stride));
+        const facets = inspectStl(file, { normal, offset: draft.offset });
+        assert.equal(facets.degenerateFacets, 0);
+        assert.ok(facets.capFacets > 0);
+        assert.deepEqual(accepted.bounds, { min: facets.min, max: facets.max });
+        assert.ok(Math.abs(accepted.volume - facets.volume) < 1e-7);
+        assert.deepEqual(meshHealth(parse(file)).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });
+        combinedVolume += facets.volume;
+      }
+      assert.ok(encodingCollision);
+      assert.ok(Math.abs(combinedVolume - posed.volume()) < 0.01);
+    } finally { halves.forEach((half) => half.delete()); }
+  } finally { posed.delete(); }
 });
 
 test('picking the inner rim of a hollow part selects one material seam and preserves its bore', () => {

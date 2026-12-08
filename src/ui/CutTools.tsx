@@ -25,8 +25,8 @@ export function CutMethods({ method, canContour, canOutline, disabled, onMethod 
   </div>;
 }
 
-export function CutReview({ result, separate, onSeparate }: {
-  result: CutResult; separate: boolean; onSeparate: (value: boolean) => void;
+export function CutReview({ result, adjustment, separate, onSeparate }: {
+  result: CutResult; adjustment: number; separate: boolean; onSeparate: (value: boolean) => void;
 }) {
   const detached = result.results[0]?.detached;
   const label = (side: CutSide) => detached ? detached === side ? 'Detached' : 'Remainder' : side === 'positive' ? 'Positive' : 'Negative';
@@ -39,6 +39,7 @@ export function CutReview({ result, separate, onSeparate }: {
         {result.results.some(({ seam }) => seam?.length) && <span><i style={{ background: previewColors.seam }} /> Seam</span>}
       </p>
     </div>
+    {adjustment > 0 && <p className="tool-note">Cut adjusted by {Number(adjustment.toPrecision(2))} mm for clean STL edges.</p>}
     {result.results.some(({ partial }) => partial) && <p className="tool-note">Partially enclosed neighbors stay attached.</p>}
     {result.results.some(({ pieces }) => pieces.some(({ source }) => source.openCut)) &&
       <p className="tool-note geometry-warning">Some output meshes retain existing defects.</p>}

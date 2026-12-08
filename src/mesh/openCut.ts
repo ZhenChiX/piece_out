@@ -10,6 +10,7 @@ import { localComponents } from './localConnections.ts';
 import type { SeamConnection } from './localConnections.ts';
 import { cutFootprintScope, dot, noCutSeam, partialCutSeam, planeFrame, validateCutRegion } from './plane.ts';
 import type { CutFootprint } from './plane.ts';
+import { facetNormal } from './stl.ts';
 import type { CutRegion, CutSide, IndexedMesh, Plane, Vec3 } from './types.ts';
 
 type Edge = { from: number; to: number; paired: boolean };
@@ -17,6 +18,7 @@ type Edges = Map<string, Edge>;
 const seamError = 'The cut seam is open, crossed, or inconsistently wound. Move the plane away from damaged areas or seal the openings first.';
 const coincidentFace = 'The plane overlaps an existing face. Nudge it slightly to cut a distinct seam.';
 const enclosedShell = 'A separate shell may be enclosed by the local piece. Move the plane to include its seam or seal the mesh first.';
+const precisionError = 'The cut would create a seam defect at STL precision. Move the plane slightly to try again.';
 class LocalSeamSelectionError extends Error {}
 
 function edgeKey(from: number, to: number): string {
@@ -41,6 +43,18 @@ function clipTriangle(face: number[], side: number, distances: Float64Array, int
     if (distances[a] * distances[b] < 0) polygon.push(intersection(a, b));
   }
   return polygon;
+}
+
+/** Test the rounded fan against the source face's outward normal. */
+function positiveFan(polygon: number[], point: (id: number) => Vec3, normal: Vec3): boolean {
+  const [x, y, z] = point(polygon[0]);
+  for (let i = 1; i < polygon.length - 1; i++) {
+    const [bx, by, bz] = point(polygon[i]), [cx, cy, cz] = point(polygon[i + 1]);
+    const ux = bx - x, uy = by - y, uz = bz - z;
+    const vx = cx - x, vy = cy - y, vz = cz - z;
+    if (!(dot([uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx], normal) > 0)) return false;
+  }
+  return true;
 }
 
 /** New vertices and original vertices with zero signed distance are on the cutting plane. */
@@ -352,7 +366,7 @@ function cutLoops(positive: Edges, negative: Edges): number[][] {
     next.set(edge.to, edge.from);
     incoming.add(edge.from);
   }
-  if (!next.size || [...positive.values()].filter((edge) => !edge.paired).length !== next.size) throw new Error(seamError);
+  if ([...positive.values()].filter((edge) => !edge.paired).length !== next.size) throw new Error(seamError);
   const loops: number[][] = [];
   while (next.size) {
     const start = next.keys().next().value!;
@@ -457,6 +471,26 @@ function capRejoined(kernel: ManifoldToplevel, loops: number[][], point: (id: nu
   });
 }
 
+/** STL reimport welds identical XYZ. A new rim can hit an original vertex that was
+ * outside the exact plane, even when the rounded rim itself has no duplicates. */
+function checkRoundedSeam(loops: number[][], positions: Float32Array, distances: Float64Array,
+  rounded: (id: number) => Vec3, n: Vec3, offset: number): void {
+  const vertices = new Map<string, number>();
+  let reach = 0;
+  for (const loop of loops) for (const id of loop) {
+    const point = rounded(id), key = point.join('/');
+    if (vertices.has(key)) throw new CutPrecisionError(precisionError);
+    vertices.set(key, id);
+    reach = Math.max(reach, Math.abs(dot(point, n) - offset));
+  }
+  for (let id = 0; id < distances.length; id++) {
+    if (Math.abs(distances[id]) > reach) continue;
+    const i = id * 3;
+    const index = vertices.get(`${positions[i]}/${positions[i + 1]}/${positions[i + 2]}`);
+    if (index !== undefined && index !== id) throw new CutPrecisionError(precisionError);
+  }
+}
+
 /** Split an already cleaned, posed surface at a plane in world mm. A local region detaches
  * components with complete seams inside the rectangle. Existing defects can remain outside it. */
 export function splitOpenSurface(
@@ -492,6 +526,7 @@ export function splitOpenSurface(
     const i = (id < distances.length ? id : id - distances.length) * 3;
     return [array[i], array[i + 1], array[i + 2]];
   };
+  const rounded = (id: number): Vec3 => get(id).map(Math.fround) as Vec3;
   const matches = plane.region?.snap && trackedSections(mesh, { ...plane, region: plane.region }).matches;
   let local: ReturnType<typeof localSeams> | undefined;
   let rejoined: ReturnType<typeof rejoinSurface> = null;
@@ -503,8 +538,14 @@ export function splitOpenSurface(
       if (!(error instanceof LocalSeamSelectionError) || error.message === enclosedShell) throw error;
       failure = error;
     }
-    if (local?.additional.length || failure && (matches || failure.message === partialCutSeam)) {
-      rejoined = rejoinSurface(mesh, distances, region, u, v, intersection, get, matches);
+    // A partially covered component can carry an enclosed seam on its other
+    // side. Inspect the individual rims before accepting the one-side split.
+    if (local?.additional.length || local?.partial || failure && (matches || failure.message === partialCutSeam)) {
+      const connected = rejoinSurface(mesh, distances, region, u, v, intersection, get, matches);
+      // Keep the direct result when rejoining finds the same or fewer seams.
+      // A nearby damaged rim may be missing from the paired-loop trace.
+      if (!local || local.additional.length || connected && connected.seams.size > local.seams.size &&
+          [...local.seams].every((edge) => connected.seams.has(edge))) rejoined = connected;
     }
     if (!rejoined && failure) throw failure;
     if (!rejoined && local?.additional.length) throw new ContourAttachmentError(plane, local.additional);
@@ -512,15 +553,27 @@ export function splitOpenSurface(
   const positive = new Half(Math.ceil(indices.length / 2)), negative = new Half(Math.ceil(indices.length / 2));
   const output = [positive, negative];
   const retained = local?.side === -1 ? positive : negative;
+  function addClipped(half: Half, face: [number, number, number], side: number, seams?: Set<string>): void {
+    const polygon = clipTriangle(face, side, distances, intersection);
+    if (polygon.some((id) => id >= distances.length)) {
+      const normal = facetNormal(positions, face[0] * 3, face[1] * 3, face[2] * 3);
+      if (!positiveFan(polygon, rounded, normal)) {
+        // A clipped quad can use its other diagonal without changing the rim.
+        if (polygon.length !== 4) throw new CutPrecisionError(precisionError);
+        polygon.push(polygon.shift()!);
+        if (!positiveFan(polygon, rounded, normal)) throw new CutPrecisionError(precisionError);
+      }
+    }
+    half.addPolygon(polygon, distances, seams);
+  }
   for (let i = 0; i < indices.length; i += 3) {
     const a = indices[i], b = indices[i + 1], c = indices[i + 2];
     const x = distances[a], y = distances[b], z = distances[c];
     if (rejoined) {
       const above = rejoined.fragment(0, a, b, c), below = rejoined.fragment(1, a, b, c);
       if (above !== undefined && below !== undefined && above !== below) {
-        const face = [a, b, c];
-        output[above].addPolygon(clipTriangle(face, 1, distances, intersection), distances, rejoined.seams);
-        output[below].addPolygon(clipTriangle(face, -1, distances, intersection), distances, rejoined.seams);
+        addClipped(output[above], [a, b, c], 1, rejoined.seams);
+        addClipped(output[below], [a, b, c], -1, rejoined.seams);
       } else {
         const half = output[(above ?? below)!];
         if (!x || !y || !z) half.addPolygon([a, b, c], distances, rejoined.seams);
@@ -534,32 +587,39 @@ export function splitOpenSurface(
     else if (x < 0 && y < 0 && z < 0) negative.push(a, b, c);
     else {
       if (!x && !y && !z) throw new Error(coincidentFace);
-      const face = [a, b, c];
-      if (x > 0 || y > 0 || z > 0) positive.addPolygon(clipTriangle(face, 1, distances, intersection), distances, local?.seams);
-      if (x < 0 || y < 0 || z < 0) negative.addPolygon(clipTriangle(face, -1, distances, intersection), distances, local?.seams);
+      if (x > 0 || y > 0 || z > 0) addClipped(positive, [a, b, c], 1, local?.seams);
+      if (x < 0 || y < 0 || z < 0) addClipped(negative, [a, b, c], -1, local?.seams);
     }
   }
   if (!positive.length || !negative.length) return null;
   const loops = cutLoops(positive.edges, negative.edges);
-  // Distinct seam vertices must still be distinct after encoding the output STL.
-  const encoded = new Set<string>();
-  for (const loop of loops) for (const id of loop) {
-    const key = get(id).map(Math.fround).join('/');
-    if (encoded.has(key)) throw new CutPrecisionError('The cut joins distinct seam points at STL precision. Try moving the plane slightly.');
-    encoded.add(key);
-  }
-  const origin = get(loops[0][0]);
-  // Y's preset U/V pair is left-handed. The negative cap must face +N.
-  const direction = plane.axis === 'Y' ? -1 : 1;
-  const inPlane = (id: number): Vec2 => {
-    const [x, y, z] = get(id);
-    const p: Vec3 = [x - origin[0], y - origin[1], z - origin[2]];
-    return [dot(p, u), direction * dot(p, v)];
-  };
-  const triangles = (rejoined ? capRejoined : capLoops)(kernel, loops, inPlane, negative.edges);
-  for (const [a, b, c] of triangles) {
-    negative.push(a, b, c);
-    positive.push(a, c, b);
+  if (loops.length) {
+    checkRoundedSeam(loops, positions, distances, rounded, n, plane.offset);
+    const origin = get(loops[0][0]);
+    // Y's preset U/V pair is left-handed. The negative cap must face +N.
+    const direction = plane.axis === 'Y' ? -1 : 1;
+    const project = ([x, y, z]: Vec3): Vec2 => {
+      const p: Vec3 = [x - origin[0], y - origin[1], z - origin[2]];
+      return [dot(p, u), direction * dot(p, v)];
+    };
+    const cap = rejoined ? capRejoined : capLoops;
+    const precise = (id: number) => project(get(id));
+    checkContours(loops.map((loop) => loop.map(precise)));
+    let triangles;
+    try {
+      triangles = cap(kernel, loops, (id) => project(rounded(id)), negative.edges);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== seamError) throw error;
+      // Recovery applies only when the exact topology could be capped.
+      cap(kernel, loops, precise, negative.edges);
+      throw new CutPrecisionError(precisionError);
+    }
+    for (const [a, b, c] of triangles) {
+      negative.push(a, b, c);
+      positive.push(a, c, b);
+    }
+  } else if (plane.region) {
+    throw new Error(noCutSeam);
   }
   const combined = new Float32Array(positions.length + extra.length);
   combined.set(positions);

@@ -26,11 +26,11 @@ import type { SupportPlacement } from './SupportTools.tsx';
 import { Viewport } from './Viewport.tsx';
 import type { Quality } from './Viewport.tsx';
 import {
-  cleanNumber, commitScene, emptyScene, exportableParts, fitPlane, fitRegion, initialHistory, newPart,
+  cleanNumber, commitScene, cutFitsScene, emptyScene, exportableParts, fitPlane, fitRegion, initialHistory, newPart,
   restoreScene, sceneBounds, targetOf,
 } from './scene.ts';
 import type { Scene, ViewportPart } from './scene.ts';
-import { cutDisplay, cutPieceId } from './cutDisplay.ts';
+import { cutDisplay } from './cutDisplay.ts';
 import { useCutPreview } from './useCutPreview.ts';
 import { useCutOutline } from './useCutOutline.ts';
 import { useMeshJobs } from './useMeshJobs.ts';
@@ -80,7 +80,7 @@ function quantity(count: number, label: string): string {
 /** Show separate topology counts when the closed-solid check fails. */
 function Health({ asset }: { asset: MeshAsset }) {
   const { problem, health } = asset.inspection;
-  const status = asset.source.openCut ? 'Mesh defects remain · cut face capped' : problem ?? 'Closed mesh · ready to cut';
+  const status = asset.source.openCut ? 'Mesh defects remain after cutting' : problem ?? 'Closed mesh · ready to cut';
   return <>
     <p className={problem ? 'geometry-warning' : 'geometry-ready'}>{status}</p>
     {problem && health && <p className="tool-note">
@@ -222,31 +222,25 @@ export function App() {
   const visibleParts = useMemo(() => solo && selection.length ? parts.filter(({ id, supportFor }) =>
     selection.includes(id) || Boolean(supportFor && selection.includes(supportFor))) : parts, [solo, selection, parts]);
   const surfacePick = useSurfacePick(cutter && shapeMode ? active : null, visibleParts);
-  const cutIssue = preview.error ?? preview.result?.connectorIssue;
-  const reviewedCut = seamPicking ? undefined : preview.result;
-  const cutReady = Boolean(reviewedCut && !cutIssue && !planeDragging);
-  const detached = reviewedCut?.results[0]?.detached;
-  const cutFace = reviewedCut?.results[0];
-  const connectorFit = reviewedCut?.connectorFit;
-  const scopedPart = shapeMode ? active : plane.region && canLocal ? planeTargets[0] : null;
-  const scopedTarget = useMemo(() => cutter && scopedPart ? targetOf(scopedPart) : null, [cutter, scopedPart]);
+  const cutFits = useMemo(() => !preview.result || cutFitsScene(parts, preview.result), [parts, preview.result]);
+  const cutIssue = preview.error ?? preview.result?.connectorIssue ??
+    (!cutFits ? 'The cut pieces would exceed the scene memory budget. Remove another large model first.' : undefined);
+  const reviewedCut = seamPicking || cutIssue ? undefined : preview.result;
+  const cutReady = Boolean(reviewedCut && !planeDragging);
+  const acceptedPlane = reviewedCut?.plane ?? plane;
+  const acceptedShape = reviewedCut?.shape ?? shape;
+  const detached = preview.result?.results[0]?.detached;
+  const cutFace = preview.result?.results[0];
+  const connectorFit = preview.result?.connectorFit;
+  const scopedTarget = useMemo(() => cutter && contourMode && active ? targetOf(active) : null, [cutter, contourMode, active]);
   const contourVisible = Boolean(scopedTarget && contourMode && planePlaced && showPlane && tool !== 'draw' && plane.region?.snap);
   const outlineRequest = useMemo(() => contourVisible && plane.region ? {
-    plane: { ...(reviewedCut?.plane ?? plane), region: plane.region }, margin: contourMargin, moving: planeDragging,
-    seam: cutFace?.seam,
-  } : undefined, [contourVisible, plane, contourMargin, cutFace?.seam, planeDragging, reviewedCut?.plane]);
-  const scopedDraft = useMemo(() => {
-    if (!scopedTarget || seamPicking) return;
-    if (shapeReady && shape) return { plane: shape.plane, shape };
-    if (planeReady && plane.region) return { plane };
-  }, [scopedTarget, seamPicking, shapeReady, shape, planeReady, plane]);
-  const guideRequest = useMemo(() => outlineRequest || scopedDraft ? { outline: outlineRequest, draft: scopedDraft } : null,
-    [outlineRequest, scopedDraft]);
-  const contour = useCutOutline(scopedTarget, guideRequest, Boolean(openTarget), reviewedCut);
-  const draftPieces = !cutIssue && !preview.attached ? contour.pieces : undefined;
-  const visibleCut = reviewedCut ?? draftPieces;
-  // Local colors come from connected pieces. The narrow guide follows the
-  // latest plane while those display meshes are being refreshed.
+    plane: { ...acceptedPlane, region: plane.region }, margin: contourMargin, moving: planeDragging,
+    seam: reviewedCut?.results[0]?.seam,
+  } : undefined, [contourVisible, plane.region, acceptedPlane, contourMargin, planeDragging, reviewedCut]);
+  const contour = useCutOutline(scopedTarget, outlineRequest);
+  // Motion uses guide colors on the original surface. Verified piece colors
+  // come from the exact assets that Split will apply.
   const livePlane = planeReady && !reviewedCut && !cutIssue && !preview.attached ? plane : null;
   const cutGuideTargets = useMemo(() => {
     if (!livePlane) return undefined;
@@ -254,22 +248,24 @@ export function App() {
     return new Set(planeTargets.filter(({ asset, rotation, translation }) => {
       const [min, max] = projectedRange(rotatedBounds(asset.inspection.bounds, rotation, translation), n);
       return min < livePlane.offset && livePlane.offset < max;
-    }).flatMap(({ id }) => visibleCut ? [cutPieceId(id, 'positive'), cutPieceId(id, 'negative')] : [id]));
-  }, [livePlane, planeTargets, visibleCut]);
-  const cutGuideLabel = reviewedCut ? null : draftPieces ? 'Live cut preview' : contourVisible && livePlane
-    ? contour.outline ? 'Tracked seam guide' : 'Updating tracked seam…'
-    : cutGuideTargets?.size ? plane.region ? 'Live seam guide' : 'Live cut preview' : null;
-  const spread = separateCut && bounds ? Math.max(requestedConnector?.depth ?? 0,
+    }).map(({ id }) => id));
+  }, [livePlane, planeTargets]);
+  const liveOutline = Boolean(shapeReady && !reviewedCut && !cutIssue);
+  const cutGuideLabel = cutGuideTargets?.size || liveOutline
+    ? seamPicking ? 'Cut guide · pick a seam' : preview.stopped ? 'Cut guide · validation paused' : 'Cut guide · checking pieces' : null;
+  const spread = separateCut && bounds && reviewedCut ? Math.max(requestedConnector?.depth ?? 0,
     Math.min(20, Math.max(...bounds.max.map((value, i) => value - bounds.min[i])) * 0.07)) + 1 : 0;
-  const cutView = useMemo(() => visibleCut && cutDisplay(visibleCut, spread), [visibleCut, spread]);
+  const cutView = useMemo(() => reviewedCut && cutDisplay(reviewedCut, spread), [reviewedCut, spread]);
+  const cutAdjustment = reviewedCut?.shape && shape ? Math.max(Math.abs(reviewedCut.shape.near - shape.near), Math.abs(reviewedCut.shape.far - shape.far))
+    : reviewedCut ? Math.abs(reviewedCut.plane.offset - plane.offset) : 0;
   const connectorOrigin = cutFace?.connectorOrigin;
   const connectorMarker = useMemo<ConnectorMarker | undefined>(() => {
     if (!requestedConnector || !connectorOrigin || separateCut || shapeMode) return;
     const settings = connectorFit?.settings ?? requestedConnector;
     if (settings.placement === 'auto' && !connectorFit) return;
-    return { plane, uv: [connectorOrigin[0] + settings.u, connectorOrigin[1] + settings.v], width: settings.diameter,
+    return { plane: preview.result?.plane ?? plane, uv: [connectorOrigin[0] + settings.u, connectorOrigin[1] + settings.v], width: settings.diameter,
       square: settings.shape === 'square', valid: Boolean(connectorFit) };
-  }, [requestedConnector, connectorOrigin, separateCut, shapeMode, connectorFit, plane]);
+  }, [requestedConnector, connectorOrigin, separateCut, shapeMode, connectorFit, preview.result, plane]);
   const canExport = exportable.length > 0;
   const threeMfTooLarge = exportFormat === '3mf' && exportable.reduce((sum, part) =>
     sum + part.asset.inspection.triangles, 0) > MAX_OUTPUT_TRIANGLES;
@@ -573,7 +569,7 @@ export function App() {
   }
 
   function split(): void {
-    if (cutReady && preview.result) applyCut(preview.result);
+    if (cutReady && reviewedCut) applyCut(reviewedCut);
   }
 
   /** Commit only the worker's full-resolution, validated meshes. */
@@ -596,10 +592,9 @@ export function App() {
     setShape(null);
     if (exportPanel.current) exportPanel.current.open = true;
     const notices: string[] = [];
-    const move = Math.abs(result.plane.offset - plane.offset);
-    if (move) notices.push(`The cut shifted ${Number(move.toPrecision(2))} mm to resolve an STL precision collision.`);
+    if (cutAdjustment) notices.push(`The cut shifted ${Number(cutAdjustment.toPrecision(2))} mm to resolve an STL precision collision.`);
     if (result.results.some(({ pieces }) => pieces.some(({ source }) => source.openCut))) {
-      notices.push('Both cut faces are capped. Some pieces still have mesh defects. Check them in your slicer before printing.');
+      notices.push('Some cut pieces retain existing mesh defects. Check them in your slicer before printing.');
     }
     if (notices.length) jobs.setNotice({ kind: 'info', text: notices.join(' ') });
   }
@@ -990,8 +985,8 @@ export function App() {
               cutOutline={contour.outline} suggestedSeams={showPlane ? preview.attached?.suggestions : undefined}
               cutGuideTargets={cutGuideTargets} cutGuidePlane={livePlane}
               liveCutGuide={Boolean(livePlane && (planeDragging || preview.pending || preview.stopped))}
-              livePieces={Boolean(draftPieces && !reviewedCut)}
-              cutAction={cutAction} shape={cutter && shapeMode && !separateCut ? shape : null}
+              liveOutline={liveOutline}
+              cutAction={cutAction} shape={cutter && shapeMode && !separateCut ? acceptedShape : null}
               connectorMarker={connectorMarker} pendingContour={contourMode && !plane.region?.snap}
               contourMargin={contourMargin} onMargin={setContourMargin} onConnector={pickConnector} onSeam={pickSeam}
               onShape={editShape} onCloseShape={closeShape} surfaceStatus={surfacePick.status} pickSurface={surfacePick.pick}
@@ -999,7 +994,7 @@ export function App() {
                 text: reason === 'occluded' ? 'Another part covers that point. Orbit the model or use Solo.'
                   : reason === 'background' ? 'Click the selected model’s visible surface.'
                     : 'Surface picking is unavailable. Check the outline panel and try again.' })}
-              locked={editingLocked || Boolean(activeRepair)} plane={cutter && !shapeMode && planePlaced && (showPlane || cutPick === 'connector') && tool !== 'draw' ? plane : null}
+              locked={editingLocked || Boolean(activeRepair)} plane={cutter && !shapeMode && planePlaced && (showPlane || cutPick === 'connector') && tool !== 'draw' ? acceptedPlane : null}
               overhang={support && showOverhangs && !pickingFace && !activeRepair ? overhangAngle : null}
               supportResults={supportReview?.results}
               frame={frame} cutterBounds={bounds} pickingFace={pickingFace} onFace={placeParts} onSelect={select} onPose={(poses) => applyPoses(poses, tool === 'rotate' ? 'rotate parts' : 'move parts')}
@@ -1189,7 +1184,7 @@ export function App() {
                   onToggle={(enabled) => { setAddConnector(enabled); setSeparateCut(enabled && connectorSettings.placement === 'auto'); setCutPick(null); }}
                   onChange={setConnectorSettings} onPlacement={changeConnectorPlacement}
                   onPick={() => { setCutPick(cutPick === 'connector' ? null : 'connector'); setSeparateCut(false); }} />}
-              {reviewedCut && <CutReview result={reviewedCut} separate={separateCut}
+              {reviewedCut && <CutReview result={reviewedCut} adjustment={cutAdjustment} separate={separateCut}
                 onSeparate={(value) => { setSeparateCut(value); if (value && cutPick === 'connector') setCutPick(null); }} />}
               {!shapeMode && planePlaced && tool !== 'draw' &&
                 <details className="cut-precision" open={precisionOpen} onToggle={(event) => setPrecisionOpen(event.currentTarget.open)}>

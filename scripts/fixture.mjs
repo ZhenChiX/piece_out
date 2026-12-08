@@ -160,6 +160,20 @@ export function makeWaistFixture() {
   return cellMesh([[-14, -10, -5, 5, 10, 14], [-3, 3], [0, 3, 5, 10, 14, 18]], cells);
 }
 
+/** Two tips on opposite sides of Z = 6. The right stem reconnects their main body
+ * outside the rectangle enclosing the two tip seams. */
+export function makeOpposingTipsFixture(open = false) {
+  const cells = [[3, 0, 3]];
+  for (let z = 0; z < 4; z++) {
+    cells.push([4, 0, z]);
+    if (z < 3) cells.push([0, 0, z]);
+    if (z >= 2) cells.push([2, 0, z]);
+  }
+  for (let x = 0; x < 5; x++) cells.push([x, 1, 0]);
+  return cellMesh([[0, 4, 10, 14, 20, 24], [0, 6, 10], [0, 2.5, 3, 13, 16]], cells,
+    ([x, y, z], axis, sign, triangle) => open && x === 4 && y === 0 && z === 3 && axis === 0 && sign > 0 && triangle === 0);
+}
+
 function cellMesh(coordinates, cells, omitted = () => false) {
   const occupied = new Set(cells.map((cell) => cell.join(',')));
   const faces = [];

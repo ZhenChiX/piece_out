@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { productionFixture } from './production-fixture.mjs';
 import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
+import { observeCutPreviews } from './cut-preview-evidence.mjs';
 import { makeFixture, makeOpenProngsFixture, makeStitchFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 import { openPanel } from './editor-interactions.mjs';
@@ -23,6 +24,7 @@ async function open(page, name, buffer) {
 /** Exercise the repair failure through the viewport, worker, undo, cut, and format picker. */
 export async function milestoneWorkflow(page, downloadPieces) {
   page.setDefaultTimeout(20_000);
+  const applyPreview = await observeCutPreviews(page);
   const button = (name) => page.getByRole('button', { name, exact: true });
   const list = page.getByRole('list', { name: 'Scene parts' });
   const row = (name) => list.getByRole('button', { name });
@@ -176,15 +178,20 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await button('X').click();
   await page.getByRole('alert').getByText(/cut seam is open/).waitFor();
   assert.ok(await button('Cut open mesh').isDisabled());
+  assert.equal(await page.locator('[data-cut-preview="verified"]').count(), 0);
   assert.equal(await row(/^open-cube\.stl/).count(), 1);
   await button('Z').click();
   await page.getByRole('spinbutton', { name: 'Position (mm)' }).fill('1.25');
-  await button('Cut open mesh').click();
+  const openGlobal = await applyPreview(button('Cut open mesh'));
   const positive = await save(page, page.getByTestId('download-positive'));
   const negative = await save(page, page.getByTestId('download-negative'));
   const cutPlane = { axis: 2, offset: 1.25 };
-  const pos = inspectStl(await readFile(await positive.path()), { ...cutPlane, topology: false });
-  const neg = inspectStl(await readFile(await negative.path()), cutPlane);
+  const positiveBytes = await readFile(await positive.path());
+  const negativeBytes = await readFile(await negative.path());
+  openGlobal.check('positive', positiveBytes);
+  openGlobal.check('negative', negativeBytes);
+  const pos = inspectStl(positiveBytes, { ...cutPlane, topology: false });
+  const neg = inspectStl(negativeBytes, cutPlane);
   assert.ok(pos.capFacets > 0 && pos.capFacets === neg.capFacets);
   assert.equal(pos.min[2], 1.25);
   await positive.delete();
@@ -233,12 +240,17 @@ export async function milestoneWorkflow(page, downloadPieces) {
     await input.fill(value);
     await input.press('Enter');
   }
-  await button('Cut open mesh').click();
+  const openLocal = await applyPreview(button('Cut open mesh'));
   const detached = await save(page, page.getByTestId('download-positive'));
-  const geometry = inspectStl(await readFile(await detached.path()), { axis: 2, offset: 6 });
+  const retained = await save(page, page.getByTestId('download-negative'));
+  const detachedBytes = await readFile(await detached.path());
+  openLocal.check('positive', detachedBytes);
+  openLocal.check('negative', await readFile(await retained.path()));
+  const geometry = inspectStl(detachedBytes, { axis: 2, offset: 6 });
   assert.ok(Math.abs(geometry.volume - 192) < 1e-8);
   assert.ok(geometry.capFacets > 0);
   await detached.delete();
+  await retained.delete();
   await row(/^open-prongs-negative\.stl/).click();
   await page.getByText('0 zero-area faces · 4 open edges · 0 non-manifold or misoriented edges').waitFor();
   await button('Undo').click();

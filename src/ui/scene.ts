@@ -2,9 +2,9 @@ import { assetBytes, HISTORY_BYTES, HISTORY_STEPS, SCENE_BYTES } from '../mesh/b
 import { modelStem } from '../mesh/modelFiles.ts';
 import { rotatedBounds } from '../mesh/transform.ts';
 import { planeFrame, projectedRange } from '../mesh/plane.ts';
-import type { Axis, Bounds, ConnectorSettings, CutRegion, DrawAsset, MeshAsset, Plane, ScenePart, ShapeCut, Target, Vec3 } from '../mesh/types.ts';
+import type { Axis, Bounds, ConnectorSettings, CutRegion, CutResult, MeshAsset, Plane, ScenePart, ShapeCut, Target, Vec3 } from '../mesh/types.ts';
 
-export type ViewportPart = Pick<ScenePart, 'id' | 'rotation' | 'translation' | 'side' | 'supportFor'> & { asset: DrawAsset };
+export type ViewportPart = Pick<ScenePart, 'id' | 'rotation' | 'translation' | 'side' | 'supportFor' | 'asset'>;
 
 export type CutSummary = { plane: Plane; cutMs: number; exportMs: number; outputs: string[];
   connector?: ConnectorSettings; shape?: ShapeCut; margin?: number };
@@ -20,6 +20,14 @@ export const initialHistory: History = { past: [], present: emptyScene, future: 
 function estimatedBytes(scenes: Scene[]): number {
   const assets = new Set<MeshAsset>(scenes.flatMap(({ parts }) => parts.map(({ asset }) => asset)));
   return [...assets].reduce((sum, asset) => sum + assetBytes(asset), 0);
+}
+
+/** A verified cut must also fit beside the parts it leaves in the scene. */
+export function cutFitsScene(parts: ScenePart[], cut: CutResult): boolean {
+  const replaced = new Set(cut.results.map(({ id }) => id));
+  const assets = new Set(parts.filter(({ id, supportFor }) => !replaced.has(id) && !replaced.has(supportFor ?? '')).map(({ asset }) => asset));
+  for (const { pieces } of cut.results) for (const piece of pieces) assets.add(piece);
+  return [...assets].reduce((sum, asset) => sum + assetBytes(asset), 0) <= SCENE_BYTES;
 }
 
 /** Commit atomically and evict the oldest history under either retention limit. */
