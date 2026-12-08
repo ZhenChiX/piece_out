@@ -44,7 +44,9 @@ STL and 3MF uploads use a 300 MB file limit, roughly six million triangles for b
 
 **Place face** groups broad flat surfaces into single targets. For curved, recessed, or sculpted areas, choose a plane on the translucent envelope. The plane can span a gap between high points. The part rotates to the previewed normal, then touches the plate at its lowest full-resolution vertex. The envelope is a viewing aid. Placement changes the pose and can be undone.
 
-The arrow-shaped **Model**, **Cutter**, and **Support** tabs follow the usual preparation order from left to right. In Model, **Scene**, **Part inspector**, **Transform**, and **Export parts** start expanded when available. Click their headings to make room. **Units** opens the import settings beside the file controls. In Support, nozzle, placement, preview, and review are at the top of the dock. Hover over or focus the exclamation icon for the prototype note. The export panel opens when the selection has applied supports. **Advanced settings** keeps tuning controls in a single expandable group.
+The arrow-shaped **Model**, **Cutter**, and **Support** tabs show their shortcuts **M**, **C**, and **T**. The tab color marks the active workspace, and an underline shows keyboard focus. Hover over the **!** in Support or focus the tab for the prototype note. The same note is available on the icon at the top of the Support panel.
+
+In Model, **Scene**, **Part inspector**, **Transform**, and **Export parts** start expanded when available. Click their headings to make room. **Units** opens the import settings beside the file controls. In Support, nozzle, placement, preview, and review are at the top of the dock. The export panel opens when the selection has applied supports. **Advanced settings** keeps tuning controls in a single expandable group.
 
 The scene list grows with its parts. On desktop, the dock scrolls only when the open panels exceed its height. Drag the divider or use its arrow keys to resize it. **Shortcuts** starts open in desktop windows and shows every available shortcut in columns. In narrow or short windows, the tools and the expanded shortcuts flow below the canvas.
 

@@ -20,7 +20,7 @@ import type { ConnectorMarker } from './cutAids.ts';
 import { Icon } from './Icon.tsx';
 import { WorkflowGuide } from './WorkflowGuide.tsx';
 import { Shortcuts } from './Shortcuts.tsx';
-import { SupportTools } from './SupportTools.tsx';
+import { supportPrototypeNote, SupportTools } from './SupportTools.tsx';
 import { ExportTools } from './ExportTools.tsx';
 import type { SupportPlacement } from './SupportTools.tsx';
 import { Viewport } from './Viewport.tsx';
@@ -945,13 +945,20 @@ export function App() {
             }}
             onDrop={dropFile}>
             <div className="viewport-top">
-              <div className="focus-modes" role="group" aria-label="Mouse focus">
-                <button type="button" data-mode="model" aria-pressed={mode === 'model'} disabled={editingLocked}
-                  {...hint('Select, move, and inspect model parts. Shortcut M.')} onClick={() => switchMode('model')}><Icon name="model" size={16} /> Model</button>
-                <button type="button" data-mode="cutter" aria-pressed={cutter} disabled={!canEnterCutter}
-                  {...hint('Set up a cutting plane for the selected models. Shortcut C.')} onClick={toggleCutter}><Icon name="cut" size={16} /> Cutter</button>
-                <button type="button" data-mode="support" aria-pressed={support} disabled={editingLocked}
-                  {...hint('Inspect overhangs and prepare support trees. Shortcut T.')} onClick={() => switchMode('support')}><Icon name="support" size={16} /> Support</button>
+              <div className="focus-modes" role="group" aria-label="Editor workspaces">
+                <button type="button" data-mode="model" aria-pressed={mode === 'model'} aria-keyshortcuts="M" disabled={editingLocked}
+                  {...hint('Select, move, and inspect model parts.')} onClick={() => switchMode('model')}>
+                  <Icon name="model" size={16} /><span className="mode-label">Model</span><kbd aria-hidden="true">M</kbd>
+                </button>
+                <button type="button" data-mode="cutter" aria-pressed={cutter} aria-keyshortcuts="C" disabled={!canEnterCutter}
+                  {...hint('Set up a cutting plane for the selected models.')} onClick={toggleCutter}>
+                  <Icon name="cut" size={16} /><span className="mode-label">Cutter</span><kbd aria-hidden="true">C</kbd>
+                </button>
+                <button type="button" data-mode="support" aria-pressed={support} aria-keyshortcuts="T" disabled={editingLocked}
+                  {...hint(supportPrototypeNote)} onClick={() => switchMode('support')}>
+                  <Icon name="support" size={16} /><span className="mode-label">Support</span>
+                  <kbd aria-hidden="true">T</kbd><span className="support-tab-alert"><Icon name="alert" size={15} /></span>
+                </button>
               </div>
               <div className="view-actions">
                 <button type="button" className="icon-button" aria-label="Show export options" {...hint('Open the download controls for the selected parts.')}

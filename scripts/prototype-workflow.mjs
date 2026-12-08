@@ -14,13 +14,16 @@ export async function prototypeWorkflow(page) {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const file = page.getByLabel('Model file', { exact: true });
   const parts = page.getByRole('list', { name: 'Scene parts' });
+  const tooltip = page.getByRole('tooltip');
   await file.setInputFiles({ name: 'floating.stl', mimeType: 'model/stl', buffer: makeFixture({ center: [0, 0, 21] }) });
   await page.getByText('Closed mesh · ready to cut').waitFor();
 
+  await button('Support').locator('.support-tab-alert').hover();
+  await tooltip.getByText(/experimental prototype/).waitFor();
   await page.keyboard.press('t');
   assert.equal(await button('Support').getAttribute('aria-pressed'), 'true');
   await page.getByRole('img', { name: 'Support prototype' }).hover();
-  await page.getByRole('tooltip').getByText(/experimental prototype/).waitFor();
+  await tooltip.getByText(/experimental prototype/).waitFor();
   await page.mouse.move(1, 1);
   const highlighted = page.getByRole('checkbox', { name: 'Show overhangs' });
   assert.ok(await highlighted.isChecked());
@@ -101,7 +104,6 @@ export async function prototypeWorkflow(page) {
   const fine = nozzle.getByRole('button', { name: '0.2 mm' });
   const standard = nozzle.getByRole('button', { name: '0.4 mm' });
   const advanced = page.locator('.support-advanced > summary');
-  const tooltip = page.getByRole('tooltip');
   await fine.hover();
   await tooltip.getByText(/smaller tips and closer contact spacing/).waitFor();
   assert.match(await fine.getAttribute('aria-description'), /closer contact spacing/);

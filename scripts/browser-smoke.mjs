@@ -201,8 +201,17 @@ async function smoke(browser, origin) {
     await page.getByText('Scene is empty').waitFor();
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     assert.equal(await parts.getByRole('listitem').count(), 2);
-    await page.setViewportSize({ width: 390, height: 844 });
+    await parts.getByRole('button').first().click();
+    await page.setViewportSize({ width: 320, height: 844 });
     await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, null, { timeout: 5_000 });
+    assert.ok(await page.getByRole('group', { name: 'Editor workspaces' }).evaluate((tabs) => {
+      const controls = tabs.nextElementSibling.getBoundingClientRect();
+      const palette = document.querySelector('.tool-palette').getBoundingClientRect();
+      const canvas = document.querySelector('canvas').getBoundingClientRect();
+      return tabs.getBoundingClientRect().bottom <= controls.top &&
+        [...tabs.querySelectorAll('kbd, .support-tab-alert')].every((mark) => mark.getBoundingClientRect().width > 0) &&
+        canvas.top >= controls.bottom && palette.top >= canvas.top;
+    }), 'workspace labels and keycaps fit above the view controls at 320 px');
   });
   await inWorkspace(browser, origin, '/piece_out/', async (page) => {
     const file = page.getByLabel('Model file', { exact: true });

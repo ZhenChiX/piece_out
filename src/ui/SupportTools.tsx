@@ -9,6 +9,7 @@ import { previewColors } from './surfaceOverlay.ts';
 import './supportTools.css';
 
 export type SupportPlacement = 'automatic' | 'manual';
+export const supportPrototypeNote = 'Support generation is an experimental prototype. Check the resulting supports in your slicer before printing.';
 
 type Props = {
   placement: SupportPlacement;
@@ -90,7 +91,7 @@ export function SupportTools({
       <header className="support-heading">
         <h2 id="support-heading" className="panel-title"><Icon name="support" /> Support preparation</h2>
         <span className="support-prototype" role="img" tabIndex={0} aria-label="Support prototype"
-          {...hint('Support generation is an experimental prototype. Check the resulting supports in your slicer before printing.')}>
+          {...hint(supportPrototypeNote)}>
           <Icon name="alert" size={18} />
         </span>
       </header>

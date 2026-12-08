@@ -102,6 +102,29 @@ export async function editorInteractions(page, downloadPieces) {
   const cube = makeFixture();
   await page.getByLabel('Model file').setInputFiles({ name: 'original.stl', mimeType: 'model/stl', buffer: cube });
   await page.getByText('Closed mesh · ready to cut').waitFor();
+
+  const workspaces = group('Editor workspaces');
+  for (const [name, key] of [['Model', 'M'], ['Cutter', 'C'], ['Support', 'T']]) {
+    const tab = workspaces.getByRole('button', { name, exact: true });
+    assert.equal(await tab.getAttribute('aria-keyshortcuts'), key);
+    assert.ok(await tab.getByText(key, { exact: true }).isVisible());
+  }
+  await button('Model').click();
+  await page.mouse.move(1, 1);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('c');
+  assert.equal(await button('Cutter').getAttribute('aria-pressed'), 'true');
+  assert.equal(await button('Support').getAttribute('aria-pressed'), 'false');
+  assert.ok(await button('Support').evaluate((tab) => tab.matches(':focus-visible') &&
+    getComputedStyle(tab).outlineStyle === 'none' &&
+    getComputedStyle(tab.querySelector('.mode-label')).textDecorationLine === 'underline'),
+    'keyboard focus uses the label underline');
+  await page.keyboard.press('t');
+  assert.equal(await button('Support').getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('m');
+  assert.equal(await button('Model').getAttribute('aria-pressed'), 'true');
+
   await page.getByLabel('Part name').fill('Housing');
   await page.getByLabel('Part name').press('Enter');
   await page.getByText('Source file · original.stl').waitFor();
