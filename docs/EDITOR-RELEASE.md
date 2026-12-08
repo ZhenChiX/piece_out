@@ -120,9 +120,9 @@ If another seam still joins the piece, the cutter marks it in coral and keeps **
 
 If the picked seam ends, opens, or slides away from its landmark, try **Find nearby seam** or **Replace seam**. Switch to **Plane** with **Local** scope for a rectangular footprint. In Local and Contour, **Automatic** chooses the smaller eligible closed side by volume, or by bounds for an open surface. Override this with **Detach side** in the precision controls.
 
-While you move a Global plane, a live guide colors both sides. Local and Contour show a band of color near the scoped seam. Contour carries the last traced outline with the plane while its worker updates the cross-section, then fills the padded footprint when you stop moving.
+While you move a Global plane, gold and blue follow the plane directly on the model. Local and Contour keep both connected pieces colored while a lightweight mesh updates the split. Contour also follows the picked cross-section and fills the padded footprint when you stop moving. On intricate models, the first colored pieces may come from the full-resolution split.
 
-Plane cuts up to 250,000 target triangles verify automatically after the plane settles. For larger drafts, choose **Preview pieces** to see the exact gold and blue outputs or **Split model** to validate and apply in one step. A connector requires a verified preview. **Separate preview pieces** moves only the display. The finished split keeps the pieces at their mating coordinates. Cancel or leave Cutter to keep the current scene.
+The full mesh checks start automatically after the cutter settles, including on dense models. **Split model** becomes available when the full-resolution pieces and any connector pass verification. **Separate preview pieces** offsets the display for inspection. The finished split keeps the pieces at their mating coordinates. Cancel or leave Cutter to keep the current scene.
 
 ### Add a connector in Cutter
 
@@ -169,6 +169,8 @@ The live Cutter guide was measured on a 40 mm rounded STL with 1,997,568 triangl
 The explicit seam approval build repeated the warm Contour check in Vite with the same fixture, hardware, browser, viewport, and Full detail. Across Z offsets 2.375, −1.625, and 1.125 mm, the guide took 0.193–0.198 s including two animation frames. The verified preview enabled Split in 11.15–12.14 s.
 
 The scoped live-guide build used the same 1,997,568-triangle fixture, browser, hardware, viewport, and Full setting. Five warm slider movements drew the color band in 83–132 ms through the next animation frame. The moving view drew 22,980 triangles and started zero full-cut jobs. An explicit review at Z = 1.125 mm took 11.27 s. Both STL exports included 3,174 cap facets and zero degenerate facets. Their combined volume differed from the source by 1.05 × 10⁻⁷ mm³. The browser also canceled a review, restored the draft with Undo, and verified a direct split.
+
+With automatic live pieces enabled, two runs on the same fixture in Vite showed both colors 3.61–3.82 s after the seam pick. Five warm Contour slider moves per run drew both connected pieces in 171–257 ms, measured through two animation frames. The drag started zero full-cut jobs. The full-resolution preview verified automatically in 8.31–8.49 s from the final edit at Z = 1.125 mm. Both downloads had 3,174 cap facets and zero degenerate facets, with the same volume drift as the earlier run.
 
 The 299,909,484-byte rounded fixture also completed a picked-contour Local cut at X = 1.125 mm. On the AMD EPYC 9V74 cloud runner, Chromium 156.0.8078.79 with SwiftShader, Fast detail, and a 1920 × 1080 viewport took 3.47 seconds from the pick to the snapped contour controls and 50.54 seconds to the full preview. Each STL had 2,848 cap facets and zero degenerate facets. The total output volume drift was 2.82 × 10⁻⁸ mm³.
 

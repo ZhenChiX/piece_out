@@ -6,15 +6,16 @@ import { outlineMargin } from '../mesh/cutOutline.ts';
 import { MAX_SHAPE_POINTS, setShapeAnchor } from '../mesh/shapeDraft.ts';
 import type { SurfacePickResult } from '../mesh/surfacePick.worker.ts';
 import { centerOf, xyzDegrees } from '../mesh/transform.ts';
-import type { FaceAnchor, PartPose, Plane, ScenePart, ShapeCut, Vec2, Vec3 } from '../mesh/types.ts';
+import type { FaceAnchor, PartPose, Plane, ShapeCut, Vec2, Vec3 } from '../mesh/types.ts';
 import { sceneBounds } from './scene.ts';
+import type { ViewportPart } from './scene.ts';
 
 export type Tool = 'move' | 'rotate' | 'size' | 'draw';
 export type Pose = PartPose;
 export type CutStroke = { plane: Plane; hits: Vec3[] };
 export type CutAction = 'seam' | 'add-seam' | 'connector' | 'shape';
 export type ToolProps = {
-  parts: ScenePart[]; selection: string[]; cutter: boolean; tool: Tool; plane: Plane | null; snap: boolean; locked: boolean;
+  parts: ViewportPart[]; selection: string[]; cutter: boolean; tool: Tool; plane: Plane | null; snap: boolean; locked: boolean;
   pickingFace: boolean;
   onFace: (face: FaceAnchor) => void;
   onSelect: (id: string | null, toggle: boolean) => void;
@@ -56,7 +57,7 @@ function degreesOf(quaternion: Quaternion): Vec3 {
 }
 
 /** Rotate each source pivot around the selection center and translate the group as a rigid body. */
-function groupPoses(parts: ScenePart[], start: Vector3, position: Vector3, turn: Quaternion): Pose[] {
+function groupPoses(parts: ViewportPart[], start: Vector3, position: Vector3, turn: Quaternion): Pose[] {
   return parts.map((part) => {
     const center = new Vector3(...centerOf(part.asset.inspection.bounds));
     const pivot = center.clone().add(new Vector3(...part.translation));
@@ -68,7 +69,7 @@ function groupPoses(parts: ScenePart[], start: Vector3, position: Vector3, turn:
 
 type Gesture = {
   pointer: number; start: Vector2; origin: Vector3; rotation: Quaternion;
-  parts: ScenePart[]; plane: Plane | null; tool: Tool; kind: 'gizmo' | 'direct' | 'corner';
+  parts: ViewportPart[]; plane: Plane | null; tool: Tool; kind: 'gizmo' | 'direct' | 'corner';
   opposite?: Vector3; screenPlane: RayPlane; point: Vector3; moved: boolean; poses?: Pose[];
   margin: number;
 };

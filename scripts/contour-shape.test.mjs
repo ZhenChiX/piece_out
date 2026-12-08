@@ -7,6 +7,7 @@ import { findNearbySection, suggestCutRegion, trackedSections } from '../src/mes
 import { ContourAttachmentError } from '../src/mesh/contourSelection.ts';
 import { CONTOUR_MASK_SIZE, contourMask, cutOutline, seamLoops } from '../src/mesh/cutOutline.ts';
 import { CutPrecisionError, precisionCutPlanes, verifyCutStl } from '../src/mesh/cutPrecision.ts';
+import { prepareCutPreview } from '../src/mesh/cutPreview.ts';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
 import { splitOpenSurface } from '../src/mesh/openCut.ts';
@@ -147,6 +148,21 @@ test('a waist seam leaves both hanging arms attached to the torso below the plan
       } finally { halves.forEach((half) => half.delete()); }
     }
   } finally { source.body.delete(); }
+});
+
+test('the moving waist preview tracks the same complete torso through both offsets', async () => {
+  const mesh = parse(makeWaistFixture());
+  const draw = await prepareCutPreview(kernel, 'waist', mesh, [], false);
+  const waist = { ...plane, offset: 8 };
+  const region = suggestCutRegion(mesh, waist, [[0, -3, 8]], 'auto', 'pick');
+  for (const offset of [8, 9]) {
+    const { results: [result] } = draw({ plane: { ...waist, offset, region } });
+    assert.equal(result.detached, 'negative');
+    assert.deepEqual(result.pieces.map(({ inspection }) => inspection.bounds), [
+      { min: [-14, -3, 3], max: [14, 3, 18] }, { min: [-5, -3, 0], max: [5, 3, offset] },
+    ]);
+    assert.ok(result.pieces.every((piece) => !('source' in piece)));
+  }
 });
 
 test('the indexed STL check agrees with byte decoding at a tilted contour precision collision', () => {

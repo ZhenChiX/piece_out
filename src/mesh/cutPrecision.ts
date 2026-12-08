@@ -8,7 +8,7 @@ export class CutPrecisionError extends Error {}
 
 /** Check the exact float32 vertex welding that an exported STL will receive. */
 export function verifyCutStl(kernel: ManifoldToplevel, mesh: IndexedMesh, stride: number): void {
-  const message = 'The cut produced a defect at STL precision. Move the plane slightly and preview it again.';
+  const message = 'The cut produced a defect at STL precision. Move the plane slightly to try again.';
   const { mesh: welded, mergedVertices, volume } = weldStlOutput(mesh, stride);
   if (welded.degenerate || !Number.isFinite(volume) || volume <= 0) throw new CutPrecisionError(message);
   // An injective encoding preserves the kernel's verified directed edge

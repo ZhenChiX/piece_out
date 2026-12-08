@@ -60,6 +60,16 @@ export async function contourShapeWorkflow(page) {
   await page.mouse.click(...prongPoint([4, 1, 6]));
   await page.getByRole('slider', { name: 'Contour margin' }).waitFor();
   await legend.getByText('Detached').waitFor();
+  const position = await page.getByRole('slider', { name: 'Plane position' }).boundingBox();
+  const track = (fraction) => [position.x + position.width * fraction, position.y + position.height / 2];
+  await page.mouse.move(...track(0.49));
+  await page.mouse.down();
+  await page.mouse.move(...track(0.56));
+  await page.locator('[data-cut-preview="scoped-live"]').waitFor();
+  assert.ok(await split.isDisabled(), 'live colors are available before full-resolution validation');
+  await page.mouse.move(...track(0.60));
+  assert.ok(await page.locator('[data-cut-preview="scoped-live"]').isVisible(), 'colors stay visible while updating');
+  await page.mouse.up();
   await enter('Position (mm)', 9);
   await legend.waitFor();
   await button('Size').click();

@@ -85,6 +85,9 @@ export type Inspection = {
 };
 
 export type MeshAsset = { source: Source; inspection: Inspection };
+/** Draw data has no source file and cannot be committed or exported. */
+export type DrawAsset = { inspection: Pick<Inspection, 'bounds' | 'triangles'> &
+  ({ detail: Detail; preview?: Preview } | { detail?: undefined; preview: Preview }) };
 /** Rotation is XYZ degrees about the source bounds center. Translation is a world-space mm offset. */
 export type ScenePart = { id: string; asset: MeshAsset; rotation: Vec3; translation: Vec3; name: string; originalName: string;
   side?: 'positive' | 'negative'; supportFor?: string };
@@ -106,6 +109,11 @@ export type SplitResult = {
   detached?: CutSide;
   partial?: boolean;
 };
+
+/** A scoped split drawn from a bounded mesh while the original is checked. */
+export type CutPreview = { plane: Plane; results: (Pick<SplitResult, 'id' | 'seam' | 'detached'> & {
+  pieces: [DrawAsset, DrawAsset];
+})[] };
 
 export type CutJob = { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen: boolean; connector?: ConnectorSettings; shape?: ShapeCut };
 export type ConnectorFit = { origin: Vec2; settings: ConnectorSettings; faceLimit: number };

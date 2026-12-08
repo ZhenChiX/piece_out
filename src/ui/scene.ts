@@ -2,7 +2,9 @@ import { assetBytes, HISTORY_BYTES, HISTORY_STEPS, SCENE_BYTES } from '../mesh/b
 import { modelStem } from '../mesh/modelFiles.ts';
 import { rotatedBounds } from '../mesh/transform.ts';
 import { planeFrame, projectedRange } from '../mesh/plane.ts';
-import type { Axis, Bounds, ConnectorSettings, CutRegion, MeshAsset, Plane, ScenePart, ShapeCut, Target, Vec3 } from '../mesh/types.ts';
+import type { Axis, Bounds, ConnectorSettings, CutRegion, DrawAsset, MeshAsset, Plane, ScenePart, ShapeCut, Target, Vec3 } from '../mesh/types.ts';
+
+export type ViewportPart = Pick<ScenePart, 'id' | 'rotation' | 'translation' | 'side' | 'supportFor'> & { asset: DrawAsset };
 
 export type CutSummary = { plane: Plane; cutMs: number; exportMs: number; outputs: string[];
   connector?: ConnectorSettings; shape?: ShapeCut; margin?: number };
@@ -109,7 +111,7 @@ export function newPart(asset: MeshAsset, side?: ScenePart['side'], originalName
 }
 
 /** Measure selected world bounds for plane defaults and camera framing. */
-export function sceneBounds(parts: ScenePart[]): Bounds | null {
+export function sceneBounds(parts: ViewportPart[]): Bounds | null {
   if (!parts.length) return null;
   const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (const { asset, rotation, translation } of parts) {

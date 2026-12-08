@@ -12,9 +12,10 @@ import { CONTOUR_MASK_SIZE } from '../mesh/cutOutline.ts';
 import type { OutlinePreview } from '../mesh/contour.worker.ts';
 import { bindTools, xyzQuaternion } from './viewportTools.ts';
 import type { Pose, ToolProps } from './viewportTools.ts';
-import type { Bounds, Detail, MeshAsset, PartPose, Plane, Preview, ScenePart, SuggestedSeam, Vec3 } from '../mesh/types.ts';
+import type { Bounds, Detail, DrawAsset, PartPose, Plane, Preview, SuggestedSeam, Vec3 } from '../mesh/types.ts';
 import type { CutDisplay } from './cutDisplay.ts';
 import { sceneBounds } from './scene.ts';
+import type { ViewportPart } from './scene.ts';
 import { createPlacementPreview } from './placementPreview.ts';
 import { createSurfaceOverlay, installSurfaceOverlay, previewColors, updateCutGuide, updateSurfaceOverlay } from './surfaceOverlay.ts';
 import { addConnectorMarker, addContour, addShape, addSuggestedSeams, moveContour } from './cutAids.ts';
@@ -25,12 +26,12 @@ const FULL_PREVIEW_TRIANGLES = 3_000_000;
 const FAST_ORBIT_TRIANGLES = 1_000_000;
 const NEUTRAL = 0xa5aaa5, POSITIVE = 0xc6ad91, NEGATIVE = 0x83a59b, SELECTED = 0x76bad1, HOVER = 0xffc485;
 const SUPPORT = 0x82c994;
-type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; overhang: number | null;
+type Props = ToolProps & { quality: Quality; frame: number; cutterBounds: Bounds | null; gridParts: ViewportPart[]; overhang: number | null;
   cutDisplay?: CutDisplay; cutOutline?: OutlinePreview; suggestedSeams?: SuggestedSeam[]; connectorMarker?: ConnectorMarker; pendingContour: boolean;
-  cutGuideTargets?: ReadonlySet<string>; liveCutGuide: boolean;
+  cutGuideTargets?: ReadonlySet<string>; cutGuidePlane: Plane | null; liveCutGuide: boolean; livePieces: boolean;
   supportResults?: { pose: PartPose; missed: Vec3[] }[] };
 type Display = Mesh<BufferGeometry, MeshStandardMaterial> | Points<BufferGeometry, PointsMaterial>;
-type ViewPart = { group: Group; fast: Display; full: Display; asset: MeshAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
+type ViewPart = { group: Group; fast: Display; full: Display; asset: DrawAsset; overlay: ReturnType<typeof createSurfaceOverlay> };
 type ViewState = {
   camera: PerspectiveCamera;
   controls: OrbitControls;
@@ -54,6 +55,11 @@ type ViewState = {
 function disposeDisplay(display: Display): void {
   display.geometry.dispose();
   display.material.dispose();
+}
+
+function disposePart({ fast, full }: ViewPart): void {
+  disposeDisplay(full);
+  if (fast !== full) disposeDisplay(fast);
 }
 
 /** Remove the old plane and its outline before drawing the current cut rectangle. */
@@ -86,35 +92,36 @@ function display(mesh: Preview | Detail, bounds: Bounds, size: number, overlay: 
 }
 
 /** Draw fast and full representations around the same source pivot. */
-function createView(part: ScenePart): ViewPart {
+function createView(part: ViewportPart): ViewPart {
   const { inspection } = part.asset;
   const { bounds } = inspection;
   const size = Math.max(...bounds.max.map((value, axis) => value - bounds.min[axis]), 0.001);
   const overlay = createSurfaceOverlay();
-  const fast = display(inspection.preview, bounds, size, overlay);
-  const full = display(inspection.detail, bounds, size, overlay);
+  const full = display(inspection.detail ?? inspection.preview, bounds, size, overlay);
+  const fast = inspection.preview && inspection.detail ? display(inspection.preview, bounds, size, overlay) : full;
   const group = new Group();
   const center = new Vector3(...centerOf(bounds));
   group.position.copy(center);
   fast.position.copy(center).negate();
   full.position.copy(center).negate();
-  group.add(fast, full);
+  group.add(full);
+  if (fast !== full) group.add(fast);
   return { group, fast, full, asset: part.asset, overlay };
 }
 
 /** Auto mode favors selected parts when the full scene exceeds the draw budget. */
-function applyQuality(state: ViewState, { parts, selection, quality, overhang, cutGuideTargets, liveCutGuide, plane }: Props): void {
+function applyQuality(state: ViewState, { parts, selection, quality, overhang, cutGuideTargets, liveCutGuide, cutGuidePlane }: Props): void {
   const orbitIsDense = state.orbiting &&
     parts.reduce((sum, part) => sum + part.asset.inspection.triangles, 0) > FAST_ORBIT_TRIANGLES;
   let trianglesLeft = FULL_PREVIEW_TRIANGLES;
   const ordered = [...parts].sort((a, b) => Number(selection.includes(b.id)) - Number(selection.includes(a.id)));
   for (const part of ordered) {
     const view = state.parts.get(part.id);
-    if (!view) continue;
+    if (!view || view.fast === view.full) continue;
     const triangles = part.asset.inspection.triangles;
     const selected = selection.includes(part.id);
     const fastGuide = liveCutGuide && selected && triangles > FAST_ORBIT_TRIANGLES && view.fast instanceof Mesh;
-    const needsSurface = overhang !== null && selected || Boolean(plane?.region && cutGuideTargets?.has(part.id));
+    const needsSurface = overhang !== null && selected || Boolean(cutGuidePlane?.region && cutGuideTargets?.has(part.id));
     const full = !fastGuide && (quality === 'Full' || (quality === 'Auto' && !orbitIsDense && triangles <= trianglesLeft)) ||
       (needsSurface && view.fast instanceof Points);
     view.full.visible = full;
@@ -342,10 +349,7 @@ export function Viewport(props: Props) {
       gizmo.dispose();
       state.placement?.dispose();
       state.placement = null;
-      for (const part of state.parts.values()) {
-        disposeDisplay(part.fast);
-        disposeDisplay(part.full);
-      }
+      for (const part of state.parts.values()) disposePart(part);
       state.floor?.dispose();
       clearPlane(plane);
       clearPlane(contour);
@@ -362,8 +366,7 @@ export function Viewport(props: Props) {
     for (const [id, view] of state.parts) {
       if (props.parts.some((part) => part.id === id && part.asset === view.asset)) continue;
       state.models.remove(view.group);
-      disposeDisplay(view.fast);
-      disposeDisplay(view.full);
+      disposePart(view);
       state.parts.delete(id);
     }
     for (const part of props.parts) {
@@ -376,23 +379,29 @@ export function Viewport(props: Props) {
       }
     }
     showPoses(state, props.parts);
+  }, [props.parts]);
+
+  useEffect(() => {
+    const state = graph.current;
+    if (!state) return;
     if (state.floor) {
       state.floor.removeFromParent();
       state.floor.dispose();
     }
-    const bounds = sceneBounds(props.parts);
+    const bounds = sceneBounds(props.gridParts);
     const size = bounds ? Math.max(...bounds.max.map((value, i) => value - bounds.min[i]), 0.001) : 38;
     const center = bounds ? centerOf(bounds) : [0, 0, 0];
     state.floor = new GridHelper(size * 5, 40, 0x51584e, 0x343a32);
     state.floor.rotation.x = Math.PI / 2;
     state.floor.position.set(center[0], center[1], 0);
     state.models.parent?.add(state.floor);
-  }, [props.parts]);
+  }, [props.gridParts]);
 
+  const showPreviewSeam = !props.livePieces || !props.cutOutline;
   useEffect(() => {
     const state = graph.current;
     const seams = props.cutDisplay?.seams;
-    if (!state || !seams?.length) return;
+    if (!state || !seams?.length || !showPreviewSeam) return;
     const outline = new Group();
     const material = new LineBasicMaterial({ color: previewColors.seam, depthWrite: false, transparent: true });
     for (const { positions, translation } of seams) {
@@ -409,16 +418,17 @@ export function Viewport(props: Props) {
       for (const line of outline.children as LineSegments[]) line.geometry.dispose();
       material.dispose();
     };
-  }, [props.cutDisplay]);
+  }, [props.cutDisplay, showPreviewSeam]);
 
+  const showContourSeam = !props.cutDisplay || props.livePieces;
   useEffect(() => {
     const state = graph.current;
     const outline = props.cutOutline;
     if (!state || !outline) return;
-    addContour(state.contour, outline, !props.cutDisplay);
+    addContour(state.contour, outline, showContourSeam);
     state.render();
     return () => { clearPlane(state.contour); state.render(); };
-  }, [props.cutOutline, props.cutDisplay]);
+  }, [props.cutOutline, showContourSeam]);
 
   useEffect(() => {
     const state = graph.current;
@@ -445,8 +455,9 @@ export function Viewport(props: Props) {
     if (!state || !props.pickingFace || props.locked || props.selection.length !== 1) return;
     const id = props.selection[0];
     const view = state.parts.get(id);
-    if (!view) return;
-    const picker = createPlacementPreview(view.group, id, view.asset.inspection);
+    const inspection = view?.asset.inspection;
+    if (!view || !inspection?.detail) return;
+    const picker = createPlacementPreview(view.group, id, { detail: inspection.detail, bounds: inspection.bounds });
     state.placement = picker;
     if (!picker.available) setPlacementLabel('No placement plane found');
     state.render();
@@ -494,14 +505,14 @@ export function Viewport(props: Props) {
     if (props.cutter || props.locked || props.pickingFace) state.hovered = null;
     highlight(state, props);
     const outline = props.cutOutline;
-    if (outline) moveContour(state.contour, outline.plane, props.cutDisplay ? outline.plane : props.plane);
+    if (outline) moveContour(state.contour, outline.plane, props.cutGuidePlane ?? outline.plane);
     const guide = outline?.mask && { from: outline.plane, mask: outline.mask, texture: state.contourMask };
     for (const part of props.parts) {
       const view = state.parts.get(part.id);
       if (!view) continue;
       const selected = props.selection.includes(part.id);
       updateSurfaceOverlay(view.overlay, selected && !part.supportFor ? props.overhang : null);
-      updateCutGuide(view.overlay, props.cutGuideTargets?.has(part.id) ? props.plane : null, guide);
+      updateCutGuide(view.overlay, props.cutGuideTargets?.has(part.id) ? props.cutGuidePlane : null, guide);
     }
     if (state.floor?.material instanceof LineBasicMaterial) {
       // Keep the plate visible through navigation and subdued behind the cutter.
@@ -541,7 +552,8 @@ export function Viewport(props: Props) {
     }
     state.render();
   }, [props.parts, props.selection, props.plane, props.quality, props.cutter, props.tool, props.locked, props.snap, props.cutterBounds,
-    props.pickingFace, props.overhang, props.cutDisplay, props.cutAction, props.pendingContour, props.cutGuideTargets, props.liveCutGuide, props.cutOutline]);
+    props.pickingFace, props.overhang, props.cutDisplay, props.cutAction, props.pendingContour, props.cutGuideTargets, props.liveCutGuide,
+    props.cutGuidePlane, props.cutOutline]);
 
   useEffect(() => {
     const state = graph.current;
@@ -551,7 +563,9 @@ export function Viewport(props: Props) {
     state.render();
   }, [props.frame]);
 
-  return <div ref={host} className="viewport-canvas">
+  const preview = props.cutDisplay ? props.livePieces ? 'scoped-live' : 'verified'
+    : props.cutGuideTargets?.size && !props.cutGuidePlane?.region ? 'global-live' : undefined;
+  return <div ref={host} className="viewport-canvas" data-cut-preview={preview}>
     {unavailable && <p>WebGL 2 is unavailable. Mesh tools still work.</p>}
     <svg className="cut-stroke" aria-hidden="true"><polyline ref={trace} /></svg>
     {props.pickingFace && placementLabel && <span className="placement-label" data-testid="placement-preview">{placementLabel}</span>}
