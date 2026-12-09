@@ -6,7 +6,7 @@ The estimates are for one developer working on PieceOut's current worker and vie
 
 | Tool | How it would work | Estimate |
 | --- | --- | --- |
-| Draw to place a Local cut | The prototype uses the stroke and viewing direction to place a plane. Nearby full-mesh cross-sections determine the Local footprint. The rectangle, tilt, and detach side stay editable until the cut is applied. | Available on `stress_test_branch`. More tests with real miniatures will help tune the fit on thin or occluded surfaces. |
+| Draw to place a Local cut | The stroke and camera eye define a plane. Visible hits on the full mesh select one or several material contours, even across a gap. The position, tilt, picked seams, margin, and detach side stay editable. | Available on `stress_test_branch`. |
 | Bounded spline cut | Draw an editable curve in a fixed working view and set near and far depth. Project the curve to form a finite cutting surface. Show both its cross-section and which side will detach. For closed targets, a closed cutter volume allows the geometry kernel to compute a partition. Verify the fit of the two caps and check for accidental cuts through adjacent features. | 2–3 weeks for a tested closed-mesh first version. A partially closed source needs separate contour and cap validation. |
 | Surface-following seam | Fit a path directly on the model and choose how to continue it through occluded surfaces and the interior. The cutter must produce matching, triangulated boundaries without self-crossings or unintentional side cuts. | 4–8 weeks or more. Hidden topology, ambiguity around thin parts, and validation dominate the estimate. |
 

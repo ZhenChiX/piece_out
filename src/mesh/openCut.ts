@@ -19,7 +19,11 @@ const seamError = 'The cut seam is open, crossed, or inconsistently wound. Move 
 const coincidentFace = 'The plane overlaps an existing face. Nudge it slightly to cut a distinct seam.';
 const enclosedShell = 'A separate shell may be enclosed by the local piece. Move the plane to include its seam or seal the mesh first.';
 const precisionError = 'The cut would create a seam defect at STL precision. Move the plane slightly to try again.';
-class LocalSeamSelectionError extends Error {}
+export class SurfaceCutError extends Error {}
+export class CrossedCutSeamError extends SurfaceCutError {}
+class LocalSeamSelectionError extends SurfaceCutError {}
+export type SurfaceCutOptions = { closed?: boolean; reuseRoundedEndpoints?: boolean; checkPickedRims?: boolean };
+type PolygonMeasure = (polygon: number[]) => number;
 
 function edgeKey(from: number, to: number): string {
   return from < to ? `${from}/${to}` : `${to}/${from}`;
@@ -91,7 +95,7 @@ class Half {
     for (const [a, b] of planeEdges(polygon, distances)) {
       const key = edgeKey(a, b);
       if (selectedSeams && !selectedSeams.has(key)) continue;
-      if (!recordEdge(this.edges, key, a, b)) throw new Error(seamError);
+      if (!recordEdge(this.edges, key, a, b)) throw new SurfaceCutError(seamError);
     }
   }
 }
@@ -135,15 +139,17 @@ function surfaceComponents(indices: Uint32Array, distances: Float64Array, side: 
 
 /** Preserve source intersection IDs so the opposite rim can be matched exactly. */
 function surfaceRims(mesh: IndexedMesh, distances: Float64Array, side: number, intersection: (a: number, b: number) => number,
-  onCoplanar?: (face: number[]) => void) {
+  measure?: PolygonMeasure, onCoplanar?: (face: number[]) => void) {
   const { indices } = mesh;
   const components = surfaceComponents(indices, distances, side);
   const { inside, component } = components;
   const rims = new Map<number, { edges: Edges; valid: boolean }>();
+  const volumes = measure && new Map<number, number>();
   let coplanar = false;
   for (let i = 0; i < indices.length; i += 3) {
     const a = indices[i], b = indices[i + 1], c = indices[i + 2];
-    if (inside(a) && inside(b) && inside(c)) continue;
+    const uncut = inside(a) && inside(b) && inside(c);
+    if (uncut && !measure) continue;
     const id = component(a, b, c);
     if (id < 0) {
       if (distances[a] === 0 && distances[b] === 0 && distances[c] === 0) {
@@ -152,21 +158,23 @@ function surfaceRims(mesh: IndexedMesh, distances: Float64Array, side: number, i
       }
       continue;
     }
-    const polygon = clipTriangle([a, b, c], side, distances, intersection);
+    const polygon = uncut ? [a, b, c] : clipTriangle([a, b, c], side, distances, intersection);
+    if (measure) volumes!.set(id, (volumes!.get(id) ?? 0) + measure(polygon));
+    if (uncut) continue;
     for (const [from, to] of planeEdges(polygon, distances)) {
       let rim = rims.get(id);
       if (!rim) { rim = { edges: new Map(), valid: true }; rims.set(id, rim); }
       if (!recordEdge(rim.edges, edgeKey(from, to), from, to)) rim.valid = false;
     }
   }
-  return { ...components, rims, coplanar };
+  return { ...components, rims, coplanar, volumes };
 }
 
 /** Collect the entire seam footprint of each component on the detach side.
  * Damage at excluded seams is kept in the original facets and need not form closed loops. */
 function selectLocalSeams(
   mesh: IndexedMesh, distances: Float64Array, region: CutRegion & { side: CutSide }, u: Vec3, v: Vec3,
-  intersection: (a: number, b: number) => number, point: (id: number) => Vec3, matches?: SectionMatch[],
+  intersection: (a: number, b: number) => number, point: (id: number) => Vec3, matches?: SectionMatch[], measure?: PolygonMeasure,
 ) {
   validateCutRegion(region);
   const side = region.side === 'negative' ? -1 : 1;
@@ -188,7 +196,7 @@ function selectLocalSeams(
     }
     return result;
   }
-  const { component, root, parents, rims } = surfaceRims(mesh, distances, side, intersection, (face) => {
+  const { component, root, parents, rims, volumes } = surfaceRims(mesh, distances, side, intersection, measure, (face) => {
     coincident ||= cutFootprintScope(footprint(face), region) !== 'outside';
   });
   const selected = new Set<number>(), seams = new Set<string>(), touchesPlane = new Set<number>();
@@ -238,20 +246,21 @@ function selectLocalSeams(
       throw new LocalSeamSelectionError(enclosedShell);
     }
   }
-  const extent = high.reduce((volume, value, axis) => volume * (value - low[axis]), 1);
+  const extent = volumes ? [...selected].reduce((volume, id) => volume + (volumes.get(id) ?? 0), 0)
+    : high.reduce((volume, value, axis) => volume * (value - low[axis]), 1);
   return { side, partial, extent, seams, additional, detaches: (a: number, b: number, c: number) => selected.has(component(a, b, c)) };
 }
 
-/** Open pieces need not enclose a volume. Use their bounds to pick the smaller eligible side. */
+/** Compare rebuilt volumes for solids and bounding extents for open surfaces. */
 function localSeams(mesh: IndexedMesh, distances: Float64Array, region: CutRegion, u: Vec3, v: Vec3,
-  intersection: (a: number, b: number) => number, point: (id: number) => Vec3, matches?: SectionMatch[]) {
+  intersection: (a: number, b: number) => number, point: (id: number) => Vec3, matches?: SectionMatch[], measure?: PolygonMeasure) {
   validateCutRegion(region);
   if (region.side !== 'auto') return selectLocalSeams(mesh, distances, { ...region, side: region.side }, u, v, intersection, point, matches);
   const candidates = [];
   let failure: LocalSeamSelectionError | undefined;
   for (const side of ['positive', 'negative'] as const) {
     try {
-      candidates.push(selectLocalSeams(mesh, distances, { ...region, side }, u, v, intersection, point, matches));
+      candidates.push(selectLocalSeams(mesh, distances, { ...region, side }, u, v, intersection, point, matches, measure));
     } catch (error) {
       if (!(error instanceof LocalSeamSelectionError)) throw error;
       if (!failure || failure.message === noCutSeam || failure.message === lostSection) failure = error;
@@ -264,8 +273,8 @@ function localSeams(mesh: IndexedMesh, distances: Float64Array, region: CutRegio
 /** Rejoin source surface components across untouched sections. Shared cut
  * vertices provide the same seam connections as caps in the solid cutter. */
 function rejoinSurface(mesh: IndexedMesh, distances: Float64Array, region: CutRegion, u: Vec3, v: Vec3,
-  intersection: (a: number, b: number) => number, point: (id: number) => Vec3, matches?: SectionMatch[]) {
-  const sides = [surfaceRims(mesh, distances, 1, intersection), surfaceRims(mesh, distances, -1, intersection)];
+  intersection: (a: number, b: number) => number, point: (id: number) => Vec3, matches?: SectionMatch[], measure?: PolygonMeasure) {
+  const sides = [surfaceRims(mesh, distances, 1, intersection, measure), surfaceRims(mesh, distances, -1, intersection, measure)];
   // A face lying entirely in the candidate plane has no unique side component.
   if (sides.some(({ coplanar }) => coplanar)) return null;
   const boundaries = sides.map(({ rims }) => {
@@ -334,7 +343,9 @@ function rejoinSurface(mesh: IndexedMesh, distances: Float64Array, region: CutRe
     const { from, to } = boundaries[0].get(link.key)!.edge;
     for (let i = 0; i < 2; i++) { extend(i, point(from)); extend(i, point(to)); }
   }
-  const extent = bounds.map(({ low, high }) => high.reduce((volume, end, i) => volume * (end - low[i]), 1));
+  const extent = measure ? groups.map((ids) => [...ids].reduce((volume, id) =>
+    volume + (sides[Number(distances[id] < 0)].volumes?.get(id) ?? 0), 0))
+    : bounds.map(({ low, high }) => high.reduce((volume, end, i) => volume * (end - low[i]), 1));
   const index = region.side === 'auto' ? Number(extent[1] < extent[0]) : Number(region.side === 'negative');
   for (let id = 0; id < distances.length; id++) {
     if (!distances[id]) continue;
@@ -361,12 +372,12 @@ function cutLoops(positive: Edges, negative: Edges): number[][] {
     if (edge.paired) continue;
     const other = positive.get(key);
     if (!other || other.paired || other.from !== edge.to || next.has(edge.to) || incoming.has(edge.from)) {
-      throw new Error(seamError);
+      throw new SurfaceCutError(seamError);
     }
     next.set(edge.to, edge.from);
     incoming.add(edge.from);
   }
-  if ([...positive.values()].filter((edge) => !edge.paired).length !== next.size) throw new Error(seamError);
+  if ([...positive.values()].filter((edge) => !edge.paired).length !== next.size) throw new SurfaceCutError(seamError);
   const loops: number[][] = [];
   while (next.size) {
     const start = next.keys().next().value!;
@@ -374,12 +385,12 @@ function cutLoops(positive: Edges, negative: Edges): number[][] {
     let vertex = start;
     do {
       const after = next.get(vertex);
-      if (after === undefined) throw new Error(seamError);
+      if (after === undefined) throw new SurfaceCutError(seamError);
       loop.push(vertex);
       next.delete(vertex);
       vertex = after;
     } while (vertex !== start);
-    if (loop.length < 3) throw new Error(seamError);
+    if (loop.length < 3) throw new SurfaceCutError(seamError);
     loops.push(loop);
   }
   return loops;
@@ -394,25 +405,25 @@ function turn(a: Vec2, b: Vec2, c: Vec2): number {
 function checkContours(contours: Vec2[][]): void {
   const segments = contours.flatMap((loop) => loop.map((a, i) => {
     const b = loop[(i + 1) % loop.length];
-    if (a[0] === b[0] && a[1] === b[1]) throw new Error(seamError);
+    if (a[0] === b[0] && a[1] === b[1]) throw new SurfaceCutError(seamError);
     return { a, b, left: Math.min(a[0], b[0]), right: Math.max(a[0], b[0]) };
   })).sort((a, b) => a.left - b.left);
   let comparisons = 0;
   for (let i = 0; i < segments.length; i++) {
     const { a, b, right } = segments[i];
     for (let j = i + 1; j < segments.length && segments[j].left <= right; j++) {
-      if (++comparisons > 4_000_000) throw new Error('This cut seam is too complex to verify. Try a different plane or seal the mesh first.');
+      if (++comparisons > 4_000_000) throw new SurfaceCutError('This cut seam is too complex to verify. Try a different plane or seal the mesh first.');
       const { a: c, b: d } = segments[j];
       if (a === d || b === c) {
         const shared = a === d ? a : b;
         const first = a === d ? b : a, second = a === d ? c : d;
         const sameDirection = (first[0] - shared[0]) * (second[0] - shared[0]) +
           (first[1] - shared[1]) * (second[1] - shared[1]) > 0;
-        if (sameDirection && turn(first, shared, second) === 0) throw new Error(seamError);
+        if (sameDirection && turn(first, shared, second) === 0) throw new CrossedCutSeamError(seamError);
         continue;
       }
       if (Math.max(Math.min(a[1], b[1]), Math.min(c[1], d[1])) > Math.min(Math.max(a[1], b[1]), Math.max(c[1], d[1]))) continue;
-      if (turn(a, b, c) * turn(a, b, d) <= 0 && turn(c, d, a) * turn(c, d, b) <= 0) throw new Error(seamError);
+      if (turn(a, b, c) * turn(a, b, d) <= 0 && turn(c, d, a) * turn(c, d, b) <= 0) throw new CrossedCutSeamError(seamError);
     }
   }
 }
@@ -427,28 +438,28 @@ function capLoops(kernel: ManifoldToplevel, loops: number[][], point: (id: numbe
     const b = loop[(i + 1) % loop.length];
     return area + a[0] * b[1] - a[1] * b[0];
   }, 0), 0);
-  if (!(twiceArea > 0)) throw new Error(seamError);
+  if (!(twiceArea > 0)) throw new SurfaceCutError(seamError);
   let covered = 0;
   const edges: Edges = new Map();
   const triangles = kernel.triangulate(contours).map(([i, j, k]): Vec3 => {
     const area = turn(points[i], points[j], points[k]);
-    if (!(area > 0)) throw new Error(seamError);
+    if (!(area > 0)) throw new SurfaceCutError(seamError);
     covered += area;
     const a = vertices[i], b = vertices[j], c = vertices[k];
     if (!recordEdge(edges, edgeKey(a, b), a, b) ||
         !recordEdge(edges, edgeKey(b, c), b, c) ||
-        !recordEdge(edges, edgeKey(c, a), c, a)) throw new Error(seamError);
+        !recordEdge(edges, edgeKey(c, a), c, a)) throw new SurfaceCutError(seamError);
     return [a, b, c];
   });
   let boundary = vertices.length;
   for (const [key, edge] of edges) {
     const original = seam.get(key);
     if (original && !original.paired) {
-      if (edge.paired || edge.from !== original.to) throw new Error(seamError);
+      if (edge.paired || edge.from !== original.to) throw new SurfaceCutError(seamError);
       boundary--;
-    } else if (!edge.paired) throw new Error(seamError);
+    } else if (!edge.paired) throw new SurfaceCutError(seamError);
   }
-  if (boundary || Math.abs(covered - twiceArea) > twiceArea * 1e-7) throw new Error(seamError);
+  if (boundary || Math.abs(covered - twiceArea) > twiceArea * 1e-7) throw new SurfaceCutError(seamError);
   return triangles;
 }
 
@@ -491,10 +502,48 @@ function checkRoundedSeam(loops: number[][], positions: Float32Array, distances:
   }
 }
 
+function cutPoint(positions: Float32Array, distances: Float64Array, a: number, b: number): Vec3 {
+  const t = distances[a] / (distances[a] - distances[b]);
+  const i = a * 3, j = b * 3;
+  return [positions[i] + (positions[j] - positions[i]) * t,
+    positions[i + 1] + (positions[j + 1] - positions[i + 1]) * t,
+    positions[i + 2] + (positions[j + 2] - positions[i + 2]) * t];
+}
+
+/** Reuse a vertex only when the new intersection would serialize to exactly
+ * that vertex. Classify it consistently on every incident face. */
+function reuseRoundedEndpoints({ indices, positions }: IndexedMesh, distances: Float64Array): void {
+  const onPlane = new Set<number>();
+  for (let i = 0; i < indices.length; i += 3) for (let corner = 0; corner < 3; corner++) {
+    const a = indices[i + corner], b = indices[i + (corner + 1) % 3];
+    if (distances[a] * distances[b] >= 0) continue;
+    const [x, y, z] = cutPoint(positions, distances, a, b).map(Math.fround);
+    for (const id of [a, b]) if (x === positions[id * 3] && y === positions[id * 3 + 1] && z === positions[id * 3 + 2]) {
+      onPlane.add(id);
+    }
+  }
+  for (const id of onPlane) distances[id] = 0;
+}
+
+/** Caps contribute zero volume around a reference point on the cut plane. */
+function fragmentMeasure(point: (id: number) => Vec3, origin: Vec3): PolygonMeasure {
+  return (polygon) => {
+    if (polygon.length < 3) return 0;
+    const [a, b, c] = point(polygon[0]).map((value, axis) => value - origin[axis]);
+    let volume = 0;
+    for (let i = 1; i + 1 < polygon.length; i++) {
+      const [x, y, z] = point(polygon[i]).map((value, axis) => value - origin[axis]);
+      const [u, v, w] = point(polygon[i + 1]).map((value, axis) => value - origin[axis]);
+      volume += a * (y * w - z * v) + b * (z * u - x * w) + c * (x * v - y * u);
+    }
+    return volume / 6;
+  };
+}
+
 /** Split an already cleaned, posed surface at a plane in world mm. A local region detaches
  * components with complete seams inside the rectangle. Existing defects can remain outside it. */
 export function splitOpenSurface(
-  kernel: ManifoldToplevel, mesh: IndexedMesh, plane: Plane,
+  kernel: ManifoldToplevel, mesh: IndexedMesh, plane: Plane, options: SurfaceCutOptions = {},
 ): { halves: [IndexedMesh, IndexedMesh]; detached?: CutSide; partial?: boolean; seam: Float32Array } | null {
   const { positions, indices } = mesh;
   const { u, v, n } = planeFrame(plane);
@@ -506,6 +555,7 @@ export function splitOpenSurface(
     const rounding = (Math.abs(x) + Math.abs(y) + Math.abs(z) + Math.abs(plane.offset)) * 8 * Number.EPSILON;
     distances[i / 3] = Math.abs(distance) <= rounding ? 0 : distance;
   }
+  if (options.reuseRoundedEndpoints) reuseRoundedEndpoints(mesh, distances);
   const extra: number[] = [];
   const crossing = new Map<string, number>();
   function intersection(a: number, b: number): number {
@@ -514,11 +564,7 @@ export function splitOpenSurface(
     if (id !== undefined) return id;
     id = distances.length + extra.length / 3;
     crossing.set(key, id);
-    const t = distances[a] / (distances[a] - distances[b]);
-    for (let axis = 0; axis < 3; axis++) {
-      const from = positions[a * 3 + axis], to = positions[b * 3 + axis];
-      extra.push(from + (to - from) * t);
-    }
+    extra.push(...cutPoint(positions, distances, a, b));
     return id;
   }
   const get = (id: number): Vec3 => {
@@ -527,13 +573,18 @@ export function splitOpenSurface(
     return [array[i], array[i + 1], array[i + 2]];
   };
   const rounded = (id: number): Vec3 => get(id).map(Math.fround) as Vec3;
-  const matches = plane.region?.snap && trackedSections(mesh, { ...plane, region: plane.region }).matches;
+  const tracked = plane.region?.snap && trackedSections(mesh, { ...plane, region: plane.region });
+  // Reject another crossed section before rebuilding both full surfaces during a retry.
+  if (tracked && options.checkPickedRims) checkContours(tracked.sections.flat());
+  const matches = tracked && tracked.matches;
   let local: ReturnType<typeof localSeams> | undefined;
   let rejoined: ReturnType<typeof rejoinSurface> = null;
   if (plane.region) {
     const region = plane.region;
+    const measure = options.closed && region.side === 'auto' ?
+      fragmentMeasure(get, n.map((value) => value * plane.offset) as Vec3) : undefined;
     let failure: LocalSeamSelectionError | undefined;
-    try { local = localSeams(mesh, distances, region, u, v, intersection, get, matches); }
+    try { local = localSeams(mesh, distances, region, u, v, intersection, get, matches, measure); }
     catch (error) {
       if (!(error instanceof LocalSeamSelectionError) || error.message === enclosedShell) throw error;
       failure = error;
@@ -541,7 +592,7 @@ export function splitOpenSurface(
     // A partially covered component can carry an enclosed seam on its other
     // side. Inspect the individual rims before accepting the one-side split.
     if (local?.additional.length || local?.partial || failure && (matches || failure.message === partialCutSeam)) {
-      const connected = rejoinSurface(mesh, distances, region, u, v, intersection, get, matches);
+      const connected = rejoinSurface(mesh, distances, region, u, v, intersection, get, matches, measure);
       // Keep the direct result when rejoining finds the same or fewer seams.
       // A nearby damaged rim may be missing from the paired-loop trace.
       if (!local || local.additional.length || connected && connected.seams.size > local.seams.size &&
@@ -586,7 +637,7 @@ export function splitOpenSurface(
     } else if (x > 0 && y > 0 && z > 0) positive.push(a, b, c);
     else if (x < 0 && y < 0 && z < 0) negative.push(a, b, c);
     else {
-      if (!x && !y && !z) throw new Error(coincidentFace);
+      if (!x && !y && !z) throw new SurfaceCutError(coincidentFace);
       if (x > 0 || y > 0 || z > 0) addClipped(positive, [a, b, c], 1, local?.seams);
       if (x < 0 || y < 0 || z < 0) addClipped(negative, [a, b, c], -1, local?.seams);
     }
@@ -619,7 +670,7 @@ export function splitOpenSurface(
       positive.push(a, c, b);
     }
   } else if (plane.region) {
-    throw new Error(noCutSeam);
+    throw new SurfaceCutError(noCutSeam);
   }
   const combined = new Float32Array(positions.length + extra.length);
   combined.set(positions);

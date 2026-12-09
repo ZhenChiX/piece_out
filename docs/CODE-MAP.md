@@ -69,6 +69,7 @@ piece_out/
 │       ├── localCut.ts      Scoped caps and picked connected-piece selection
 │       ├── localConnections.ts  Connected output groups after rejoining unselected seams
 │       ├── localRejoin.ts   Match opposed caps and reconnect solid components across the plane
+│       ├── planeSurfaceCut.ts  Flat solid cuts with STL validation, volume checks, and bounded retries
 │       ├── cutPrecision.ts  Float32 STL validation and bounded plane retries
 │       ├── cutGuide.ts      Stroke guidance, tracking picked sections, and nearby seam search
 │       ├── cutSections.ts   Material sections, hollow rims, and tracking landmarks
@@ -77,7 +78,7 @@ piece_out/
 │       ├── cutOutline.ts    Ordered seam loops, contour masks, and polygon offset for display
 │       ├── contour.worker.ts  Retains one posed mesh and traces moving seams
 │       ├── shapeDraft.ts    Shared outline and depth validation
-│       ├── surfacePick.worker.ts  Full-resolution visible surface hits and occlusion
+│       ├── surfacePick.worker.ts  Batched full-resolution visible surface hits and occlusion
 │       ├── shapeCut.ts      Bounded solid cutter and both partition outputs
 │       ├── cutFaces.ts      New cap provenance, rectangle tests, and seam outlines
 │       ├── connectors.ts    Candidate seats, closed peg and socket geometry, and fit checks
@@ -97,7 +98,7 @@ piece_out/
 │       ├── organicSupports.ts   Organic contact caps, descending forks, and rooted branch reuse
 │       ├── supports.ts          Hybrid routing, shared plan ranking, and mesh fusion
 │       ├── preview.ts       Exact display geometry and lightweight view buffers
-│       ├── sample.ts        Built-in lathed STL fixture
+│       ├── sample.ts        Built-in lathed STL and opted-in private test fixture
 │       └── transform.ts     Pivot-relative rotation, world translation, and bounds
 └── scripts/
     ├── site-content.mjs     Validates CMS content and renders the public HTML
@@ -107,6 +108,7 @@ piece_out/
     ├── prototype-workflow.mjs  Support, guided Local cutting, and partial cleanup browser checks
     ├── contour-shape-workflow.mjs  Contour approvals, direct connector placement, and shape export
     ├── contour-shape.test.mjs  Picked and attached seams, hollow sections, depth, and mesh closure
+    ├── sergeant-workflow.mjs  Opt-in browser regression for the private Sergeant sample
     ├── stl-evidence.mjs      Independent checks of exported STL bytes
     ├── geometry.test.mjs    Geometry and invalid-input tests without the UI
     ├── supports.test.mjs    Plate contact, shared routes, gaps, collision, and output topology
@@ -133,15 +135,15 @@ piece_out/
 
 1. **Import.** The UI passes an immutable browser `File` and a conversion factor in millimeters per file unit. The worker validates limits and decodes float32 XYZ positions, uint32 triangle indices, and bounds. 3MF instances compose transforms before unit conversion. OBJ uses named face ranges. Exact coincident positions share indices within each part. The worker retains a binary STL source per part and keeps original STL or eligible text input for unit correction.
 2. **Inspect.** Manifold checks whether the input is a closed solid that can be cut. The worker calculates edge diagnostics for rejected inputs. The viewport receives exact indexed draw geometry and a compact preview. Their appearance is independent of the worker's full-resolution edit input.
-3. **Rotate and cut.** Each part has a stable ID, display name, original filename, immutable asset, XYZ rotation in degrees, and world translation in mm. The viewport and worker rotate about the same bounds-center pivot before translating. **Place face** passes an outward unit normal and a contact point from the full mesh in unposed asset coordinates. The worker measures exact Z contact. Solid cuts validate status and volume before committing. A surface cut first tries repair. The fallback clips posed triangles, validates matching directed seams, and flags defects that remain. Local can select a whole component from a picked contour or use a U/V rectangle. The surface cutter copies excluded source facets unchanged. The cutter and cap planes use signed offsets along their normal in mm.
+3. **Rotate and cut.** Each part has a stable ID, display name, original filename, immutable asset, XYZ rotation in degrees, and world translation in mm. The viewport and worker rotate about the same bounds-center pivot before translating. **Place face** passes an outward unit normal and a contact point from the full mesh in unposed asset coordinates. The worker measures exact Z contact. Flat cuts clip posed source triangles and validate the welded outputs at STL precision. Solid Boolean operations also cover cuts with added geometry. Open cuts try repair first, then clip and cap the intact seams and report defects that remain. The cutter and cap planes use signed offsets along their normal in mm.
 4. **Repair or export.** Repair cleans faces, stitches collinear T-junctions and patches supported boundary loops in source mm. The worker validates the canonical candidate before Apply. Native millimeter STL can reuse original bytes. When a rigid pose or unit conversion is needed, the worker writes full posed coordinates. The 3MF writer streams named parts into one build and groups linked model and support meshes into identity components. STL downloads preserve the same world millimeters.
 5. **Prepare supports.** The worker receives target parts, obstacles, and validated settings. Overhang angles are from the plate. Branch and needle angles are from vertical. Contact samples, missed positions, and support geometry use posed world millimeters. The editor previews the resulting mesh, missed contacts, and proposed pose together. The support part stores its target ID for selection export and stale-support cleanup.
 6. **Commit and recover.** Each edit job has a worker that terminates after completion or cancellation. The Contour guide keeps one worker and a reusable mesh for the active part and pose. It coalesces repeated moves. The scene owns the retained files and buffer references. Undo and redo share unchanged assets and restore named scene revisions. Undoing a cut also restores its cutter draft.
 
 The STL encoder accepts interleaved kernel vertex properties using the supplied stride. Source and exact preview positions have a stride of three. Keep future precision conversions explicit at this boundary.
 
-Contour drafts store one landmark per approved material section in posed world millimeters. The trace returns U/V millimeter loops, grouped by nesting so a hollow rim follows its outer ring. Local and Contour can both rejoin components across unselected seams. The solid cutter matches opposed cap sections. The surface cutter pairs directed rim segments from shared intersection IDs. The resulting connectivity groups determine which material moves together. When an additional attachment prevents separation, the worker returns its landmark and world-space line segments in a `cut-attached` reply. Undo restores the approved landmarks and the accepted plane with the draft.
+Local drafts store one landmark per approved material section in posed world millimeters. `Draw cut` orders visible surface hits along a line through the camera and retains gaps in the samples. The trace returns U/V millimeter loops, grouped by nesting so a hollow rim follows its outer ring. The surface clipper pairs directed rim segments from shared intersection IDs. The Boolean path matches opposed cap sections. Connectivity across unselected seams determines which material moves together. When another attachment prevents separation, the worker returns its landmark and world-space line segments in a `cut-attached` reply. Undo restores the approved landmarks and accepted plane.
 
-`contour.worker.ts` caches the posed input and section index. It sends an 8-bit mask in the traced plane's U/V coordinates along with the seam. The viewport moves that guide with the current plane until the next trace arrives. Display margin changes affect only the footprint. `useCutPreview.ts` schedules full validation automatically after movement stops. `cutPrecision.ts` checks the float32 STL weld and can retriangulate a collapsed facet's neighborhood without moving vertices. `mesh.worker.ts` uses the verified facets for both viewport geometry and the stored STL. A small nearby retry retains the picked seams, uses a single plane across a Global batch, and returns the accepted plane or outline with the result.
+`contour.worker.ts` caches the posed input and section index. It sends an 8-bit mask in the traced plane's U/V coordinates along with the seam. The viewport moves that guide with the current plane until the next trace arrives. Display margin changes affect only the footprint. `useCutPreview.ts` schedules full validation automatically after movement stops. `cutPrecision.ts` checks the float32 STL weld and can retriangulate a collapsed facet's neighborhood without moving vertices. `planeSurfaceCut.ts` validates directly clipped closed meshes and checks nearby positions for crossed sections. `mesh.worker.ts` uses the verified facets for the viewport and stored STL. Retries retain the picked seams and use one shared plane in a Global batch.
 
 Surface outline picking checks the ray against the original posed mesh and nearer visible meshes. Undo retains the confirmed anchors in world millimeters. The cutter uses their U/V projections in the fixed sketch frame and near/far millimeters relative to it. The geometry job returns two independently editable assets in world coordinates. Connector centers use U/V millimeters relative to the cap bounds center. The worker reports the fitted dimensions separately from the requested dimensions.

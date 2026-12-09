@@ -1,5 +1,14 @@
 import { writeBinaryStl } from './stl.ts';
 
+export const sergeantSamplePath = '/__pieceout_stress/sergeant.stl';
+
+/** The supplied fixture is served only by an opted-in local development build. */
+export async function sergeantSampleStl(): Promise<File> {
+  const response = await fetch(sergeantSamplePath);
+  if (!response.ok) throw new Error('The temporary Sergeant sample is unavailable. Open its STL directly.');
+  return new File([await response.blob()], 'Scoundrel_sergeant_body.stl', { type: 'model/stl' });
+}
+
 /** Build a small watertight lathed fixture in millimeters, including both flat caps. */
 export function sampleStl(): File {
   const profile = [

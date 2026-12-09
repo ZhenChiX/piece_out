@@ -17,7 +17,7 @@ async function drag(page, from, to, cancel = false) {
 
 /** Read the displayed Euler angles independently with Three's XYZ convention. */
 async function readPlane(page) {
-  await openPanel(page, /Plane precision|Rectangle dimensions and orientation/);
+  await openPanel(page, 'Plane precision');
   const degrees = await page.getByRole('group', { name: 'Orientation from preset' })
     .getByRole('spinbutton').evaluateAll((nodes) => nodes.map((node) => Number(node.value)));
   const n = new Vector3(0, 0, 1).applyEuler(new Euler(...degrees.map(MathUtils.degToRad), 'XYZ'));
@@ -28,6 +28,19 @@ async function readPlane(page) {
 export async function openPanel(page, title) {
   const summary = page.locator('summary:is(.panel-title, .section-summary)').filter({ hasText: title });
   if (await summary.locator('..').getAttribute('open') === null) await summary.click();
+}
+
+/** Project a visible mesh point from the editor's framed isometric view. */
+export function projectFramed(point, canvas, center, size) {
+  const camera = new PerspectiveCamera(40, canvas.width / canvas.height);
+  camera.up.set(0, 0, 1);
+  const target = new Vector3(...center);
+  const distance = size * Math.max(1, 0.9 / camera.aspect);
+  camera.position.copy(target).addScaledVector(new Vector3(1.27, -1.82, 1.25), distance);
+  camera.lookAt(target);
+  camera.updateMatrixWorld();
+  const { x, y } = new Vector3(...point).project(camera);
+  return [canvas.x + (x + 1) * canvas.width / 2, canvas.y + (1 - y) * canvas.height / 2];
 }
 
 /** The inspector scrolls independently while both the canvas and the commit button stay in view. */
@@ -181,10 +194,12 @@ export async function editorInteractions(page, downloadPieces) {
   assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
   await page.mouse.up();
   assert.ok(Number(await page.getByLabel('Position (mm)', { exact: true }).inputValue()) > start + 1);
-  assert.deepEqual((await readPlane(page)).normal, [0, 0, 1]);
+  const movedPlane = await readPlane(page);
+  assert.deepEqual(movedPlane.normal, [0, 0, 1]);
   await button('Local').click();
-  assert.equal(Number(await page.getByLabel('Center X (mm)', { exact: true }).inputValue()), 5);
-  assert.equal(Number(await page.getByLabel('Center Y (mm)', { exact: true }).inputValue()), 0);
+  assert.deepEqual(await readPlane(page), movedPlane);
+  assert.ok(await button('Split model').isDisabled());
+  assert.ok(await button('Size').isDisabled());
   await button('Global').click();
 
   await page.keyboard.down('Shift');
@@ -197,13 +212,6 @@ export async function editorInteractions(page, downloadPieces) {
   const shifted = await readPlane(page);
   assert.ok(Math.abs(rotated.offset - shifted.offset) > 0.1);
   assert.deepEqual(shifted.normal, rotated.normal);
-  await button('Size').click();
-  assert.equal(await button('Local').getAttribute('aria-pressed'), 'true');
-  const width = page.getByLabel('Width U (mm)', { exact: true });
-  const extent = Number(await width.inputValue());
-  await drag(page, [0.75, 0.35], [0.82, 0.31]);
-  assert.ok(Number(await width.inputValue()) > extent * 1.2);
-  await button('Global').click();
   await page.getByLabel('Show plane').uncheck();
   await page.getByLabel('Show plane').check();
   assert.deepEqual(await readPlane(page), shifted);
@@ -236,19 +244,17 @@ export async function editorInteractions(page, downloadPieces) {
   await button('Z').click();
   await button('Rotate').click();
   await drag(page, [0.78, 0.32], [0.70, 0.39]);
-  const local = await readPlane(page);
-  await button('Local').click();
-  await button('Fit region to selection').click();
+  const recut = await readPlane(page);
   await button('Split model').click();
   await row.filter({ hasText: 'Housing-positive-positive.stl' }).waitFor();
   assert.equal(await row.count(), 3);
-  const pieces = await downloadPieces(page, 'Housing-positive', local);
+  const pieces = await downloadPieces(page, 'Housing-positive', recut);
   assert.ok(pieces.every((piece) => piece.capFacets > 0 && piece.degenerateFacets === 0));
   assert.ok(Math.abs(pieces[0].volume + pieces[1].volume - positive.volume) < 0.02);
   assert.ok(pieces[0].minDistance > -1e-5 && pieces[1].maxDistance < 1e-5);
   await button('Undo').click();
   assert.equal(await row.count(), 2);
-  assert.deepEqual(await readPlane(page), local);
+  assert.deepEqual(await readPlane(page), recut);
   assert.equal(await button('Cutter').getAttribute('aria-pressed'), 'true');
   console.log('PASS camera/model/cutter focus, mouse poses, solo, group move, tilted STL exports and desktop layouts');
 }

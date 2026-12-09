@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { PerspectiveCamera, Vector3 } from 'three';
 import { planeFrame } from '../src/mesh/plane.ts';
 import { readThreeMf } from '../src/mesh/threeMf.ts';
 import { observeCutPreviews } from './cut-preview-evidence.mjs';
-import { openPanel } from './editor-interactions.mjs';
+import { openPanel, projectFramed as project } from './editor-interactions.mjs';
 import { makeFixture, makeProngsFixture, makeWaistFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
 
@@ -44,25 +43,18 @@ export async function contourShapeWorkflow(page) {
     await page.mouse.move(...to, { steps: 10 });
     await page.mouse.up();
   }
-  function project(point, box, center, size) {
-    const camera = new PerspectiveCamera(40, box.width / box.height);
-    camera.up.set(0, 0, 1);
-    camera.position.copy(center).add(new Vector3(1.27, -1.82, 1.25).multiplyScalar(Math.max(1, 0.9 / camera.aspect) * size));
-    camera.lookAt(center);
-    camera.updateMatrixWorld();
-    const { x, y } = new Vector3(...point).project(camera);
-    return [box.x + (x + 1) * box.width / 2, box.y + (1 - y) * box.height / 2];
-  }
-
   await open('contour-prongs.stl', makeProngsFixture());
-  await button('Contour').click();
-  assert.equal(await page.getByRole('group', { name: 'Cut scope' }).count(), 0);
+  const methods = page.getByRole('group', { name: 'Cut method' });
+  assert.deepEqual(await methods.getByRole('button').allTextContents(), ['Plane', 'Surface outline']);
+  const scope = page.getByRole('group', { name: 'Cut scope' });
+  await scope.getByRole('button', { name: 'Local' }).click();
+  assert.equal(await methods.getByRole('button', { name: 'Plane' }).getAttribute('aria-pressed'), 'true');
   await button('Place plane manually').click();
   await button('Z').click();
   await enter('Position (mm)', 6);
   await button('Pick seam').click();
   const prongs = await canvas.boundingBox();
-  const prongPoint = (p) => project(p, prongs, new Vector3(10, 4, 7), 20);
+  const prongPoint = (p) => project(p, prongs, [10, 4, 7], 20);
   await page.mouse.click(...prongPoint([4, 1, 6]));
   await page.getByRole('slider', { name: 'Contour margin' }).waitFor();
   await legend.getByText('Detached').waitFor();
@@ -119,11 +111,11 @@ export async function contourShapeWorkflow(page) {
   await button('Reset scene').click();
 
   await open('waist.stl', makeWaistFixture());
-  await button('Contour').click();
+  await button('Local').click();
   await button('Place plane manually').click();
   await enter('Position (mm)', 8);
   await button('Pick seam').click();
-  await page.mouse.click(...project([0, -3, 8], await canvas.boundingBox(), new Vector3(0, 0, 9), 28));
+  await page.mouse.click(...project([0, -3, 8], await canvas.boundingBox(), [0, 0, 9], 28));
   await legend.getByText('Detached').waitFor();
   assert.equal(await page.getByLabel('Picked seams').textContent(), '1 picked');
   assert.equal(await page.getByLabel('Attached piece').count(), 0);
@@ -138,11 +130,11 @@ export async function contourShapeWorkflow(page) {
   await button('Reset scene').click();
 
   await open('bridged-prongs.stl', makeProngsFixture(false, true));
-  await button('Contour').click();
+  await button('Local').click();
   await button('Place plane manually').click();
   await enter('Position (mm)', 6);
   const bridge = await canvas.boundingBox();
-  const bridgePoint = (point) => project(point, bridge, new Vector3(10, 4, 7.5), 20);
+  const bridgePoint = (point) => project(point, bridge, [10, 4, 7.5], 20);
   await button('Pick seam').click();
   await page.mouse.click(...bridgePoint([4, 1, 6]));
   const attachment = page.getByText('This piece is still attached.', { exact: true });
@@ -174,7 +166,7 @@ export async function contourShapeWorkflow(page) {
   await button('Reset scene').click();
 
   await open('precision-prongs.stl', makeProngsFixture());
-  await button('Contour').click();
+  await button('Local').click();
   await button('Place plane manually').click();
   await openPanel(page, 'Plane precision');
   const rotation = [-5.602363, -2.339818, 147.8361];
@@ -184,7 +176,7 @@ export async function contourShapeWorkflow(page) {
   const { n } = planeFrame({ axis: 'Z', rotation, offset });
   const at = (offset - n[0] * 4 - n[1]) / n[2];
   await button('Pick seam').click();
-  await page.mouse.click(...project([4, 1, at], await canvas.boundingBox(), new Vector3(10, 4, 7), 20));
+  await page.mouse.click(...project([4, 1, at], await canvas.boundingBox(), [10, 4, 7], 20));
   await legend.getByText('Detached').waitFor();
   const precision = await applyPreview(split);
   assert.equal(precision.plane.offset, precision.requestedPlane.offset, 'repair preserves the requested tilted plane');

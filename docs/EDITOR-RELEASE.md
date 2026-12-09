@@ -108,19 +108,19 @@ Repair can patch simple folded openings with four edges. The standard pass limit
 
 If closure fails, select one part, set its plane in **Cutter**, and choose **Cut open mesh**. The worker tries conservative repair first. **Global** requires a complete, consistently wound cross-section across the full plane. **Local** requires every seam of the selected piece to be intact. A damaged neighboring branch can stay attached with its original facets and openings. If the selected seam crosses the damage, move the plane or choose a different component. Exports mark pieces with remaining defects for slicer inspection. A mixed selection cuts its closed parts and skips invalid targets.
 
-Surface cuts and single-part Local or Contour cuts can retry STL precision collisions at nearby positions within 0.005 mm. The retries keep the footprint and picked seam landmarks. The finished cut and Undo use the accepted position, and the editor reports any shift. A broken seam still needs a different cut or repair.
+Single-part plane cuts can retry STL precision collisions within 0.005 mm. For a crossed section on a closed mesh, the flat cutter also checks nearby sections up to 0.25 mm away and keeps the picked seam landmarks. The editor reports the shift and previews the accepted cut. A broken seam still needs a different cut or repair.
 
-Cutter opens with a clear viewport. Choose **Plane**, **Contour**, or **Surface outline** at the top of the right dock. Use the positioning or outline controls below, then pick seams for Contour, add an optional connector, and review the colored pieces. Drag the position slider or type a precise offset beside it. Use the expandable precision controls for numeric rotation and sizing.
+Cutter opens with a clear viewport. Choose **Plane** or **Surface outline** at the top of the right dock. Under Plane, choose the scope, position the cut, and review the colored pieces. Drag the position slider or type a precise offset beside it. **Plane precision** contains numeric rotation and the Local detach side.
 
-In **Plane**, choose **Global** to cut through the whole selection or **Local** to cut within a rectangle. Both let you start with **Draw cut** (**K**) or **Place plane**. Move and rotate the plane with **G** and **R**. Drag a Local rectangle corner, use **S** to resize it, or open **Rectangle dimensions and orientation** for numeric values. The rectangle selects complete seams inside it. Neighbors with partly enclosed seams stay attached.
+In **Plane**, choose **Global** to cut through the whole selection or **Local** to follow specific contours on one model. Both let you start with **Draw cut** (**K**) or **Place plane**. Move and rotate the plane with **G** and **R**.
 
-In **Contour**, draw across a branch to snap to its nearby closed cross-section. You can also place the plane, choose **Pick seam**, and click the intended branch. A hollow cross-section includes its inner and outer rims and keeps the bore open. Each new pick starts with a small fitted margin. Use **S** or **Margin (mm)** to adjust the footprint. Local and Contour both follow connectivity across the plane. On a waist cut, an arm or ribbon that crosses the plane below the waist stays with the torso when its seam is outside the footprint.
+In **Local**, draw across one branch to select its cross-section. Draw across two visible branches to select both across the intervening gap. Both detached branches can share a single output with distinct shells. You can also place the plane, choose **Pick seam**, and click the intended branch. A hollow section includes its inner and outer rims and keeps the bore open. Use **S** or **Margin (mm)** to grow the display outline around the selected seams. On a waist cut, arms and ribbons that cross the plane stay with the torso when their seams are unselected.
 
 If another seam still joins the piece, the cutter marks it in coral and keeps **Split model** disabled. Choose **Add suggested seam** to approve that attachment or move the plane to cut through a single connection. Use **Add seam** to pick another attachment directly and **Remove last seam** to undo an added pick. OrcaSlicer's selective-cut interaction informed this workflow. [OrcaSlicer cut gizmo](https://github.com/OrcaSlicer/OrcaSlicer/blob/80ddae6d3b3801a05adf1df4faa102d8bdbfd45a/src/slic3r/GUI/Gizmos/GLGizmoCut.cpp#L2299-L2364)
 
-If the picked seam ends, opens, or slides away from its landmark, try **Find nearby seam** or **Replace seam**. Switch to **Plane** with **Local** scope for a rectangular footprint. In Local and Contour, **Automatic** chooses the smaller eligible closed side by volume, or by bounds for an open surface. Override this with **Detach side** in the precision controls.
+If the picked seam ends, opens, or slides away from its landmark, try **Find nearby seam** or **Replace seam**. **Automatic** chooses the smaller eligible closed side by volume, or by bounds for an open surface. Override this with **Detach side** in the precision controls.
 
-While you move a Global plane, the gold-and-blue guide follows the plane directly on the model. Local and Contour tint the area around the seam. Contour follows the picked cross-section and fills the padded footprint when you stop moving. Surface outline shows the near and far bounds of the cut.
+While you move a Global plane, the gold-and-blue guide follows the plane directly on the model. Local follows the picked sections and fills their padded outlines after movement. Surface outline shows the near and far bounds of the cut.
 
 The full mesh checks start automatically after the cutter settles, including on dense models. Solid gold and blue show the verified pieces that **Split model** will apply. The cutter first tries to fix collapsed STL facets at the requested position. If it needs a small precision adjustment, the verified preview shows the accepted position along with the adjustment in millimeters. **Separate preview pieces** offsets the display for inspection. The finished split keeps the pieces at their mating coordinates. Cancel or leave Cutter to keep the current scene.
 
@@ -157,6 +157,19 @@ npm run test:browser -- --300mb
 ~~~
 
 The browser runner serves the production build at both the root and the repository path. It blocks off-origin requests. Small fixtures independently check cap closure, winding, volume, units, and placement. Browser runs exercise the reported three-edge seam, mixed-selection cutting, repair undo and redo, face placement, format export and reimport, and desktop layouts through 3840 × 2160 with scaled viewport checks.
+
+### Run the temporary Sergeant sample
+
+Set `PIECEOUT_SERGEANT_STL` to your copy of `Scoundrel_sergeant_body.stl`. The local development server then shows **Add Sergeant sample** alongside the built-in pawn. The public repository and production builds contain no copy of the supplied STL.
+
+~~~sh
+PIECEOUT_SERGEANT_STL=/path/to/Scoundrel_sergeant_body.stl npm run dev
+PIECEOUT_SERGEANT_STL=/path/to/Scoundrel_sergeant_body.stl npm run test:browser -- --sergeant
+~~~
+
+The private browser test uses the 307,750-triangle file and verifies a Global plane at Z = 14.92021 mm and Local strokes across one and two legs. It checks watertight exports against the rendered preview and counts the detached shells. Set `PIECEOUT_CUT_SCREENSHOTS` to an existing folder to save the three verified previews locally.
+
+The Global cut held the requested offset. The one-leg and two-leg cuts moved 0.25 mm and 0.005 mm respectively to reach a closed section. Exact verification took 4.02, 5.96, and 5.03 seconds in the three cases. The test used Full detail in Chromium 156.0.8078.79 with SwiftShader at 1420 × 955 on an AMD EPYC 9V74 runner with a four-core quota while the near-limit benchmark also ran.
 
 An OrcaSlicer 2.5.2 project with required Production references imported both of its package-local objects. The regression suite checks internal paths, mixed winding, seam collisions, local sealing, and open-mesh cuts. The Local regression detaches one prong from a model with a nonplanar four-edge opening across the other prong's seam. It checks that the damaged prong's faces remain as authored.
 

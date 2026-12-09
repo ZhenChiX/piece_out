@@ -119,9 +119,9 @@ export type AttachedCut = { kind: 'cut-attached'; suggestions: SuggestedSeam[] }
 
 export type Job =
   | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
-  | { kind: 'sample' }
+  | { kind: 'sample'; model?: 'sergeant' }
   | CutJob
-  | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[]; localSide?: CutRegion['side']; surfaceCut: boolean; contour?: 'pick' | 'add' }
+  | { kind: 'guide'; target: Target; plane: Plane; hits: (Vec3 | null)[]; localSide?: CutRegion['side']; surfaceCut: boolean; contour?: 'stroke' | 'pick' | 'add' }
   | { kind: 'nearby'; target: Target; plane: Plane & { region: CutRegion } }
   | { kind: 'overhang'; target: Target; angle: number }
   | ({ kind: 'support'; targets: SupportTarget[]; obstacles: SupportTarget[]; autoPlace: boolean } & SupportConfiguration)

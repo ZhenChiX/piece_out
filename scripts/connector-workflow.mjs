@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { observeCutPreviews } from './cut-preview-evidence.mjs';
 import { makeFixture, makeProngsFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
-import { openPanel } from './editor-interactions.mjs';
+import { projectFramed } from './editor-interactions.mjs';
 
 /** The draft leaves only committed scene rows visible in the inspector. */
 export async function connectorWorkflow(page) {
@@ -42,20 +42,16 @@ export async function connectorWorkflow(page) {
   }
 
   await open('prongs.stl', makeProngsFixture(), 'Local');
-  await openPanel(page, 'Rectangle dimensions and orientation');
   await enter('Position (mm)', 6);
-  await enter('Center X (mm)', 4);
-  await enter('Width X (mm)', 2);
-  await page.getByRole('alert').filter({ hasText: /part of a cut seam/ }).waitFor();
   assert.equal(await legend.count(), 0);
   assert.ok(await split.isDisabled());
-  await enter('Center X (mm)', 8.5);
-  await enter('Width X (mm)', 15);
+  const canvas = await page.locator('canvas').boundingBox();
+  await button('Pick seam').click();
+  await page.mouse.click(...projectFramed([4, 1, 6], canvas, [10, 4, 7], 20));
+  await enter('Margin (mm)', 12);
   await legend.getByText('Detached').waitFor();
   await legend.getByText('Remainder').waitFor();
-  await page.getByText('Partially enclosed neighbors stay attached.').waitFor();
   await page.getByRole('checkbox', { name: 'Separate preview pieces' }).check();
-  const canvas = await page.locator('canvas').boundingBox();
   await page.mouse.click(canvas.x + canvas.width * 0.1, canvas.y + canvas.height * 0.4);
   assert.ok(await legend.isVisible(), 'a click without a plane drag keeps the verified preview');
   assert.equal(await rows.count(), 1);
@@ -112,5 +108,5 @@ export async function connectorWorkflow(page) {
   await legend.waitFor();
   await button('Redo').click();
   assert.equal(await rows.count(), 2);
-  console.log('PASS exact Local preview, grazing neighbor, pre-cut connector fit, matched STL exports, and atomic undo/redo');
+  console.log('PASS exact Local preview, untouched neighbor, pre-cut connector fit, matched STL exports, and atomic undo/redo');
 }

@@ -149,7 +149,7 @@ function traceBoundaries(mesh: IndexedMesh, plane: Plane, triangles?: number[]):
 }
 
 /** A tracked cut stays near its picked landmark. A nearer broken rim is an error. */
-function nearestLoop(boundaries: Boundary[], stroke: Vec2[], reach: number, tracking: boolean): Vec2[] {
+function nearestLoop(boundaries: Boundary[], stroke: Vec2[], reach: number, tracking: boolean, edgeOnly = false): Vec2[] {
   // Mean distance avoids snapping to a different seam that grazes only one endpoint.
   let best = Infinity, nearest: Vec2[] | undefined;
   for (const { edges, loop } of boundaries) {
@@ -157,7 +157,7 @@ function nearestLoop(boundaries: Boundary[], stroke: Vec2[], reach: number, trac
     for (const [a, b] of edges) for (let j = 0; j < stroke.length; j++) {
       proximity[j] = Math.min(proximity[j], distanceToSegment(stroke[j], a, b));
     }
-    const covered = (tracking || stroke.length === 1) && loop && contains(stroke[0], loop);
+    const covered = !edgeOnly && (tracking || stroke.length === 1) && loop && contains(stroke[0], loop);
     const distance = proximity.reduce((sum, d) => sum + d, 0) / stroke.length;
     // Prefer a section that still contains the picked landmark. Use edge distance
     // to resolve nested loops and preserve the nearest open seam as a failure.
@@ -169,18 +169,31 @@ function nearestLoop(boundaries: Boundary[], stroke: Vec2[], reach: number, trac
   return nearest;
 }
 
-/** Fit a rectangle or pick a material section on the posed mesh. Adding a section
- * uses the same trace as the pick to reject duplicate selections at the current depth. */
-export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: Vec3[],
-  side: CutRegion['side'] = plane.region?.side ?? 'auto', contour?: 'pick' | 'add'): CutRegion {
+/** Fit a legacy rectangle, pick a seam, or collect the sections touched by a drawn line.
+ * Stroke hits come from visible source triangles on the camera's cut plane. */
+export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: (Vec3 | null)[],
+  side: CutRegion['side'] = plane.region?.side ?? 'auto', contour?: 'stroke' | 'pick' | 'add'): CutRegion {
   const { u, v } = planeFrame(plane);
-  const stroke = hits.map((point): Vec2 => [dot(point, u), dot(point, v)]);
+  const samples = hits.map((point): Vec2 | null => point && [dot(point, u), dot(point, v)]);
+  const stroke = samples.filter((point): point is Vec2 => point !== null);
   const from = stroke[0], to = stroke[stroke.length - 1];
   if (!from || !to) throw new Error('Draw across a visible area of the selected part.');
   const reach = stroke.length === 1 && plane.region
     ? Math.max(0.5, Math.min(6, Math.min(plane.region.width, plane.region.height) * 0.35))
     : Math.max(0.5, Math.hypot(to[0] - from[0], to[1] - from[1]) / 2);
   const boundaries = traceBoundaries(mesh, plane);
+  if (contour === 'stroke') {
+    // Test each actual hit against the rims. The gap between hits can cross
+    // background or an occluded branch and adds no evidence for selecting it.
+    const tolerance = Math.max(0.015, ...stroke.map((point) => Math.max(...point.map(Math.abs)) * 2e-6));
+    const sections = sectionGroups(boundaries);
+    const alongStroke = samples.map((point) => {
+      if (!point) return null;
+      const rim = nearestLoop(boundaries, [point], tolerance, false, true);
+      return sections.find((section) => section.includes(rim))!;
+    });
+    return regionOfSections(plane, strokeSections(alongStroke), side, true);
+  }
   const loop = nearestLoop(boundaries, stroke, reach, false);
   const section = contour ? sectionGroups(boundaries).find((group) => group.includes(loop))! : [loop];
   const { region } = plane;
@@ -192,10 +205,34 @@ export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: Vec3[],
     }
     return { ...region, snap: { ...snap, additional: [...existing, sectionAnchor(plane, section)] } };
   }
-  const [left, bottom, right, top] = sectionBounds(section[0]);
+  return regionOfSections(plane, [section], side, Boolean(contour));
+}
+
+/** A short inset of a much smaller section between hits on the same larger
+ * section is usually relief on that limb. A background gap breaks the run. */
+function strokeSections(samples: (MaterialSection | null)[]): MaterialSection[] {
+  const unique = new Set(samples.filter((section): section is MaterialSection => section !== null));
+  function envelopeArea(section: MaterialSection) {
+    const [left, bottom, right, top] = sectionBounds(section[0]);
+    return (right - left) * (top - bottom);
+  }
+  return [...unique].filter((section) => {
+    const first = samples.indexOf(section), last = samples.lastIndexOf(section);
+    const neighbor = samples[first - 1];
+    return !neighbor || neighbor !== samples[last + 1] ||
+      !samples.slice(first, last + 1).every((sample) => sample === section) ||
+      envelopeArea(section) >= envelopeArea(neighbor) * 0.15;
+  });
+}
+
+function regionOfSections(plane: Plane, sections: MaterialSection[], side: CutRegion['side'], snap: boolean): CutRegion {
+  const bounds = sections.map(([outer]) => sectionBounds(outer));
+  const left = Math.min(...bounds.map(([u]) => u)), bottom = Math.min(...bounds.map(([, v]) => v));
+  const right = Math.max(...bounds.map((range) => range[2])), top = Math.max(...bounds.map((range) => range[3]));
+  const [first, ...additional] = sections.map((section) => sectionAnchor(plane, section));
   return { u: (left + right) / 2, v: (bottom + top) / 2,
     width: Math.max(0.001, (right - left) * 1.06), height: Math.max(0.001, (top - bottom) * 1.06),
-    side, snap: contour ? sectionAnchor(plane, section) : undefined };
+    side, snap: snap ? { ...first, additional: additional.length ? additional : undefined } : undefined };
 }
 
 function sectionGroups(boundaries: Boundary[]): MaterialSection[] {

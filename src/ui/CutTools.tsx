@@ -6,21 +6,19 @@ import { Icon } from './Icon.tsx';
 import { NumberField } from './InspectorFields.tsx';
 import { previewColors } from './surfaceOverlay.ts';
 
-export type CutMethod = 'plane' | 'contour' | 'outline';
+export type CutMethod = 'plane' | 'outline';
 const methods = [
-  { id: 'plane', label: 'Plane', icon: 'plane', help: 'Cut through the whole selection or enclose seams in a Local rectangle.' },
-  { id: 'contour', label: 'Contour', icon: 'contour', help: 'Cut through the seams you pick on the selected part.' },
+  { id: 'plane', label: 'Plane', icon: 'plane', help: 'Cut through the whole selection with Global or pick individual seams with Local.' },
   { id: 'outline', label: 'Surface outline', icon: 'outline', help: 'Place points on the model and trim within a depth range.' },
 ] as const;
 
-export function CutMethods({ method, canContour, canOutline, disabled, onMethod }: {
-  method: CutMethod; canContour: boolean; canOutline: boolean; disabled: boolean; onMethod: (method: CutMethod) => void;
+export function CutMethods({ method, canOutline, disabled, onMethod }: {
+  method: CutMethod; canOutline: boolean; disabled: boolean; onMethod: (method: CutMethod) => void;
 }) {
   return <div className="cut-methods" role="group" aria-label="Cut method">
     {methods.map(({ id, label, icon, help }) => <button key={id} type="button" aria-pressed={id === method}
-      disabled={disabled || id === 'contour' && !canContour || id === 'outline' && !canOutline}
-      {...hint(id === 'outline' && !canOutline ? 'Select one closed model to draw a surface outline.'
-        : id === 'contour' && !canContour ? 'Select one model to pick a contour.' : help)}
+      disabled={disabled || id === 'outline' && !canOutline}
+      {...hint(id === 'outline' && !canOutline ? 'Select one closed model to draw a surface outline.' : help)}
       onClick={() => onMethod(id)}><Icon name={icon} size={15} />{label}</button>)}
   </div>;
 }
@@ -39,7 +37,7 @@ export function CutReview({ result, adjustment, separate, onSeparate }: {
         {result.results.some(({ seam }) => seam?.length) && <span><i style={{ background: previewColors.seam }} /> Seam</span>}
       </p>
     </div>
-    {adjustment > 0 && <p className="tool-note">Cut adjusted by {Number(adjustment.toPrecision(2))} mm for clean STL edges.</p>}
+    {adjustment > 0 && <p className="tool-note">Cut adjusted by {Number(adjustment.toPrecision(2))} mm to close the seam.</p>}
     {result.results.some(({ partial }) => partial) && <p className="tool-note">Partially enclosed neighbors stay attached.</p>}
     {result.results.some(({ pieces }) => pieces.some(({ source }) => source.openCut)) &&
       <p className="tool-note geometry-warning">Some output meshes retain existing defects.</p>}

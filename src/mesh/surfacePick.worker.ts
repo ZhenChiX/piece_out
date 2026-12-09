@@ -8,8 +8,8 @@ export type SurfacePickPart = Target & { bounds: Bounds };
 export type SurfacePickInput = { parts: SurfacePickPart[]; selected: string };
 export type SurfacePickRay = { origin: Vec3; direction: Vec3; near: number; far: number };
 export type SurfacePickResult = { kind: 'surface'; point: Vec3 } | { kind: 'background' | 'occluded' | 'unavailable' };
-export type SurfacePickRequest = { kind: 'prepare'; input: SurfacePickInput } | { kind: 'pick'; id: number; ray: SurfacePickRay };
-export type SurfacePickReply = { kind: 'ready' | 'error' } | { kind: 'picked'; id: number; result: SurfacePickResult };
+export type SurfacePickRequest = { kind: 'prepare'; input: SurfacePickInput } | { kind: 'pick'; id: number; rays: SurfacePickRay[] };
+export type SurfacePickReply = { kind: 'ready' | 'error' } | { kind: 'picked'; id: number; hits: SurfacePickResult[] };
 
 type Surface = { part: SurfacePickPart; bounds: Box3; pose: Matrix4; inverse: Matrix4 };
 const worker = self as DedicatedWorkerGlobalScope;
@@ -73,8 +73,9 @@ worker.onmessage = ({ data }: MessageEvent<SurfacePickRequest>) => {
         selectedIndex = await build(target);
         worker.postMessage({ kind: 'ready' } satisfies SurfacePickReply);
       } else {
-        const result = await pick(data.ray);
-        worker.postMessage({ kind: 'picked', id: data.id, result } satisfies SurfacePickReply);
+        const hits = [];
+        for (const ray of data.rays) hits.push(await pick(ray));
+        worker.postMessage({ kind: 'picked', id: data.id, hits } satisfies SurfacePickReply);
       }
     } catch {
       worker.postMessage({ kind: 'error' } satisfies SurfacePickReply);

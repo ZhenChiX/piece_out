@@ -11,22 +11,24 @@ import { writeThreeMf } from './threeMf.ts';
 import { exportAssemblies } from './exportLayout.ts';
 import { createDetail, createPreview } from './preview.ts';
 import { splitOpenWithPrecisionRetry } from './openCut.ts';
+import { canFallbackPlaneCut, splitClosedSurface } from './planeSurfaceCut.ts';
 import { findNearbySection, lostSection, suggestCutRegion, suggestGlobalCut, trackedSections } from './cutGuide.ts';
 import { ContourAttachmentError } from './contourSelection.ts';
 import { shapePlanes, splitShape } from './shapeCut.ts';
 import { shapeProblem } from './shapeDraft.ts';
 import { measureOverhangs } from './overhang.ts';
 import { meshHealth, repairMesh } from './repair.ts';
-import { sampleStl } from './sample.ts';
+import { sampleStl, sergeantSampleStl } from './sample.ts';
 import { MAX_COORDINATE_MM, readBinaryStl, writeBinaryStl } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import { platePose } from './placement.ts';
 import { validateSupportConfiguration } from './supportSettings.ts';
 import { noCutSeam, partialCutSeam, planeFrame, projectedRange, transformCap } from './plane.ts';
-import { rotationMatrix, transformPositions } from './transform.ts';
+import { rotatedBounds, rotationMatrix, transformPositions } from './transform.ts';
 import type { CapPlane, ConnectorFit, ConnectorSettings, CutResult, IndexedMesh, Inspection, Job, MeshAsset, PartPose, Plane, ShapeCut, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
 
 const worker = self as DedicatedWorkerGlobalScope;
+declare const __SERGEANT_SAMPLE__: boolean;
 
 /** Transfer draw buffers to the UI. Source Files clone as immutable blob handles. */
 function reply(message: WorkerReply, assets: MeshAsset[] = []): void {
@@ -130,12 +132,24 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
   }
   let transformed: Manifold | undefined;
   try {
+    const bounds = rotatedBounds(mesh.bounds, target.rotation, target.translation);
+    const [min, max] = projectedRange(bounds, normal);
+    if (!shape && !plane.region && (plane.offset <= min || plane.offset >= max)) return null;
+    if (matrix && (!shape && !connector || plane.region?.snap)) transformPositions(mesh.positions, matrix);
+    if (!shape && !connector) {
+      try {
+        // A flat cut only needs to change the intersected facets. Keep the
+        // boolean path for special cases and for cuts with added geometry.
+        return await prepareClosedPlaneCut(kernel, mesh, { bounds, volume: solid.volume }, plane, output, stage, retry);
+      } catch (error) {
+        if (!canFallbackPlaneCut(error)) throw error;
+      }
+    }
     if (matrix) transformed = solid.body.transform(matrix);
     const body = transformed ?? solid.body;
     const source = { ...solid, body, bounds: body.boundingBox() };
     const [low, high] = projectedRange(source.bounds, normal);
     if (!shape && !plane.region && (plane.offset <= low || plane.offset >= high)) return null;
-    if (plane.region?.snap && matrix) transformPositions(mesh.positions, matrix);
     const originals = sourceFaceIds(source);
     const settings = { ...output, connector, shape };
     try {
@@ -166,6 +180,24 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     transformed?.delete();
     solid.body.delete();
   }
+}
+
+/** Encode the same welded facets that passed closure and volume checks. */
+async function prepareClosedPlaneCut(kernel: ManifoldToplevel, mesh: ParsedStl, source: Pick<Solid, 'bounds' | 'volume'>,
+  plane: Plane, { id, name, caps }: CutOutput, stage: CutProgress, retry: boolean): Promise<PreparedCut | null> {
+  stage('Splitting and capping full mesh…', 0.45);
+  const start = performance.now();
+  const cut = splitClosedSurface(kernel, mesh, source, plane, retry, (index, count) =>
+    stage('Checking nearby closed seams…', 0.5 + 0.27 * index / count));
+  if (!cut) return null;
+  const cutMs = performance.now() - start;
+  stage('Preparing both STL downloads…', 0.8);
+  const exportStart = performance.now();
+  const outputCaps = cut.seam.length ? [...caps, { normal: planeFrame(cut.plane).n, offset: cut.plane.offset }] : caps;
+  const pieces: [MeshAsset, MeshAsset] = [await encodeKernel(cut.halves[0], name + '-positive.stl', outputCaps),
+    await encodeKernel(cut.halves[1], name + '-negative.stl', outputCaps)];
+  return { result: { id, pieces, seam: cut.seam, detached: cut.detached, partial: cut.partial },
+    plane: cut.plane, cutMs, exportMs: performance.now() - exportStart };
 }
 
 /** Validate and encode the clipped surface, retaining defects outside the approved seam. */
@@ -509,7 +541,7 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       return;
     }
     if (data.kind === 'guide') {
-      reply({ kind: 'progress', label: data.localSide ? 'Finding the section closest to the stroke…' : 'Checking the drawn Global plane…' });
+      reply({ kind: 'progress', label: data.localSide ? 'Finding the selected seams…' : 'Checking the drawn Global plane…' });
       const mesh = await posedMesh(data.target);
       const plane = data.localSide
         ? { ...data.plane, region: suggestCutRegion(mesh, data.plane, data.hits, data.localSide, data.contour) }
@@ -592,7 +624,8 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
     }
     reply({ kind: 'progress', label: 'Reading model geometry…' });
     const started = performance.now();
-    const file = data.kind === 'sample' ? sampleStl() : data.file;
+    const file = data.kind !== 'sample' ? data.file
+      : __SERGEANT_SAMPLE__ && data.model === 'sergeant' ? await sergeantSampleStl() : sampleStl();
     const { parts, notice } = await importModel(file, data.kind === 'sample' ? 1 : data.millimetersPerUnit);
     const assets: MeshAsset[] = [];
     let bytes = 0, readMs = performance.now() - started;

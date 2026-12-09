@@ -5,8 +5,9 @@ import { seamLoops } from '../src/mesh/cutOutline.ts';
 import { suggestCutRegion, trackedSections } from '../src/mesh/cutGuide.ts';
 import { createSolid, loadKernel } from '../src/mesh/kernel.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
+import { splitClosedSurface } from '../src/mesh/planeSurfaceCut.ts';
 import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
-import { makeOpposingTipsFixture } from './fixture.mjs';
+import { makeOpposingTipsFixture, makeProngsFixture } from './fixture.mjs';
 
 const kernel = await loadKernel();
 const plane = { axis: 'Z', offset: 6 };
@@ -58,6 +59,35 @@ test('Contour only releases opposing tips when each exact section is picked', ()
         assert.equal(piece.volume(), expectedVolume);
         assert.equal(seamLoops(cutFace(piece, plane, originals).seam, plane).length, seamCount);
       } finally { cut.halves.forEach((half) => half.delete()); }
+    }
+  } finally { source.body.delete(); }
+});
+
+test('a Local stroke selects exactly the prongs it hits, including across empty space', () => {
+  const mesh = readBinaryStl(Uint8Array.from(makeProngsFixture()).buffer, 1);
+  const source = createSolid(kernel, mesh);
+  const first = [[3, 1, 6], [5, 1, 6]];
+  const both = [...first, null, null, [15, 1, 6], [17, 1, 6]];
+  try {
+    for (const [hits, count] of [[first, 1], [both, 2], [both.toReversed(), 2]]) {
+      const region = suggestCutRegion(mesh, plane, hits, 'auto', 'stroke');
+      const draft = { ...plane, region };
+      assert.equal(trackedSections(mesh, draft).matches.length, count);
+      const cut = splitClosedSurface(kernel, mesh, source, draft, true);
+      assert.equal(cut.detached, 'positive');
+      assert.equal(cut.plane.offset, plane.offset);
+      assert.equal(cut.halves[0].volume, 192 * count);
+      assert.ok(Math.abs(cut.halves[1].volume - (source.volume - 192 * count)) < 1e-8);
+      const saved = readBinaryStl(writeBinaryStl(cut.halves[0].mesh), 1);
+      const { body } = createSolid(kernel, saved);
+      const components = body.decompose();
+      try {
+        assert.equal(components.length, count);
+        assert.equal(cut.halves[1].bounds.max[2], count === 1 ? 14 : 6);
+      } finally {
+        components.forEach((piece) => piece.delete());
+        body.delete();
+      }
     }
   } finally { source.body.delete(); }
 });

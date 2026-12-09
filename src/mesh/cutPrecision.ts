@@ -107,7 +107,8 @@ export function prepareCutStl(kernel: ManifoldToplevel, mesh: IndexedMesh, strid
  * rounding boundaries without repeatedly solving nearly identical drafts. */
 function precisionDeltas(scale: number): number[] {
   const step = Math.max(0.00001, scale * 1e-6);
-  return [...new Set([1, 8, 64].map((factor) => Math.min(0.005, step * factor)))].flatMap((shift) => [shift, -shift]);
+  const distances = [1, 8, 64].map((factor) => Math.min(0.005, step * factor));
+  return [...new Set([...distances, 0.005])].flatMap((shift) => [shift, -shift]);
 }
 
 /** Keep the same footprint and landmarks while resolving a quantized plane collision. */

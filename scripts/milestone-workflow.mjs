@@ -8,7 +8,7 @@ import { PerspectiveCamera, Vector3 } from 'three';
 import { observeCutPreviews } from './cut-preview-evidence.mjs';
 import { makeFixture, makeOpenProngsFixture, makeStitchFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
-import { openPanel } from './editor-interactions.mjs';
+import { openPanel, projectFramed } from './editor-interactions.mjs';
 
 /** Open a downloaded file for byte-level assertions or to reimport its exact contents. */
 async function save(page, button) {
@@ -232,14 +232,11 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await page.getByRole('spinbutton', { name: 'Position (mm)' }).fill('6');
   await page.getByRole('alert').getByText(/cut seam is open/).waitFor();
   assert.ok(await button('Cut open mesh').isDisabled());
-  await button('Size').click();
+  await button('Local').click();
   assert.equal(await button('Local').getAttribute('aria-pressed'), 'true');
-  await openPanel(page, 'Rectangle dimensions and orientation');
-  for (const [label, value] of [['Center X', '4'], ['Center Y', '4'], ['Width X', '6'], ['Height Y', '8']]) {
-    const input = page.getByRole('spinbutton', { name: label + ' (mm)', exact: true });
-    await input.fill(value);
-    await input.press('Enter');
-  }
+  await button('Pick seam').click();
+  const seamCanvas = await page.locator('canvas').boundingBox();
+  await page.mouse.click(...projectFramed([4, 1, 6], seamCanvas, [10, 4, 7], 20));
   const openLocal = await applyPreview(button('Cut open mesh'));
   const detached = await save(page, page.getByTestId('download-positive'));
   const retained = await save(page, page.getByTestId('download-negative'));
@@ -256,7 +253,7 @@ export async function milestoneWorkflow(page, downloadPieces) {
   await button('Undo').click();
   assert.equal(await list.getByRole('listitem').count(), 1);
   assert.equal(await button('Local').getAttribute('aria-pressed'), 'true');
-  assert.equal(await page.getByRole('spinbutton', { name: 'Center X (mm)', exact: true }).inputValue(), '4');
+  assert.equal(await page.getByLabel('Picked seams').textContent(), '1 picked');
   console.log('PASS seam repair, Global and Local open-mesh cuts, flat and curved placement, and STL and 3MF imports');
 }
 
