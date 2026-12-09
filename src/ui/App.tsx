@@ -737,6 +737,7 @@ export function App() {
         stats.supported += result.stats.supported;
         stats.blocked += result.stats.blocked;
         stats.roots += result.stats.roots;
+        stats.hollowRoots = (stats.hollowRoots ?? 0) + (result.stats.hollowRoots ?? 0);
         stats.spacing = Math.max(stats.spacing, result.stats.spacing);
         stats.volume += result.stats.volume;
         return {

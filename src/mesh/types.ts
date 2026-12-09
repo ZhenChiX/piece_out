@@ -61,7 +61,7 @@ export type Source = {
 export type MeshHealth = { zeroArea: number; boundary: number; nonManifold: number };
 export type OverhangStats = { faces: number; area: number; surfaceArea: number };
 /** Contact counts refer to the sampled grid. Spacing is in mm and fused tree volume in mm³. */
-export type SupportStats = { candidates: number; supported: number; blocked: number; roots: number; spacing: number; volume: number };
+export type SupportStats = { candidates: number; supported: number; blocked: number; roots: number; hollowRoots?: number; spacing: number; volume: number };
 export type RepairReport = {
   removedZeroArea: number;
   removedDuplicates: number;

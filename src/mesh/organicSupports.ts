@@ -1,7 +1,7 @@
 import { Vector3 } from 'three';
 import { supportCollision } from './supportCollision.ts';
 import { checkSupportPlate, supportContacts } from './supportContacts.ts';
-import { branchProfile, profileVolume } from './supportGeometry.ts';
+import { branchProfile, profileVolume, PROFILE_SIDES, sectionAtZ } from './supportGeometry.ts';
 import type { SupportProfile, SupportRing } from './supportGeometry.ts';
 import { clearStem, detourStem } from './supportRoutes.ts';
 import type { SupportCollision } from './supportRoutes.ts';
@@ -10,40 +10,91 @@ import type { OrganicSettings } from './supportSettings.ts';
 import type { SupportPlan } from './supports.ts';
 import type { IndexedMesh, Vec3 } from './types.ts';
 
-type Tip = { point: Vec3; center: Vector3 };
-type Tree = { trunk: SupportProfile; limbs: SupportProfile[]; contacts: Vec3[]; growth: number };
+type Branch = { head: SupportRing; contacts: Vec3[]; limbs: SupportProfile[]; stem?: SupportProfile };
+type RootedBranch = Branch & { stem: SupportProfile };
 
-const FORK_OVERLAP = 0.12;
 const MIN_RISE = 0.55;
-const BED_JOIN_HEIGHT = 0.25;
+const MAX_FORK_TRIALS = 2_400;
+const DETOUR_CHECKS = 14_000;
+const directions = Array.from({ length: 8 }, (_, i) => [Math.cos(i * Math.PI / 4), Math.sin(i * Math.PI / 4)] as const);
 
-/** Route plate-rooted organic trees in world mm. Nearby contact nodes descend to a
- * shared fork where both paths and its trunk fit. Further contacts can join a rooted
- * limb. Prusa Organic's downward propagation and merge windows inform the approach.
- * Each accepted route becomes horizontal lofts, including the branch ends at contacts.
+function distanceXY(a: Vector3, b: Vector3): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+/** Start the bore above a solid foot and taper it closed below the first junction.
+ * Include shifted and widening walls when allowing overlap at the reference layer height. */
+function hollowStem({ stem, limbs }: RootedBranch, { wallLines, lineWidth, layerHeight }: OrganicSettings): SupportProfile {
+  if (!wallLines) return stem;
+  const { rings } = stem;
+  const floor = Math.max(0.4, 3 * layerHeight);
+  const collar = Math.max(lineWidth * 2, 4 * layerHeight);
+  let roof = Math.min(rings.at(-1)!.center.z, ...limbs.map(({ rings }) => rings[0].center.z)) - collar;
+  if (roof - floor < 1.2) return stem;
+
+  let wall = wallLines * lineWidth;
+  const sections = [sectionAtZ(stem, floor), ...rings.filter(({ center }) => center.z > floor && center.z < roof), sectionAtZ(stem, roof)];
+  for (let i = 1; i < sections.length; i++) {
+    const a = sections[i - 1], b = sections[i];
+    const edgeTravel = distanceXY(a.center, b.center) + Math.abs(a.radius - b.radius);
+    wall = Math.max(wall, layerHeight * edgeTravel / (b.center.z - a.center.z) + lineWidth * 0.45);
+  }
+  // The inscribed polygon is slightly narrower than the nominal radius.
+  wall /= Math.cos(Math.PI / PROFILE_SIDES);
+  const minBore = lineWidth * 0.45;
+  if (sections[0].radius - wall < minBore) return stem;
+  for (let i = 1; i < sections.length; i++) {
+    if (sections[i].radius - wall >= minBore) continue;
+    const a = sections[i - 1], b = sections[i];
+    const fraction = (a.radius - wall - minBore) / (a.radius - b.radius);
+    roof = a.center.z + (b.center.z - a.center.z) * fraction;
+    break;
+  }
+  if (roof - floor < 1.2) return stem;
+
+  const closeRate = 0.75;
+  const levels = new Set([floor, roof, ...rings.filter(({ center }) => center.z > floor && center.z < roof).map(({ center }) => center.z)]);
+  // Resolve the intersection of the tapered roof and each outer profile band.
+  const layers = [...levels].sort((a, b) => a - b);
+  const taper = (z: number) => minBore + (roof - z) * closeRate;
+  for (let i = 1; i < layers.length; i++) {
+    const a = layers[i - 1], b = layers[i];
+    const low = sectionAtZ(stem, a).radius - wall - taper(a);
+    const high = sectionAtZ(stem, b).radius - wall - taper(b);
+    if (low * high < 0) levels.add(a + (b - a) * low / (low - high));
+  }
+  const bore = [...levels].sort((a, b) => a - b).map((z) => {
+    const { center, radius } = sectionAtZ(stem, z);
+    return { center, radius: Math.min(radius - wall, taper(z)) };
+  });
+  return { rings, bore };
+}
+
+/** Grow a forest from the top down in world millimeters. A branch can join an
+ * earlier fork when both layer reach disks overlap and a wider stem clears the plate route.
+ * OrcaSlicer's descending influence areas are the reference for the merge order.
+ * https://github.com/OrcaSlicer/OrcaSlicer/blob/6dae9c26cf7fcf42e13280d2b297e98860c5ea04/src/libslic3r/Support/TreeSupport3D.cpp#L2140-L2241
  */
 export function planOrganicSupports(mesh: IndexedMesh, obstacles: IndexedMesh[], settings: OrganicSettings,
   preparedCollision?: SupportCollision): SupportPlan {
   validateOrganicSettings(settings);
   checkSupportPlate(mesh);
-  const { overhangAngle, zGap, clearance, trunkDiameter, contactDiameter, branchAngle, mergeDistance } = settings;
+  const { overhangAngle, zGap, clearance, trunkDiameter, contactDiameter, branchAngle, mergeDistance, layerHeight } = settings;
   const { contacts, spacing } = supportContacts(mesh, overhangAngle, settings.spacing, zGap);
   const collision = preparedCollision ?? supportCollision([mesh, ...obstacles]);
   const trunkRadius = trunkDiameter / 2;
   const tipRadius = contactDiameter / 2;
   const lean = Math.tan(branchAngle * Math.PI / 180);
+  const preferredLean = Math.tan(Math.min(25, branchAngle * 0.85) * Math.PI / 180);
+  const layerStep = Math.ceil(0.6 / layerHeight) * layerHeight;
+  const overlap = Math.max(0.09, layerHeight * 0.7);
   const canMerge = lean > 0 && mergeDistance > 0;
-  const tips = contacts.map(contactTip);
-  const trees: Tree[] = [];
-  const remaining = new Set(tips);
-  const budget = { remaining: 14_000 };
-  const distanceXY = (a: Vector3, b: Vector3) => Math.hypot(a.x - b.x, a.y - b.y);
+  const rooted: RootedBranch[] = [];
+  const waiting: Branch[] = [];
+  let trials = MAX_FORK_TRIALS;
 
-  /** A flat branch cap under a slope must clear the lowest surface across its disk.
-   * Search a small neighborhood under the sample and keep the vertical air gap.
-   * A route reaching farther down still has to pass the full BVH envelope test. */
-  function contactTip(point: Vec3): Tip {
-    const [x, y, sampleZ] = point;
+  /** Lower the cap until its whole footprint clears a sloping underside. */
+  function contactHead([x, y, sampleZ]: Vec3): SupportRing {
     const top = sampleZ - 0.0001;
     const bottom = Math.max(zGap, top - Math.min(3, 1.6 * (tipRadius + clearance)));
     const ring = (z: number): SupportRing => ({ center: new Vector3(x, y, z), radius: tipRadius });
@@ -58,114 +109,178 @@ export function planOrganicSupports(mesh: IndexedMesh, obstacles: IndexedMesh[],
       }
       surface = lo;
     }
-    return { point, center: new Vector3(x, y, surface - zGap) };
+    return ring(surface - zGap);
   }
 
-  function routeLimb(anchor: SupportRing, tip: Tip): SupportProfile | undefined {
-    const rise = tip.center.z - anchor.center.z;
-    if (rise < MIN_RISE || distanceXY(anchor.center, tip.center) > rise * lean) return;
-    const profile = branchProfile(anchor.center, tip.center, anchor.radius, tipRadius, lean);
-    if (!collision.hitsProfile(profile, clearance)) return profile;
+  function routeStem(head: SupportRing): SupportProfile | undefined {
+    if (head.center.z <= 0.001) return;
+    return clearStem(head, Math.max(trunkRadius, head.radius), clearance, collision);
   }
 
-  function rooted(trunk: SupportProfile, limbs: SupportProfile[], connected: Tip[]): void {
-    trees.push({ trunk, limbs, contacts: connected.map(({ point }) => point), growth: 0 });
-    connected.forEach((tip) => remaining.delete(tip));
-  }
-
-  /** Test intersections over full-width limb bands and verify a route below the fork. */
-  function fork(a: Tip): boolean {
-    const neighbors = [...remaining].filter((b) => b !== a && distanceXY(a.center, b.center) <= mergeDistance &&
-      Math.abs(a.center.z - b.center.z) <= mergeDistance);
-    neighbors.sort((b, c) => a.center.distanceToSquared(b.center) - a.center.distanceToSquared(c.center));
-    for (const b of neighbors.slice(0, 8)) {
-      const center = a.center.clone().lerp(b.center, 0.5);
-      const run = distanceXY(a.center, center);
-      const z = Math.min(a.center.z, b.center.z) - Math.max(1, run / lean * 1.25);
-      if (z <= BED_JOIN_HEIGHT + FORK_OVERLAP) continue;
-      center.z = z;
-      const radius = Math.min(trunkRadius, Math.SQRT2 * tipRadius);
-      const anchor = { center: center.clone().setZ(z - FORK_OVERLAP), radius };
-      const left = routeLimb(anchor, a), right = routeLimb(anchor, b);
-      if (!left || !right) continue;
-      const trunk = clearStem({ center, radius }, trunkRadius, clearance, collision);
-      if (!trunk) continue;
-      rooted(trunk, [left, right], [a, b]);
-      return true;
-    }
-    return false;
-  }
-
-  /** A merge is optional. Widening the stem is accepted only within verified clearance. */
-  function reinforce(tree: Tree): void {
-    const growth = trunkRadius * (Math.min(1.6, Math.sqrt(1 + (tree.contacts.length - 1) * 0.18)) - 1);
-    const top = tree.trunk.rings.at(-1)!.center.z;
-    const rings = tree.trunk.rings.map(({ center, radius }) => ({
-      center, radius: radius + (growth - tree.growth) * (1 - center.z / top),
-    }));
-    if (!collision.hitsProfile({ rings }, clearance)) {
-      tree.trunk = { rings };
-      tree.growth = growth;
+  function routeLimb(anchor: SupportRing, head: SupportRing): SupportProfile | undefined {
+    const rise = head.center.z - anchor.center.z;
+    const run = distanceXY(anchor.center, head.center);
+    if (rise < MIN_RISE || run > rise * lean + 1e-8) return;
+    const curve = branchProfile(anchor.center, head.center, anchor.radius, head.radius, lean);
+    if (!collision.hitsProfile(curve, clearance)) return curve;
+    if (run > 1e-8) {
+      const straight = { rings: [anchor, head] };
+      if (!collision.hitsProfile(straight, clearance)) return straight;
     }
   }
 
-  function attach(tip: Tip): boolean {
-    const candidates: { tree: Tree; anchor: SupportRing; cost: number }[] = [];
-    for (const tree of trees) {
-      for (const { rings } of [tree.trunk, ...tree.limbs]) {
-        for (let i = 1; i < rings.length; i++) {
-          const low = rings[i - 1], high = rings[i];
-          // Start inside an existing band so the two lofts share material at the join.
-          const min = Math.max(low.center.z + 0.001, BED_JOIN_HEIGHT);
-          const max = Math.min(high.center.z - 0.001, tip.center.z - MIN_RISE);
-          if (max < min) continue;
-          const atZ = (z: number) => (z - low.center.z) / (high.center.z - low.center.z);
-          const near = low.center.clone().lerp(high.center, atZ(max));
-          const z = Math.min(max, tip.center.z - distanceXY(near, tip.center) / lean * 1.18);
-          if (z < min) continue;
-          const t = atZ(z);
-          const center = low.center.clone().lerp(high.center, t);
-          if (distanceXY(center, tip.center) > mergeDistance) continue;
-          const radius = low.radius + t * (high.radius - low.radius);
-          candidates.push({ tree, anchor: { center, radius }, cost: center.distanceToSquared(tip.center) });
+  /** Try a tilted stem on a nearby patch of plate before the multi-layer detour search. */
+  function tiltedStem(head: SupportRing, foot: number): SupportProfile | undefined {
+    const reach = Math.min(10, (head.center.z - foot) * lean * 0.94);
+    if (reach <= 0.05) return;
+    for (const distance of new Set([Math.min(reach, tipRadius + clearance), reach * 0.55, reach])) {
+      for (const [x, y] of directions) {
+        const center = new Vector3(head.center.x + x * distance, head.center.y + y * distance, foot);
+        const anchor = { center, radius: Math.max(head.radius, trunkRadius * 0.86) };
+        const branch = routeLimb(anchor, head);
+        if (!branch) continue;
+        const base = routeStem(anchor);
+        if (base) return { rings: [...base.rings, ...branch.rings.slice(1)] };
+      }
+    }
+  }
+
+  function firstMeeting(a: Vector3, b: Vector3, move: number): number {
+    const reachZ = (a.z + b.z - distanceXY(a, b) / move) / 2;
+    return Math.min(a.z - MIN_RISE, b.z - MIN_RISE, reachZ);
+  }
+
+  /** At a candidate layer, any center in both reach disks can make a fork.
+   * Probe the load-weighted center and two off-axis positions around nearby obstructions. */
+  function join(a: Branch, b: Branch): RootedBranch | undefined {
+    const leftCenter = a.head.center, rightCenter = b.head.center;
+    const dx = rightCenter.x - leftCenter.x, dy = rightCenter.y - leftCenter.y;
+    const separation = Math.hypot(dx, dy);
+    const radius = Math.min(trunkRadius * 1.65, Math.hypot(a.head.radius, b.head.radius));
+    const slower = firstMeeting(leftCenter, rightCenter, preferredLean);
+    const faster = firstMeeting(leftCenter, rightCenter, lean * 0.96);
+    const levels = [...new Set([slower, slower - layerStep, slower - 3 * layerStep, faster, faster - 2 * layerStep]
+      .map((height) => Math.floor(height / layerHeight) * layerHeight))];
+    const load = a.contacts.length + b.contacts.length;
+    const saved = a.stem && b.stem ? profileVolume(a.stem) + profileVolume(b.stem) : Infinity;
+    for (const z of levels) {
+      if (z <= overlap + layerHeight) continue;
+      const reachA = (leftCenter.z - z) * lean * 0.96, reachB = (rightCenter.z - z) * lean * 0.96;
+      if (reachA < 0 || reachB < 0 || reachA + reachB < separation) continue;
+      const t = separation ? Math.max(1 - reachB / separation, Math.min(reachA / separation, b.contacts.length / load)) : 0;
+      const aside = Math.sqrt(Math.max(0, Math.min(reachA ** 2 - (t * separation) ** 2, reachB ** 2 - ((1 - t) * separation) ** 2)));
+      const center = leftCenter.clone().lerp(rightCenter, t).setZ(z);
+      const side = separation ? Math.min(aside * 0.65, radius + clearance) / separation : 0;
+      for (const direction of side ? [0, 1, -1] : [0]) {
+        if (--trials < 0) return;
+        const head = { center: center.clone().add(new Vector3(-dy * side * direction, dx * side * direction, 0)), radius };
+        const start = head.center.clone().setZ(z - overlap);
+        const right = routeLimb({ center: start, radius: Math.min(radius * 0.94, b.head.radius * 1.18) }, b.head);
+        if (!right) continue;
+        const stem = routeStem(head);
+        if (!stem) continue;
+        // Continue the full trunk rim into one child so the fork has a smooth
+        // outer wall. The collar starts inside the trunk to join the lofts.
+        const continuation = routeLimb(head, a.head);
+        const left = continuation ? { rings: [sectionAtZ(stem, start.z), ...continuation.rings] }
+          : routeLimb({ center: start, radius: Math.min(radius * 0.94, a.head.radius * 1.18) }, a.head);
+        if (!left || profileVolume(stem) + profileVolume(left) + profileVolume(right) > saved * 1.12) continue;
+        return { head, stem, contacts: [...a.contacts, ...b.contacts], limbs: [left, right, ...a.limbs, ...b.limbs] };
+      }
+    }
+  }
+
+  const frontier: Branch[] = [];
+  for (const contact of contacts) {
+    const head = contactHead(contact);
+    frontier.push({ head, stem: routeStem(head), contacts: [contact], limbs: [] });
+  }
+
+  while (frontier.length) {
+    frontier.sort((a, b) => a.head.center.z - b.head.center.z);
+    const branch = frontier.pop()!;
+    const candidates = canMerge && trials > 0 ? frontier.flatMap((other) => {
+      const separation = distanceXY(branch.head.center, other.head.center);
+      if (separation > mergeDistance) return [];
+      return [{ other, separation, layer: firstMeeting(branch.head.center, other.head.center, preferredLean) }];
+    }).sort((a, b) => b.layer - a.layer || a.separation - b.separation).slice(0, 8) : [];
+    let merged = false;
+    for (const { other } of candidates) {
+      const combined = join(branch, other);
+      if (!combined) continue;
+      frontier.splice(frontier.indexOf(other), 1);
+      frontier.push(combined);
+      merged = true;
+      break;
+    }
+    if (merged) continue;
+    if (branch.stem) rooted.push({ ...branch, stem: branch.stem });
+    else waiting.push(branch);
+  }
+
+  /** Reuse a clear band of a rooted branch in place of another shaft. */
+  function attach(branch: Branch): boolean {
+    const candidates: { tree: RootedBranch; anchor: SupportRing; cost: number }[] = [];
+    for (const tree of rooted) {
+      if (tree === branch) continue;
+      for (const profile of [tree.stem, ...tree.limbs]) {
+        for (let i = 1; i < profile.rings.length; i++) {
+          const low = profile.rings[i - 1], high = profile.rings[i];
+          const bottom = Math.max(low.center.z + 0.001, overlap);
+          const top = Math.min(high.center.z - 0.001, branch.head.center.z - MIN_RISE);
+          if (top < bottom) continue;
+          const near = sectionAtZ(profile, top);
+          const z = Math.min(top, branch.head.center.z - distanceXY(near.center, branch.head.center) / lean * 1.12);
+          if (z < bottom) continue;
+          const anchor = sectionAtZ(profile, z);
+          if (distanceXY(anchor.center, branch.head.center) > mergeDistance) continue;
+          candidates.push({ tree, anchor, cost: anchor.center.distanceToSquared(branch.head.center) });
         }
       }
     }
     candidates.sort((a, b) => a.cost - b.cost);
-    for (const { tree, anchor } of candidates.slice(0, 12)) {
-      const branch = routeLimb(anchor, tip);
-      if (!branch) continue;
-      tree.limbs.push(branch);
-      tree.contacts.push(tip.point);
-      reinforce(tree);
-      remaining.delete(tip);
+    const sourceVolume = branch.stem ? profileVolume(branch.stem) : Infinity;
+    for (const { tree, anchor } of candidates.slice(0, 16)) {
+      const limb = routeLimb({ ...anchor, radius: Math.min(anchor.radius, branch.head.radius * 1.22) }, branch.head);
+      if (!limb || profileVolume(limb) > sourceVolume) continue;
+      tree.limbs.push(limb, ...branch.limbs);
+      tree.contacts.push(...branch.contacts);
       return true;
     }
     return false;
   }
 
-  for (const tip of tips) {
-    if (!remaining.has(tip) || (canMerge && (attach(tip) || fork(tip)))) continue;
-    if (tip.center.z <= 0.001) continue;
-    const ring = { center: tip.center, radius: tipRadius };
-    const trunk = clearStem(ring, trunkRadius, clearance, collision);
-    if (trunk) rooted(trunk, [], [tip]);
-  }
-  // Retry blocked tips against the completed forest before spending the detour budget.
-  for (const tip of remaining) {
-    if (canMerge && attach(tip)) continue;
-    if (tip.center.z <= 0.001) continue;
-    const ring = { center: tip.center, radius: tipRadius };
-    const trunk = detourStem(ring, Math.min(0.8, tip.center.z * 0.35), settings, collision, budget);
-    if (trunk) rooted(trunk, [], [tip]);
+  if (canMerge) {
+    // Remove redundant stems after the forest is known, with the upper routes intact.
+    const compact = [...rooted].sort((a, b) => a.contacts.length - b.contacts.length || b.head.center.z - a.head.center.z);
+    for (const branch of compact) if (attach(branch)) rooted.splice(rooted.indexOf(branch), 1);
   }
 
-  const forest = trees.map(({ trunk, limbs, contacts: connected }) => ({ spans: [trunk, ...limbs], contacts: connected }));
-  const spans = forest.flatMap(({ spans }) => spans);
-  const missed = [...remaining].map(({ point }) => point);
-  return { spans, trees: forest, originalTrees: undefined, missed,
+  const budget = { remaining: DETOUR_CHECKS };
+  const missed: Vec3[] = [];
+  for (const branch of waiting.reverse()) {
+    if (canMerge && attach(branch)) continue;
+    const { head } = branch;
+    const footHeight = Math.min(0.8, head.center.z * 0.35);
+    const stem = tiltedStem(head, footHeight) ?? detourStem(head, footHeight, settings, collision, budget);
+    if (stem) rooted.push({ ...branch, stem });
+    else missed.push(...branch.contacts);
+  }
+
+  for (const tree of rooted) {
+    const added = tree.contacts.length * tipRadius ** 2 - tree.head.radius ** 2;
+    const gain = Math.min(trunkRadius * 0.4, Math.sqrt(Math.max(0, added)) * 0.23);
+    if (!gain) continue;
+    const top = tree.head.center.z;
+    const rings = tree.stem.rings.map(({ center, radius }) => ({ center, radius: radius + gain * (1 - center.z / top) ** 2 }));
+    if (!collision.hitsProfile({ rings }, clearance)) tree.stem = { rings };
+  }
+  const trees = rooted.map((tree) => ({ spans: [hollowStem(tree, settings), ...tree.limbs], contacts: tree.contacts }));
+  const spans = trees.flatMap(({ spans }) => spans);
+  const originalTrees = spans.some(({ bore }) => bore) ? rooted.map(({ stem, limbs, contacts }) => ({ spans: [stem, ...limbs], contacts })) : undefined;
+  return { spans, trees, originalTrees, missed,
     stats: { candidates: contacts.length, supported: contacts.length - missed.length, blocked: missed.length,
-      roots: forest.length, spacing, volume: 0 },
+      roots: trees.length, spacing, volume: 0 },
     estimatedVolume: spans.reduce((volume, profile) => volume + profileVolume(profile), 0),
   };
 }

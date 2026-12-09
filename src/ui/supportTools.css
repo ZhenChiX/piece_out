@@ -48,6 +48,9 @@
 
 .support-settings-group .tool-note { margin: 3px 0 0; }
 
+.organic-walls { margin-top: 9px; }
+.support-preview-stats small { color: var(--muted); font-size: 10px; }
+
 .support-range { min-width: 0; }
 .support-range .range { display: block; width: 100%; margin: 4px 0 0; }
 .support-range-labels {

@@ -343,14 +343,20 @@ export async function organicSupportWorkflow(page) {
   assert.equal(await button('Hybrid').getAttribute('aria-pressed'), 'true');
   await button('Organic').click();
   await openPanel(page, 'Advanced settings');
+  const walls = page.getByRole('combobox', { name: 'Stem walls' });
+  assert.equal(await walls.inputValue(), '2');
+  await walls.selectOption('0');
   const merge = page.getByRole('spinbutton', { name: 'Merge reach (mm)', exact: true });
   await merge.fill('7');
   await merge.press('Enter');
   await button('Hybrid').click();
   await page.getByRole('spinbutton', { name: 'Needle tip diameter (mm)', exact: true }).waitFor();
+  assert.equal(await walls.count(), 0);
   assert.equal(await merge.count(), 0);
   await button('Organic').click();
   assert.equal(await merge.inputValue(), '7');
+  assert.equal(await walls.inputValue(), '0');
+  await walls.selectOption('2');
   await button('Auto prepare').click();
   const report = page.getByLabel('Support preview result');
   const reached = report.getByText(/^[1-9]\d* \/ \d+ contacts reached$/);
@@ -381,6 +387,11 @@ export async function organicSupportWorkflow(page) {
   }
   await button('Undo').click();
   assert.equal(await rows.count(), 1);
+  await button('0.2 mm').click();
+  await button('Manual').click();
+  await button('Preview supports').click();
+  await report.getByText('36 / 96 contacts reached', { exact: true }).waitFor();
+  await report.getByText(/^[1-9]\d* hollow$/).waitFor();
   console.log('PASS Rook Organic settings, automatic placement, ' + coverage + ', aligned STL and 3MF, and undo');
 }
 

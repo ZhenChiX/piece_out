@@ -462,7 +462,7 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
         if ([...bounds.min, ...bounds.max].some((value) => Math.abs(value) > MAX_COORDINATE_MM)) {
           throw new SupportGeometryError('The support extends beyond the usable coordinate range.');
         }
-        const draft = await encodeKernel(kernelOutput(body), name, []);
+        const draft = await encodeKernel(kernelOutput(body, kernel), name, []);
         const exact = await decode(draft.source);
         createSolid(kernel, exact).body.delete();
         const surface = indexSupportSurface(exact, true);
@@ -473,7 +473,7 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
         kept = trees;
         finalSurface = surface;
       } catch (error) {
-        if (!(error instanceof SupportGeometryError || error instanceof MeshTopologyError)) throw error;
+        if (!(error instanceof SupportGeometryError || error instanceof MeshTopologyError || error instanceof CutPrecisionError)) throw error;
         if (attempt === 0 && plan.originalTrees) {
           candidateTrees = plan.originalTrees;
           pending.push(candidateTrees);
@@ -494,7 +494,8 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
     const accepted = new Set(kept);
     const missed = [...plan.missed, ...candidateTrees.filter((tree) => !accepted.has(tree)).flatMap(({ contacts }) => contacts)];
     const stats = { ...plan.stats, supported: plan.stats.candidates - missed.length, blocked: missed.length,
-      roots: kept.length, volume: asset?.inspection.volume ?? 0 };
+      roots: kept.length, hollowRoots: kept.filter(({ spans }) => spans.some((span) => 'rings' in span && span.bore)).length,
+      volume: asset?.inspection.volume ?? 0 };
     results.push({ pose, stats, overhang: measureOverhangs(mesh, data.settings.overhangAngle), missed, asset });
   }
   reply({ kind: 'supported', results, autoPlaced: data.autoPlace }, results.flatMap(({ asset }) => asset ? [asset] : []));

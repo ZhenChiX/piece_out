@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { SUPPORT_NOZZLES, SUPPORT_PRESETS, SUPPORT_PROFILES, organicFields, supportFields, supportInputBounds } from '../mesh/supportSettings.ts';
-import type { OrganicSettings, SupportConfiguration, SupportField, SupportNozzle, SupportProfile, SupportSettings, SupportStyle } from '../mesh/supportSettings.ts';
+import type { SupportConfiguration, SupportField, SupportNozzle, SupportProfile, SupportSettings, SupportStyle } from '../mesh/supportSettings.ts';
 import type { OverhangStats, SupportStats } from '../mesh/types.ts';
 import { hint } from './ControlTooltip.tsx';
 import { Icon } from './Icon.tsx';
@@ -47,7 +47,7 @@ const organicGroups = [
   contactGroup,
   { label: 'Organic branching', fields: ['trunkDiameter', 'contactDiameter', 'branchAngle', 'mergeDistance'] },
 ] as const;
-type FieldKey = keyof SupportSettings | keyof OrganicSettings;
+type FieldKey = keyof SupportSettings | keyof typeof organicFields;
 const suggested: Record<FieldKey, readonly [number, number]> = {
   overhangAngle: [30, 60], spacing: [2, 6], zGap: [0.08, 0.4], clearance: [0.15, 0.8],
   trunkDiameter: [1.5, 6], branchDiameter: [0.8, 3.5], branchAngle: [20, 50], branchLength: [5, 22],
@@ -101,7 +101,8 @@ export function SupportTools({
           <button type="button" disabled={disabled} aria-pressed={style === 'hybrid'}
             {...hint('Route tree trunks with separate tapered contact needles.')} onClick={() => onStyle('hybrid')}>Hybrid</button>
           <button type="button" disabled={disabled} aria-pressed={style === 'organic'}
-            {...hint('Grow curved, shared branches that end directly below the model.')} onClick={() => onStyle('organic')}>Organic</button>
+            {...hint('Grow curved branches into shared stems. Organic can export hollow stems with solid feet and forks.')}
+            onClick={() => onStyle('organic')}>Organic</button>
         </div>
       </div>
       <div className="panel-choice">
@@ -163,7 +164,7 @@ export function SupportTools({
         </div>
         {draft.candidates > 0 && <dl className="support-result-counts support-preview-stats">
           <div className={draft.blocked ? 'support-missed' : undefined}><dt>Unreached</dt><dd>{draft.blocked}</dd></div>
-          <div><dt>Plate stems</dt><dd>{draft.roots}</dd></div>
+          <div><dt>Plate stems</dt><dd>{draft.roots}</dd>{Boolean(draft.hollowRoots) && <small>{draft.hollowRoots} hollow</small>}</div>
           <div><dt>Mesh volume</dt><dd>{format.format(draft.volume)} mm³</dd></div>
         </dl>}
         {draft.spacing > settings.spacing && <p className="tool-note">Preview spacing up to {format.format(draft.spacing)} mm.</p>}
@@ -203,6 +204,19 @@ export function SupportTools({
             onChange={(value) => onChange({ style: 'organic', settings: { ...config.settings, [field]: value } })} />;
         })}</div>
         {i === 0 && <p className="tool-note">Top gap is {format.format(settings.zGap / preset.layerHeight)} reference layers.</p>}
+        {i === 1 && <div className="organic-walls">
+          <label className="field">Stem walls
+            <select value={config.settings.wallLines} disabled={disabled}
+              {...hint('Choose how many reference line widths to leave around the hollow core. Short or narrow stems may need a solid core.')}
+              onChange={(event) => onChange({ style: 'organic', settings: { ...config.settings, wallLines: Number(event.target.value) } })}>
+              <option value={1}>Hollow · 1 line</option>
+              <option value={2}>Hollow · 2 lines</option>
+              <option value={3}>Hollow · 3 lines</option>
+              <option value={0}>Solid</option>
+            </select>
+          </label>
+          {config.settings.wallLines > 0 && <p className="tool-note">Walls start at {format.format(config.settings.wallLines * preset.lineWidth)} mm. Feet and forks stay solid.</p>}
+        </div>}
       </fieldset>)}
       <div className="support-reset"><button type="button" className="text-button" disabled={disabled}
         {...hint('Restore the selected support preset for this nozzle.')}
