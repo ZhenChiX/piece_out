@@ -14,11 +14,17 @@ export async function prototypeWorkflow(page) {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const file = page.getByLabel('Model file', { exact: true });
   const parts = page.getByRole('list', { name: 'Scene parts' });
+  const tooltip = page.getByRole('tooltip');
   await file.setInputFiles({ name: 'floating.stl', mimeType: 'model/stl', buffer: makeFixture({ center: [0, 0, 21] }) });
   await page.getByText('Closed mesh · ready to cut').waitFor();
 
+  await button('Support').locator('.support-tab-alert').hover();
+  await tooltip.getByText(/experimental prototype/).waitFor();
   await page.keyboard.press('t');
   assert.equal(await button('Support').getAttribute('aria-pressed'), 'true');
+  await page.getByRole('img', { name: 'Support prototype' }).hover();
+  await tooltip.getByText(/experimental prototype/).waitFor();
+  await page.mouse.move(1, 1);
   const highlighted = page.getByRole('checkbox', { name: 'Show overhangs' });
   assert.ok(await highlighted.isChecked());
   await page.keyboard.press('o');
@@ -98,7 +104,6 @@ export async function prototypeWorkflow(page) {
   const fine = nozzle.getByRole('button', { name: '0.2 mm' });
   const standard = nozzle.getByRole('button', { name: '0.4 mm' });
   const advanced = page.locator('.support-advanced > summary');
-  const tooltip = page.getByRole('tooltip');
   await fine.hover();
   await tooltip.getByText(/smaller tips and closer contact spacing/).waitFor();
   assert.match(await fine.getAttribute('aria-description'), /closer contact spacing/);
@@ -243,7 +248,7 @@ export async function prototypeWorkflow(page) {
   assert.ok(await button('Split model').isDisabled());
   await page.keyboard.press('k');
   await button('Local').hover();
-  await tooltip.getByText(/complete seams with the Local rectangle/).waitFor();
+  await tooltip.getByText(/Follow the contours of branches/).waitFor();
   await button('Global').click();
   assert.equal(await button('Draw cut').getAttribute('aria-pressed'), 'true');
   assert.ok(await button('Split model').isDisabled());
@@ -289,11 +294,11 @@ export async function prototypeWorkflow(page) {
   await button('Undo').click();
   await page.getByLabel('Cut preview colors').waitFor();
 
-  await button('Contour').click();
+  await button('Local').click();
   await button('Draw cut').click();
   assert.equal(await page.getByLabel('Cut preview colors').count(), 0);
   await drawLine();
-  await page.getByRole('button', { name: 'Contour', exact: true, pressed: true }).waitFor();
+  await page.getByRole('button', { name: 'Local', exact: true, pressed: true }).waitFor();
   await page.getByRole('slider', { name: 'Contour margin' }).waitFor();
   await page.keyboard.press('Control+Enter');
   let volume = 0;
@@ -338,14 +343,20 @@ export async function organicSupportWorkflow(page) {
   assert.equal(await button('Hybrid').getAttribute('aria-pressed'), 'true');
   await button('Organic').click();
   await openPanel(page, 'Advanced settings');
+  const walls = page.getByRole('combobox', { name: 'Stem walls' });
+  assert.equal(await walls.inputValue(), '2');
+  await walls.selectOption('0');
   const merge = page.getByRole('spinbutton', { name: 'Merge reach (mm)', exact: true });
   await merge.fill('7');
   await merge.press('Enter');
   await button('Hybrid').click();
   await page.getByRole('spinbutton', { name: 'Needle tip diameter (mm)', exact: true }).waitFor();
+  assert.equal(await walls.count(), 0);
   assert.equal(await merge.count(), 0);
   await button('Organic').click();
   assert.equal(await merge.inputValue(), '7');
+  assert.equal(await walls.inputValue(), '0');
+  await walls.selectOption('2');
   await button('Auto prepare').click();
   const report = page.getByLabel('Support preview result');
   const reached = report.getByText(/^[1-9]\d* \/ \d+ contacts reached$/);
@@ -376,6 +387,11 @@ export async function organicSupportWorkflow(page) {
   }
   await button('Undo').click();
   assert.equal(await rows.count(), 1);
+  await button('0.2 mm').click();
+  await button('Manual').click();
+  await button('Preview supports').click();
+  await report.getByText('36 / 96 contacts reached', { exact: true }).waitFor();
+  await report.getByText(/^[1-9]\d* hollow$/).waitFor();
   console.log('PASS Rook Organic settings, automatic placement, ' + coverage + ', aligned STL and 3MF, and undo');
 }
 

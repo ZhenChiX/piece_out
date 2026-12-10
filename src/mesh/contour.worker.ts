@@ -1,42 +1,57 @@
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
-import { trackedSection } from './cutGuide.ts';
-import { cutOutline, seamLoops } from './cutOutline.ts';
+import { trackedSections } from './cutGuide.ts';
+import { contourFootprint, contourMask, outlineSegments, seamLoops } from './cutOutline.ts';
+import type { ContourMask } from './cutOutline.ts';
 import { loadKernel } from './kernel.ts';
+import { createSectionIndex } from './sectionIndex.ts';
 import { readBinaryStl } from './stl.ts';
 import { rotationMatrix, transformPositions } from './transform.ts';
 import type { CutOutline, CutRegion, Plane, Target } from './types.ts';
 
-export type OutlineRequest = { plane: Plane & { region: CutRegion }; margin: number; seam?: Float32Array };
-export type OutlineReply = { outline?: CutOutline; issue?: string };
+export type OutlineRequest = { plane: Plane & { region: CutRegion }; margin: number; seam?: Float32Array; moving: boolean };
+export type CutGuideReply = { kind: 'seam'; seam: Float32Array; mask: ContourMask }
+  | { kind: 'done'; footprint?: Omit<CutOutline, 'seam'>; issue?: string };
+export type OutlinePreview = { plane: Plane; mask: ContourMask } & Pick<CutOutline, 'seam'> & Partial<Omit<CutOutline, 'seam'>>;
+export type CutGuideMessage = { kind: 'prepare'; target: Target } | { kind: 'guide'; request: OutlineRequest };
 const worker = self as DedicatedWorkerGlobalScope;
-let target: Target | undefined;
-let mesh: ReturnType<typeof readBinaryStl> | undefined;
+let prepared: ReturnType<typeof prepare> | undefined;
 let kernel: ReturnType<typeof loadKernel> | undefined;
+const readyKernel = () => kernel ??= loadKernel(wasmUrl);
 
-/** This worker owns one posed input for an active contour tool. Exact split and
- * export jobs use their own worker, so rotating or resizing remains responsive. */
-worker.onmessage = async ({ data }: MessageEvent<{ target?: Target; request: OutlineRequest }>) => {
+async function prepare(target: Target) {
+  const mesh = readBinaryStl(await target.source.file.arrayBuffer(), target.source.millimetersPerUnit);
+  if (target.rotation.some(Boolean) || target.translation.some(Boolean)) {
+    transformPositions(mesh.positions, rotationMatrix(mesh.bounds, target.rotation, target.translation));
+  }
+  const candidates = createSectionIndex(mesh);
+  return (plane: OutlineRequest['plane']) => trackedSections(mesh, plane, candidates(plane)).sections.flat();
+}
+
+/** Trace the selected material sections on the original geometry while the exact cut settles. */
+worker.onmessage = async ({ data }: MessageEvent<CutGuideMessage>) => {
+  if (data.kind === 'prepare') {
+    prepared = prepare(data.target);
+    void prepared.catch(() => {});
+    return;
+  }
   try {
-    if (data.target) target = data.target;
-    const { plane, margin, seam } = data.request;
-    let loops;
-    if (seam) loops = seamLoops(seam, plane);
-    else {
-      if (!mesh) {
-        if (!target) throw new Error('Select a part to find its seam.');
-        mesh = readBinaryStl(await target.source.file.arrayBuffer(), target.source.millimetersPerUnit);
-        if (target.rotation.some(Boolean) || target.translation.some(Boolean)) {
-          transformPositions(mesh.positions, rotationMatrix(mesh.bounds, target.rotation, target.translation));
-        }
-      }
-      loops = [trackedSection(mesh, plane).loop];
+    const { plane, margin, seam, moving } = data.request;
+    const loops = seam ? seamLoops(seam, plane) : (await prepared)?.(plane);
+    if (!loops?.length) throw new Error('The cut has no closed outline to expand.');
+    const line = outlineSegments(plane, loops);
+    const mask = contourMask(loops);
+    worker.postMessage({ kind: 'seam', seam: line, mask } satisfies CutGuideReply,
+      [line.buffer, mask.pixels.buffer] as Transferable[]);
+    if (moving) {
+      worker.postMessage({ kind: 'done' } satisfies CutGuideReply);
+      return;
     }
-    if (!loops.length) throw new Error('The cut has no closed outline to expand.');
-    const outline = cutOutline(await (kernel ??= loadKernel(wasmUrl)), plane, loops, margin);
-    worker.postMessage({ outline } satisfies OutlineReply, [
-      outline.seam.buffer, outline.edge.buffer, outline.fill.positions.buffer, outline.fill.indices.buffer,
+    const footprint = contourFootprint(await readyKernel(), plane, loops, margin);
+    worker.postMessage({ kind: 'done', footprint } satisfies CutGuideReply, [
+      footprint.edge.buffer, footprint.fill.positions.buffer, footprint.fill.indices.buffer,
     ] as Transferable[]);
   } catch (error) {
-    worker.postMessage({ issue: error instanceof Error ? error.message : 'The outline could not be drawn.' } satisfies OutlineReply);
+    const issue = error instanceof Error ? error.message : 'The outline could not be drawn.';
+    worker.postMessage({ kind: 'done', issue } satisfies CutGuideReply);
   }
 };

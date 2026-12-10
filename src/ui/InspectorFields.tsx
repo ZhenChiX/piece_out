@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import type { Axis, CutRegion, Vec3 } from '../mesh/types.ts';
-import { planeAxes } from '../mesh/types.ts';
+import type { Axis, Vec3 } from '../mesh/types.ts';
 import { hint } from './ControlTooltip.tsx';
 import { cleanNumber } from './scene.ts';
 
@@ -40,32 +39,4 @@ export function VectorFields({ label, help, unit, value, disabled, onChange }: {
         onChange(next);
       }} />)}</div>
   </fieldset>;
-}
-
-/** Use preset world-axis labels while aligned, then the cutter's U/V axes after a free rotation. */
-export function RegionFields({ region, axis, tilted, disabled, onChange, onFit }: {
-  region: CutRegion; axis: Axis; tilted: boolean; disabled: boolean;
-  onChange: (region: CutRegion) => void; onFit: () => void;
-}) {
-  const [i, j] = planeAxes[axis];
-  const u = tilted ? 'U' : axes[i], v = tilted ? 'V' : axes[j];
-  const fields = [
-    ['u', 'Center ' + u, 'Slide the region along its first axis without moving the plane.'],
-    ['v', 'Center ' + v, 'Slide the region along its second axis without moving the plane.'],
-    ['width', 'Width ' + u, 'Set the span that encloses the seam along the first axis.'],
-    ['height', 'Height ' + v, 'Set the span that encloses the seam along the second axis.'],
-  ] as const;
-  return <div className="local-fields">
-    <div className="grid-fields two">{fields.map(([key, label, help]) => <NumberField key={key}
-      label={label + ' (mm)'} help={help} value={region[key]} disabled={disabled}
-      onChange={(value) => onChange({ ...region, [key]: value })} />)}</div>
-    <div className="region-actions"><label className="field">Detach side
-      <select value={region.side} disabled={disabled} onChange={(event) =>
-        onChange({ ...region, side: event.target.value as CutRegion['side'] })}
-        {...hint('Automatic chooses the smaller eligible piece. Pick a side to override it.')}>
-        <option value="auto">Automatic</option><option value="positive">Positive</option><option value="negative">Negative</option>
-      </select>
-    </label><button type="button" className="text-button" onClick={onFit} disabled={disabled}
-      {...hint('Resize the Local rectangle to enclose the selected model bounds.')}>Fit region to selection</button></div>
-  </div>;
 }

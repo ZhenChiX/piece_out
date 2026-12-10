@@ -5,7 +5,7 @@ import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
 import { sampleStl } from '../src/mesh/sample.ts';
 import { DEFAULT_SUPPORT_SETTINGS, SUPPORT_NOZZLES, SUPPORT_PRESETS, SUPPORT_PROFILES, organicProfileSettings, supportProfileSettings, validateSupportSettings } from '../src/mesh/supportSettings.ts';
 import { indexSupportSurface, supportCollision, surfacesTooClose } from '../src/mesh/supportCollision.ts';
-import { stemProfile } from '../src/mesh/supportGeometry.ts';
+import { PROFILE_SIDES, sectionAtZ, stemProfile } from '../src/mesh/supportGeometry.ts';
 import { supportPoseCandidates } from '../src/mesh/supportPlacement.ts';
 import { MAX_SUPPORT_CONTACTS, supportContacts } from '../src/mesh/supportContacts.ts';
 import { planOrganicSupports } from '../src/mesh/organicSupports.ts';
@@ -366,5 +366,57 @@ test('organic caps preserve the gap across sloped contacts', () => {
     intersection.delete();
     model.delete();
     body.delete();
+  }
+});
+
+test('Organic merges fork groups at lower print layers and keeps each route grounded', () => {
+  const shelf = box([18, 18, 2], [-9, -9, 38]);
+  const settings = organicProfileSettings('0.4', 'balanced');
+  const plan = planOrganicSupports(shelf, [], settings);
+  assert.equal(plan.stats.blocked, 0);
+  assert.ok(plan.stats.roots < plan.stats.candidates / 3);
+  const shared = plan.trees.find(({ contacts }) => contacts.length >= 5);
+  assert.ok(shared);
+  const [trunk, ...limbs] = shared.spans;
+  const forkZ = trunk.rings.at(-1).center.z;
+  assert.ok(Math.abs(forkZ / settings.layerHeight - Math.round(forkZ / settings.layerHeight)) < 1e-7);
+  assert.ok(limbs.some(({ rings }) => rings[0].center.z > forkZ + 0.1), 'the shared trunk carries forks above its first junction');
+  assert.ok(trunk.rings[0].radius > settings.trunkDiameter / 2);
+});
+
+test('Organic hollow walls use nozzle line widths, preserve solid feet and caps, and survive STL reimport', () => {
+  const shelf = box([2, 2, 2], [1, 1, 28]);
+  for (const nozzle of SUPPORT_NOZZLES) {
+    const settings = { ...organicProfileSettings(nozzle, 'balanced'), spacing: 20, mergeDistance: 0 };
+    const plan = planOrganicSupports(shelf, [], settings);
+    assert.equal(plan.stats.supported, 1);
+    const stem = plan.spans[0];
+    assert.ok(stem.bore.length > 2);
+    assert.ok(stem.bore[0].center.z >= Math.max(0.4, 3 * settings.layerHeight));
+    assert.ok(stem.bore.at(-1).center.z < 28 - settings.zGap);
+    for (const { center, radius } of stem.bore) {
+      const wall = (sectionAtZ(stem, center.z).radius - radius) * Math.cos(Math.PI / PROFILE_SIDES);
+      assert.ok(wall >= settings.lineWidth * settings.wallLines - 1e-7);
+    }
+    const filled = planOrganicSupports(shelf, [], { ...settings, wallLines: 0 });
+    const body = buildSupportSolid(kernel, plan.spans);
+    const solid = buildSupportSolid(kernel, filled.spans);
+    const foot = body.slice(0.2), filledFoot = solid.slice(0.2);
+    const middle = body.slice(5), filledMiddle = solid.slice(5);
+    try {
+      assert.deepEqual(body.boundingBox(), solid.boundingBox());
+      assert.ok(body.volume() < solid.volume());
+      assert.ok(Math.abs(foot.area() - filledFoot.area()) < 1e-6);
+      assert.equal(middle.toPolygons().length, 2);
+      assert.ok(middle.area() < filledMiddle.area());
+      const { vertProperties, triVerts, numProp } = body.getMesh();
+      const stl = writeBinaryStl({ positions: vertProperties, indices: triVerts }, numProp);
+      const saved = createSolid(kernel, readBinaryStl(stl, 1)).body;
+      const section = saved.slice(5);
+      try { assert.equal(section.toPolygons().length, 2); } finally { section.delete(); saved.delete(); }
+    } finally {
+      [foot, filledFoot, middle, filledMiddle, body, solid].forEach((part) => part.delete());
+    }
+    assert.throws(() => planOrganicSupports(shelf, [], { ...settings, wallLines: 4 }), /one to three/);
   }
 });

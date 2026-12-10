@@ -3,16 +3,20 @@ import test from 'node:test';
 import { placeConnector } from '../src/mesh/connectors.ts';
 import { defaultConnector } from '../src/mesh/connectorSettings.ts';
 import { cutFace, sourceFaceIds } from '../src/mesh/cutFaces.ts';
-import { findNearbySection, suggestCutRegion, trackedSection } from '../src/mesh/cutGuide.ts';
-import { cutOutline, seamLoops } from '../src/mesh/cutOutline.ts';
+import { findNearbySection, suggestCutRegion, trackedSections } from '../src/mesh/cutGuide.ts';
+import { ContourAttachmentError } from '../src/mesh/contourSelection.ts';
+import { CONTOUR_MASK_SIZE, contourMask, cutOutline, seamLoops } from '../src/mesh/cutOutline.ts';
+import { CutPrecisionError, precisionCutOutlines, precisionCutPlanes, prepareCutStl, verifyCutStl } from '../src/mesh/cutPrecision.ts';
 import { createSolid, loadKernel, splitSolid } from '../src/mesh/kernel.ts';
 import { splitLocal } from '../src/mesh/localCut.ts';
 import { splitOpenSurface } from '../src/mesh/openCut.ts';
 import { meshHealth } from '../src/mesh/repair.ts';
 import { splitShape } from '../src/mesh/shapeCut.ts';
 import { removeShapePoint, setShapeAnchor, shapeProblem } from '../src/mesh/shapeDraft.ts';
-import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
-import { makeOpenProngsFixture, makeProngsFixture } from './fixture.mjs';
+import { readBinaryStl, weldStlOutput, writeBinaryStl } from '../src/mesh/stl.ts';
+import { planeFrame } from '../src/mesh/plane.ts';
+import { makeFixture, makeOpenProngsFixture, makeProngsFixture, makeReturningBranchesFixture, makeWaistFixture } from './fixture.mjs';
+import { inspectStl } from './stl-evidence.mjs';
 
 const kernel = await loadKernel();
 const plane = { axis: 'Z', offset: 6 };
@@ -29,13 +33,13 @@ function checkRoundTrip(bodies) {
 test('a picked prong stays selected as the plane moves and margin reaches the other prong', () => {
   const mesh = parse(makeProngsFixture());
   const source = createSolid(kernel, mesh, true);
-  const region = suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', true);
+  const region = suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', 'pick');
   try {
     for (const offset of [6, 9]) {
       const draft = { ...plane, offset, region };
-      const { match } = trackedSection(mesh, draft);
+      const { matches } = trackedSections(mesh, draft);
       const originals = sourceFaceIds(source);
-      const { halves, detached } = splitLocal(kernel, source, draft, originals, match);
+      const { halves, detached } = splitLocal(kernel, source, draft, originals, matches);
       try {
         assert.equal(detached, 'positive');
         assert.deepEqual(halves[0].boundingBox().min, [2, 1, offset]);
@@ -52,35 +56,230 @@ test('a picked prong stays selected as the plane moves and margin reaches the ot
       } finally { halves.forEach((part) => part.delete()); }
     }
     const lost = { ...plane, region, offset: 14.03 };
-    assert.throws(() => trackedSection(mesh, lost), /picked seam ends here/);
+    assert.throws(() => trackedSections(mesh, lost), /picked seam ends here/);
     assert.ok(findNearbySection(mesh, lost).offset < 14);
+    assert.throws(() => suggestCutRegion(mesh, { ...plane, region, offset: 9 }, [[4, 1, 9]], 'auto', 'add'), /already picked/);
   } finally { source.body.delete(); }
 });
 
-test('one picked contour releases a connected part with two cut seams', () => {
-  const base = createSolid(kernel, parse(makeProngsFixture())).body;
-  const bar = kernel.Manifold.cube([16, 6, 2]);
-  const bridge = bar.translate([2, 1, 13]);
-  const body = kernel.Manifold.union([base, bridge]);
+test('a bridge stays attached until its second cut seam is explicitly picked', () => {
+  const mesh = parse(makeProngsFixture(false, true));
+  const source = createSolid(kernel, mesh, true);
+  const region = suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', 'pick');
+  const draft = { ...plane, region };
+  const originals = sourceFaceIds(source);
+  try {
+    const preview = (draft) => splitLocal(kernel, source, draft, originals, trackedSections(mesh, draft).matches);
+    let suggestion;
+    assert.throws(() => preview(draft), (error) => {
+      assert.ok(error instanceof ContourAttachmentError);
+      assert.equal(error.suggestions.length, 1);
+      suggestion = error.suggestions[0];
+      assert.equal(seamLoops(suggestion.seam, plane).length, 1);
+      assert.ok(suggestion.snap.anchor[0] > 13);
+      return true;
+    });
+    // One missing triangle on the base is outside the two selected seams.
+    const open = { ...mesh, indices: mesh.indices.slice(3) };
+    assert.throws(() => splitOpenSurface(kernel, open, draft), ContourAttachmentError);
+    const approved = { ...draft, region: { ...region, snap: { ...region.snap, additional: [suggestion.snap] } } };
+    const { halves, detached } = preview(approved);
+    try {
+      assert.equal(detached, 'positive');
+      assert.equal(seamLoops(cutFace(halves[0], plane, originals).seam, plane).length, 2);
+      assert.deepEqual(halves[0].boundingBox().max, [18, 7, 15]);
+      checkRoundTrip(halves);
+    } finally { halves.forEach((part) => part.delete()); }
+    const openCut = splitOpenSurface(kernel, open, approved);
+    assert.equal(openCut.detached, 'positive');
+    assert.deepEqual(openCut.halves.map((half) => meshHealth(half).health), [
+      { zeroArea: 0, boundary: 0, nonManifold: 0 },
+      { zeroArea: 0, boundary: 3, nonManifold: 0 },
+    ]);
+  } finally { source.body.delete(); }
+});
+
+test('Contour and Local split at only the middle seam when both pieces return across the plane', () => {
+  const mesh = parse(makeReturningBranchesFixture());
+  const source = createSolid(kernel, mesh, true);
+  const originals = sourceFaceIds(source);
+  try {
+    for (const mode of [undefined, 'pick']) {
+      const draft = { ...plane, region: suggestCutRegion(mesh, plane, [[12, 0, 6]], 'auto', mode) };
+      const matches = mode && trackedSections(mesh, draft).matches;
+      const { halves, detached } = splitLocal(kernel, source, draft, originals, matches);
+      try {
+        assert.equal(detached, 'negative');
+        assert.deepEqual(halves[0].boundingBox(), { min: [10, 0, 0], max: [24, 6, 16] });
+        assert.deepEqual(halves[1].boundingBox(), { min: [0, 0, 0], max: [14, 6, 13] });
+        assert.deepEqual(halves.map((half) => half.volume()), [732, 564]);
+        for (const half of halves) {
+          const face = cutFace(half, plane, originals);
+          assert.deepEqual(face.footprint, [10, 0, 14, 6]);
+          assert.equal(seamLoops(face.seam, plane).length, 1);
+        }
+        checkRoundTrip(halves);
+      } finally { halves.forEach((half) => half.delete()); }
+      const open = { ...mesh, indices: mesh.indices.slice(3) };
+      const surface = splitOpenSurface(kernel, open, draft);
+      assert.equal(surface.detached, 'negative');
+      assert.equal(seamLoops(surface.seam, draft).length, 1);
+      assert.deepEqual(surface.halves.map((half) => meshHealth(half).health.boundary), [0, 3]);
+    }
+  } finally { source.body.delete(); }
+});
+
+test('a waist seam leaves both hanging arms attached to the torso below the plane', () => {
+  const waist = { ...plane, offset: 8 };
+  const mesh = parse(makeWaistFixture());
+  const source = createSolid(kernel, mesh, true);
+  const originals = sourceFaceIds(source);
+  try {
+    for (const mode of [undefined, 'pick']) {
+      const draft = { ...waist, region: suggestCutRegion(mesh, waist, [[0, -3, 8]], 'auto', mode) };
+      const { halves, detached } = splitLocal(kernel, source, draft, originals, mode && trackedSections(mesh, draft).matches);
+      try {
+        assert.equal(detached, 'negative');
+        assert.deepEqual(halves[0].boundingBox(), { min: [-14, -3, 3], max: [14, 3, 18] });
+        assert.deepEqual(halves[1].boundingBox(), { min: [-5, -3, 0], max: [5, 3, 8] });
+        assert.deepEqual(halves.map((half) => half.volume()), [1560, 480]);
+        for (const half of halves) assert.deepEqual(cutFace(half, waist, originals).footprint, [-5, -3, 5, 3]);
+        checkRoundTrip(halves);
+      } finally { halves.forEach((half) => half.delete()); }
+    }
+  } finally { source.body.delete(); }
+});
+
+test('all closed cutters recover rounded collinear facets at the requested position', () => {
+  const mesh = parse(makeProngsFixture());
+  const source = createSolid(kernel, mesh, true);
+  const precise = { ...plane, rotation: [-5.602363, -2.339818, 147.8361], offset: 4.415415292232625 };
+  const { n } = planeFrame(precise);
+  const z = (precise.offset - 4 * n[0] - n[1]) / n[2];
+  const originals = sourceFaceIds(source);
+  const draft = { ...precise, region: suggestCutRegion(mesh, precise, [[4, 1, z]], 'auto', 'pick') };
+  const local = { ...draft, region: { ...draft.region, snap: undefined } };
+  const outline = { plane: precise, points: [[-15, -15], [15, -15], [15, 15], [-15, 15]], near: 0, far: 100, closed: true };
+  function contour(draft) {
+    return splitLocal(kernel, source, draft, originals, trackedSections(mesh, draft).matches).halves;
+  }
+  function check(halves, mode) {
+    try {
+      const repaired = halves.map((half) => {
+        const output = half.getMesh();
+        const indexed = { positions: output.vertProperties, indices: output.triVerts };
+        const rounded = weldStlOutput(indexed, output.numProp);
+        assert.deepEqual(rounded.mesh, parse(encoded(half)));
+        if (rounded.mesh.degenerate) assert.throws(() => verifyCutStl(kernel, indexed, output.numProp), CutPrecisionError);
+        const safe = prepareCutStl(kernel, indexed, output.numProp);
+        const exported = parse(writeBinaryStl(safe.mesh, safe.stride));
+        assert.deepEqual(meshHealth(exported).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });
+        assert.deepEqual(exported.bounds, rounded.mesh.bounds);
+        const accepted = createSolid(kernel, exported);
+        try { assert.ok(Math.abs(accepted.volume - half.volume()) < 1e-5, mode + ' preserves the exported volume'); }
+        finally { accepted.body.delete(); }
+        return rounded.mesh.degenerate;
+      });
+      assert.ok(repaired.includes(true), mode + ' exercises the collinear-facet repair');
+      if (mode === 'Local' || mode === 'Contour') {
+        assert.ok(halves[0].boundingBox().max[0] < 10, mode + ' detaches the picked prong only');
+        assert.equal(halves[1].boundingBox().max[2], 14, mode + ' retains the other prong at its original height');
+      }
+    } finally { halves.forEach((half) => half.delete()); }
+  }
+  try {
+    check(splitSolid(source, precise), 'Global');
+    check(splitLocal(kernel, source, local, originals).halves, 'Local');
+    check(contour(draft), 'Contour');
+    check(splitShape(kernel, source, outline), 'Surface outline');
+    const [above, below] = precisionCutPlanes(draft, 20);
+    const failed = contour(above), passed = contour(below);
+    try {
+      const prepare = (half) => {
+        const output = half.getMesh();
+        return prepareCutStl(kernel, { positions: output.vertProperties, indices: output.triVerts }, output.numProp);
+      };
+      assert.throws(() => failed.map(prepare), CutPrecisionError, 'four-use welded edges must not be accepted as repaired');
+      passed.forEach(prepare);
+    } finally { [...failed, ...passed].forEach((half) => half.delete()); }
+    assert.equal(below.region, draft.region);
+    for (const candidate of precisionCutOutlines(outline, 20)) {
+      assert.equal(candidate.points, outline.points);
+      assert.equal(candidate.plane, outline.plane);
+      assert.ok(Math.abs(candidate.near - outline.near) <= 0.005);
+      assert.ok(Math.abs((candidate.far - candidate.near) - 100) < 1e-10);
+    }
+  } finally { source.body.delete(); }
+});
+
+test('translated dense cuts reopen with matching bounds after rounded facet and vertex collisions', () => {
+  const mesh = parse(makeFixture({ divisions: 32, curved: true, power: 3, stretch: [1.4, 1, 0.6] }));
+  const input = createSolid(kernel, mesh);
+  const rotated = input.body.rotate([11, -3, 22]);
+  const posed = rotated.translate([90, -75, 220]);
+  input.body.delete();
+  rotated.delete();
+  const draft = { ...plane, rotation: [-5.602363, -2.339818, 147.8361], offset: 201.07282360058073 };
+  const { n: normal } = planeFrame(draft);
+  try {
+    const halves = splitSolid(sourceOf(posed), draft);
+    try {
+      let encodingCollision = false;
+      let combinedVolume = 0;
+      for (const half of halves) {
+        const output = half.getMesh();
+        const indexed = { positions: output.vertProperties, indices: output.triVerts };
+        const rounded = weldStlOutput(indexed, output.numProp);
+        encodingCollision ||= rounded.mesh.degenerate && rounded.mergedVertices > 0;
+        const accepted = prepareCutStl(kernel, indexed, output.numProp);
+        const file = Buffer.from(writeBinaryStl(accepted.mesh, accepted.stride));
+        const facets = inspectStl(file, { normal, offset: draft.offset });
+        assert.equal(facets.degenerateFacets, 0);
+        assert.ok(facets.capFacets > 0);
+        assert.deepEqual(accepted.bounds, { min: facets.min, max: facets.max });
+        assert.ok(Math.abs(accepted.volume - facets.volume) < 1e-7);
+        assert.deepEqual(meshHealth(parse(file)).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });
+        combinedVolume += facets.volume;
+      }
+      assert.ok(encodingCollision);
+      assert.ok(Math.abs(combinedVolume - posed.volume()) < 0.01);
+    } finally { halves.forEach((half) => half.delete()); }
+  } finally { posed.delete(); }
+});
+
+test('picking the inner rim of a hollow part selects one material seam and preserves its bore', () => {
+  const outer = kernel.Manifold.cube([20, 20, 16], true);
+  const bore = kernel.Manifold.cylinder(24, 4, 4, 32, true);
+  const body = outer.subtract(bore);
   const source = sourceOf(body);
   const mesh = parse(encoded(body));
-  const draft = { ...plane, region: suggestCutRegion(mesh, plane, [[4, 1, 6]], 'positive', true) };
+  const section = { ...plane, offset: 2 };
+  const draft = { ...section, region: suggestCutRegion(mesh, section, [[4, 0, 2]], 'auto', 'pick') };
+  const { sections, matches } = trackedSections(mesh, draft);
+  assert.equal(sections.length, 1);
+  assert.equal(sections[0].length, 2);
+  const { pixels, bounds } = contourMask(sections.flat());
+  const size = CONTOUR_MASK_SIZE;
+  const sample = (x, y) => pixels[Math.floor((y - bounds[1]) * size / (bounds[3] - bounds[1])) * size +
+    Math.floor((x - bounds[0]) * size / (bounds[2] - bounds[0]))];
+  assert.equal(sample(0, 0), 0);
+  assert.equal(sample(8, 0), 255);
   const originals = sourceFaceIds(source);
-  const { halves } = splitLocal(kernel, source, draft, originals, trackedSection(mesh, draft).match);
+  const { halves } = splitLocal(kernel, source, draft, originals, matches);
   try {
-    assert.equal(seamLoops(cutFace(halves[0], plane, originals).seam, plane).length, 2);
-    assert.deepEqual(halves[0].boundingBox().max, [18, 7, 15]);
+    assert.equal(seamLoops(cutFace(halves[0], draft, originals).seam, draft).length, 2);
+    assert.ok(halves[0].volume() < 20 * 20 * 6);
     checkRoundTrip(halves);
-  } finally { [...halves, body, bridge, bar, base].forEach((part) => part.delete()); }
+  } finally { [...halves, body, bore, outer].forEach((part) => part.delete()); }
 });
 
 test('a tapered section changes shape and size as the cut moves along its axis', () => {
   const body = kernel.Manifold.cylinder(16, 2, 7, 24);
   const mesh = parse(encoded(body));
   try {
-    const region = suggestCutRegion(mesh, plane, [[2 + 5 * 6 / 16, 0, 6]], 'auto', true);
-    const first = trackedSection(mesh, { ...plane, region }).loop;
-    const next = trackedSection(mesh, { ...plane, region, offset: 12 }).loop;
+    const region = suggestCutRegion(mesh, plane, [[2 + 5 * 6 / 16, 0, 6]], 'auto', 'pick');
+    const first = trackedSections(mesh, { ...plane, region }).sections[0][0];
+    const next = trackedSections(mesh, { ...plane, region, offset: 12 }).sections[0][0];
     const width = (loop) => Math.max(...loop.map(([x]) => x)) - Math.min(...loop.map(([x]) => x));
     assert.ok(first.length > 24 && next.length > 24);
     assert.ok(width(next) - width(first) > 3);
@@ -89,7 +288,7 @@ test('a tapered section changes shape and size as the cut moves along its axis',
 
 test('a tracked intact seam leaves the other open prong available for repair', () => {
   const mesh = parse(makeOpenProngsFixture());
-  const draft = { ...plane, region: suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', true) };
+  const draft = { ...plane, region: suggestCutRegion(mesh, plane, [[4, 1, 6]], 'auto', 'pick') };
   const { halves, detached } = splitOpenSurface(kernel, mesh, draft);
   assert.equal(detached, 'positive');
   assert.deepEqual(meshHealth(halves[0]).health, { zeroArea: 0, boundary: 0, nonManifold: 0 });

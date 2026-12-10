@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { observeCutPreviews } from './cut-preview-evidence.mjs';
 import { makeFixture, makeProngsFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { projectFramed } from './editor-interactions.mjs';
 
 /** The draft leaves only committed scene rows visible in the inspector. */
 export async function connectorWorkflow(page) {
   page.setDefaultTimeout(20_000);
+  const applyPreview = await observeCutPreviews(page);
   const button = (name) => page.getByRole('button', { name, exact: true });
   const rows = page.getByRole('list', { name: 'Scene parts' }).getByRole('listitem');
   const split = button('Split model');
@@ -25,12 +28,14 @@ export async function connectorWorkflow(page) {
     await input.fill(String(value));
     await input.press('Enter');
   }
-  async function exported(side, offset) {
+  async function exported(side, offset, preview) {
     const pending = page.waitForEvent('download');
     await page.getByTestId('download-' + side).click();
     const file = await pending;
     try {
-      return inspectStl(await readFile(await file.path()), { axis: 2, offset });
+      const bytes = await readFile(await file.path());
+      preview.check(side, bytes);
+      return inspectStl(bytes, { axis: 2, offset });
     } finally {
       await file.delete();
     }
@@ -38,24 +43,21 @@ export async function connectorWorkflow(page) {
 
   await open('prongs.stl', makeProngsFixture(), 'Local');
   await enter('Position (mm)', 6);
-  await enter('Center X (mm)', 4);
-  await enter('Width X (mm)', 2);
-  await page.getByRole('alert').filter({ hasText: /part of a cut seam/ }).waitFor();
   assert.equal(await legend.count(), 0);
   assert.ok(await split.isDisabled());
-  await enter('Center X (mm)', 8.5);
-  await enter('Width X (mm)', 15);
+  const canvas = await page.locator('canvas').boundingBox();
+  await button('Pick seam').click();
+  await page.mouse.click(...projectFramed([4, 1, 6], canvas, [10, 4, 7], 20));
+  await enter('Margin (mm)', 12);
   await legend.getByText('Detached').waitFor();
   await legend.getByText('Remainder').waitFor();
-  await page.getByText('Partially enclosed neighbors stay attached.').waitFor();
   await page.getByRole('checkbox', { name: 'Separate preview pieces' }).check();
-  const canvas = await page.locator('canvas').boundingBox();
   await page.mouse.click(canvas.x + canvas.width * 0.1, canvas.y + canvas.height * 0.4);
   assert.ok(await legend.isVisible(), 'a click without a plane drag keeps the verified preview');
   assert.equal(await rows.count(), 1);
   assert.equal(await add.isChecked(), false);
-  await split.click();
-  const [edge, remainder] = [await exported('positive', 6), await exported('negative', 6)];
+  const local = await applyPreview(split);
+  const [edge, remainder] = [await exported('positive', 6, local), await exported('negative', 6, local)];
   assert.deepEqual(edge.min, [2, 1, 6]);
   assert.deepEqual(edge.max, [6, 7, 14]);
   assert.ok(Math.abs(edge.volume - 192) < 1e-7);
@@ -78,7 +80,7 @@ export async function connectorWorkflow(page) {
   await pegSide.selectOption('negative');
   await enter('Offset U (mm)', 19);
   await page.getByRole('alert').filter({ hasText: /needs more room on the cut face/ }).waitFor();
-  await legend.waitFor();
+  assert.equal(await legend.count(), 0, 'an invalid connector clears the reviewed pieces');
   assert.ok(await split.isDisabled(), 'an invalid joint never commits a flat cut');
   assert.equal(await rows.count(), 1);
   await add.uncheck();
@@ -92,9 +94,9 @@ export async function connectorWorkflow(page) {
   assert.ok(await split.isEnabled());
   await page.getByRole('checkbox', { name: 'Separate preview pieces' }).uncheck();
   assert.equal(await rows.count(), 1, 'preview never edits the scene');
-  await split.click();
-  const peg = await exported('negative', 0);
-  const socket = await exported('positive', 0);
+  const global = await applyPreview(split);
+  const peg = await exported('negative', 0, global);
+  const socket = await exported('positive', 0, global);
   assert.equal(peg.max[2], 3);
   assert.equal(peg.degenerateFacets, 0);
   assert.ok(peg.volume > 32_000 && socket.volume < 32_000);
@@ -106,5 +108,5 @@ export async function connectorWorkflow(page) {
   await legend.waitFor();
   await button('Redo').click();
   assert.equal(await rows.count(), 2);
-  console.log('PASS exact Local preview, grazing neighbor, pre-cut connector fit, matched STL exports, and atomic undo/redo');
+  console.log('PASS exact Local preview, untouched neighbor, pre-cut connector fit, matched STL exports, and atomic undo/redo');
 }

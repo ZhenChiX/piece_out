@@ -2,6 +2,8 @@ import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import { assetBytes, SCENE_BYTES } from './budget.ts';
 import { createSolid, loadKernel, MeshTopologyError, splitIntersected } from './kernel.ts';
+import type { Solid } from './kernel.ts';
+import { CutPrecisionError, precisionCutOutlines, precisionCutPlanes, prepareCutStl } from './cutPrecision.ts';
 import { cutFace, sourceFaceIds } from './cutFaces.ts';
 import { splitLocal } from './localCut.ts';
 import { importModel, modelStem, stlFile } from './modelFiles.ts';
@@ -9,21 +11,24 @@ import { writeThreeMf } from './threeMf.ts';
 import { exportAssemblies } from './exportLayout.ts';
 import { createDetail, createPreview } from './preview.ts';
 import { splitOpenWithPrecisionRetry } from './openCut.ts';
-import { findNearbySection, suggestCutRegion, suggestGlobalCut, trackedSection } from './cutGuide.ts';
+import { canFallbackPlaneCut, splitClosedSurface } from './planeSurfaceCut.ts';
+import { findNearbySection, lostSection, suggestCutRegion, suggestGlobalCut, trackedSections } from './cutGuide.ts';
+import { ContourAttachmentError } from './contourSelection.ts';
 import { shapePlanes, splitShape } from './shapeCut.ts';
 import { shapeProblem } from './shapeDraft.ts';
 import { measureOverhangs } from './overhang.ts';
 import { meshHealth, repairMesh } from './repair.ts';
-import { sampleStl } from './sample.ts';
+import { sampleStl, sergeantSampleStl } from './sample.ts';
 import { MAX_COORDINATE_MM, readBinaryStl, writeBinaryStl } from './stl.ts';
 import type { ParsedStl } from './stl.ts';
 import { platePose } from './placement.ts';
 import { validateSupportConfiguration } from './supportSettings.ts';
-import { planeFrame, projectedRange, transformCap } from './plane.ts';
-import { rotationMatrix, transformPositions } from './transform.ts';
-import type { CapPlane, ConnectorFit, ConnectorSettings, Inspection, Job, MeshAsset, PartPose, Plane, ShapeCut, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
+import { noCutSeam, partialCutSeam, planeFrame, projectedRange, transformCap } from './plane.ts';
+import { rotatedBounds, rotationMatrix, transformPositions } from './transform.ts';
+import type { CapPlane, ConnectorFit, ConnectorSettings, CutResult, IndexedMesh, Inspection, Job, MeshAsset, PartPose, Plane, ShapeCut, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
 
 const worker = self as DedicatedWorkerGlobalScope;
+declare const __SERGEANT_SAMPLE__: boolean;
 
 /** Transfer draw buffers to the UI. Source Files clone as immutable blob handles. */
 function reply(message: WorkerReply, assets: MeshAsset[] = []): void {
@@ -31,6 +36,7 @@ function reply(message: WorkerReply, assets: MeshAsset[] = []): void {
     preview.positions.buffer, preview.indices.buffer, detail.positions.buffer, detail.indices.buffer, detail.normals.buffer,
   ]);
   if (message.kind === 'cut') for (const { seam } of message.results) if (seam) buffers.push(seam.buffer);
+  if (message.kind === 'cut-attached') for (const { seam } of message.suggestions) buffers.push(seam.buffer);
   worker.postMessage(message, [...new Set(buffers)] as Transferable[]);
 }
 
@@ -66,47 +72,47 @@ async function inspect(kernel: ManifoldToplevel, source: Source, mesh: ParsedStl
   return { source, inspection };
 }
 
-/** Encode an edited kernel body once, with both exact and lightweight display buffers. */
-async function fromKernel(body: Manifold, name: string, caps: CapPlane[], checkStl?: ManifoldToplevel): Promise<MeshAsset> {
+/** Validate the geometry before preparing downloads and display buffers. */
+function kernelOutput(body: Manifold, checkStl?: ManifoldToplevel) {
   const mesh = body.getMesh();
-  const indexed = { positions: mesh.vertProperties, indices: mesh.triVerts };
-  const buffer = writeBinaryStl(indexed, mesh.numProp);
-  if (checkStl) {
-    try {
-      createSolid(checkStl, readBinaryStl(buffer, 1)).body.delete();
-    } catch (error) {
-      if (!(error instanceof MeshTopologyError)) throw error;
-      throw new Error('The cut produced a defect at STL precision. Move the plane slightly and preview it again.');
-    }
-  }
+  const raw = { positions: mesh.vertProperties, indices: mesh.triVerts };
+  return checkStl ? prepareCutStl(checkStl, raw, mesh.numProp)
+    : { mesh: raw, stride: mesh.numProp, bounds: body.boundingBox(), volume: body.volume() };
+}
+
+/** Encode an edited kernel body once, with both exact and lightweight display buffers. */
+async function encodeKernel({ mesh: indexed, stride, bounds, volume }: ReturnType<typeof kernelOutput>,
+  name: string, caps: CapPlane[]): Promise<MeshAsset> {
+  const buffer = writeBinaryStl(indexed, stride);
   const used = new Set<number>();
-  const detail = createDetail(indexed, mesh.numProp, caps, used);
+  const detail = createDetail(indexed, stride, caps, used);
   const source: Source = { file: stlFile(name, buffer), millimetersPerUnit: 1,
     caps: caps.filter((_, i) => used.has(i)) };
   return {
     source,
     inspection: {
-      name, triangles: mesh.numTri, bounds: body.boundingBox(), volume: body.volume(),
+      name, triangles: indexed.indices.length / 3, bounds, volume,
       problem: null, health: { zeroArea: 0, boundary: 0, nonManifold: 0 },
-      preview: await createPreview(indexed, mesh.numProp),
+      preview: await createPreview(indexed, stride),
       detail,
       readMs: 0, prepareMs: 0,
     },
   };
 }
 
+type CutProgress = (label: string, fraction: number) => void;
+type CutOutput = { id: string; name: string; caps: CapPlane[] };
+type PreparedCut = Pick<CutResult, 'plane' | 'shape' | 'cutMs' | 'exportMs' | 'connectorIssue' | 'connectorFit'> & { result: SplitResult };
+
 /** Keep each output independently editable. A surface cut requires one explicit target. */
 async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plane, allowOpen: boolean,
-  connector: ConnectorSettings | undefined, shape: ShapeCut | undefined, stage: (label: string, fraction: number) => void) {
+  connector: ConnectorSettings | undefined, shape: ShapeCut | undefined, stage: CutProgress, retry: boolean): Promise<PreparedCut | null> {
   const original = await decode(target.source);
   const hasPose = target.rotation.some(Boolean) || target.translation.some(Boolean);
   const matrix = hasPose ? rotationMatrix(original.bounds, target.rotation, target.translation) : null;
   const normal = planeFrame(plane).n;
-  const name = modelStem(target.name) || 'Part';
-  const caps = [
-    ...(target.source.caps ?? []).map((cap) => matrix ? transformCap(cap, matrix) : cap),
-    ...(shape ? shapePlanes(shape) : [{ normal, offset: plane.offset }]),
-  ];
+  const output = { id: target.id, name: modelStem(target.name) || 'Part',
+    caps: (target.source.caps ?? []).map((cap) => matrix ? transformCap(cap, matrix) : cap) };
   let mesh = original;
   let solid;
   try {
@@ -121,51 +127,123 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     } catch (afterRepair) {
       if (!(afterRepair instanceof MeshTopologyError)) throw afterRepair;
       if (matrix) transformPositions(mesh.positions, matrix);
-      stage('Checking and capping the cut seam…', 0.55);
-      const started = performance.now();
-      const split = splitOpenWithPrecisionRetry(kernel, mesh, plane);
-      if (!split) return null;
-      const cutMs = performance.now() - started;
-      stage('Preparing both cut pieces…', 0.8);
-      const exportStarted = performance.now();
-      const pieces = [];
-      for (const [i, surface] of split.halves.entries()) {
-        const buffer = writeBinaryStl(surface);
-        const parsed = readBinaryStl(buffer, 1);
-        if (parsed.degenerate) throw new Error('The cut produced a collapsed facet. Move the plane slightly and try again.');
-        const source: Source = {
-          file: stlFile(`${name}-${i === 0 ? 'positive' : 'negative'}.stl`, buffer), millimetersPerUnit: 1,
-          caps: [...caps.slice(0, -1), { normal, offset: split.plane.offset }],
-        };
-        const asset = await inspect(kernel, source, parsed, 0);
-        if (asset.inspection.problem) source.openCut = true;
-        pieces.push(asset);
-      }
-      const result: SplitResult = { id: target.id, pieces: [pieces[0], pieces[1]],
-        seam: split.seam, detached: split.detached, partial: split.partial };
-      return { result, plane: split.plane, cutMs, exportMs: performance.now() - exportStarted };
+      return prepareSurfaceCut(kernel, mesh, plane, output, stage);
     }
   }
   let transformed: Manifold | undefined;
-  let halves: [Manifold, Manifold] | null = null;
-  let joint: [Manifold, Manifold] | undefined;
-  let connectorIssue: string | undefined;
-  let connectorFit: ConnectorFit | undefined;
   try {
+    const bounds = rotatedBounds(mesh.bounds, target.rotation, target.translation);
+    const [min, max] = projectedRange(bounds, normal);
+    if (!shape && !plane.region && (plane.offset <= min || plane.offset >= max)) return null;
+    if (matrix && (!shape && !connector || plane.region?.snap)) transformPositions(mesh.positions, matrix);
+    if (!shape && !connector) {
+      try {
+        // A flat cut only needs to change the intersected facets. Keep the
+        // boolean path for special cases and for cuts with added geometry.
+        return await prepareClosedPlaneCut(kernel, mesh, { bounds, volume: solid.volume }, plane, output, stage, retry);
+      } catch (error) {
+        if (!canFallbackPlaneCut(error)) throw error;
+      }
+    }
     if (matrix) transformed = solid.body.transform(matrix);
     const body = transformed ?? solid.body;
     const source = { ...solid, body, bounds: body.boundingBox() };
     const [low, high] = projectedRange(source.bounds, normal);
     if (!shape && !plane.region && (plane.offset <= low || plane.offset >= high)) return null;
+    const originals = sourceFaceIds(source);
+    const settings = { ...output, connector, shape };
+    try {
+      return await prepareSolidCut(kernel, source, mesh, originals, plane, settings, stage);
+    } catch (error) {
+      // Single cuts can reuse this solid. A batch must retry at one shared plane.
+      if (!(error instanceof CutPrecisionError) || !retry) throw error;
+      const scale = Math.max(Math.abs(plane.offset), ...source.bounds.min.map(Math.abs), ...source.bounds.max.map(Math.abs));
+      const variants = shape ? precisionCutOutlines(shape, scale).map((shape) => ({ plane, shape }))
+        : precisionCutPlanes(plane, scale).map((plane) => ({ plane, shape: undefined }));
+      for (const [index, variant] of variants.entries()) {
+        if (!shape && (variant.plane.offset <= low || variant.plane.offset >= high)) continue;
+        if (variant.shape && shapeProblem(variant.shape)) continue;
+        const report: CutProgress = (_, fraction) =>
+          stage('Checking a nearby cut at STL precision…', 0.8 + 0.19 * (index + fraction) / variants.length);
+        try {
+          const result = await prepareSolidCut(kernel, source, mesh, originals, variant.plane, { ...settings, shape: variant.shape }, report);
+          if (result) return result;
+        } catch (retry) {
+          if (!(retry instanceof CutPrecisionError) && !(retry instanceof ContourAttachmentError) &&
+              !(retry instanceof Error && [lostSection, partialCutSeam, noCutSeam,
+                'The outline depth must leave material inside and outside the cutter. Adjust the outline or depth.'].includes(retry.message))) throw retry;
+        }
+      }
+      throw error;
+    }
+  } finally {
+    transformed?.delete();
+    solid.body.delete();
+  }
+}
+
+/** Encode the same welded facets that passed closure and volume checks. */
+async function prepareClosedPlaneCut(kernel: ManifoldToplevel, mesh: ParsedStl, source: Pick<Solid, 'bounds' | 'volume'>,
+  plane: Plane, { id, name, caps }: CutOutput, stage: CutProgress, retry: boolean): Promise<PreparedCut | null> {
+  stage('Splitting and capping full mesh…', 0.45);
+  const start = performance.now();
+  const cut = splitClosedSurface(kernel, mesh, source, plane, retry, (index, count) =>
+    stage('Checking nearby closed seams…', 0.5 + 0.27 * index / count));
+  if (!cut) return null;
+  const cutMs = performance.now() - start;
+  stage('Preparing both STL downloads…', 0.8);
+  const exportStart = performance.now();
+  const outputCaps = cut.seam.length ? [...caps, { normal: planeFrame(cut.plane).n, offset: cut.plane.offset }] : caps;
+  const pieces: [MeshAsset, MeshAsset] = [await encodeKernel(cut.halves[0], name + '-positive.stl', outputCaps),
+    await encodeKernel(cut.halves[1], name + '-negative.stl', outputCaps)];
+  return { result: { id, pieces, seam: cut.seam, detached: cut.detached, partial: cut.partial },
+    plane: cut.plane, cutMs, exportMs: performance.now() - exportStart };
+}
+
+/** Validate and encode the clipped surface, retaining defects outside the approved seam. */
+async function prepareSurfaceCut(kernel: ManifoldToplevel, mesh: IndexedMesh, plane: Plane,
+  { id, name, caps }: CutOutput, stage: CutProgress) {
+  stage('Checking and capping the cut seam…', 0.55);
+  const started = performance.now();
+  const split = splitOpenWithPrecisionRetry(kernel, mesh, plane);
+  if (!split) return null;
+  const cutMs = performance.now() - started;
+  stage('Preparing both cut pieces…', 0.8);
+  const exportStarted = performance.now();
+  const pieces = [];
+  const outputCaps = split.seam.length ? [...caps, { normal: planeFrame(split.plane).n, offset: split.plane.offset }] : caps;
+  for (const [i, surface] of split.halves.entries()) {
+    const buffer = writeBinaryStl(surface);
+    const parsed = readBinaryStl(buffer, 1);
+    if (parsed.degenerate) throw new CutPrecisionError('The cut produced a collapsed facet. Move the plane slightly and try again.');
+    const source: Source = {
+      file: stlFile(`${name}-${i === 0 ? 'positive' : 'negative'}.stl`, buffer), millimetersPerUnit: 1,
+      caps: outputCaps,
+    };
+    const asset = await inspect(kernel, source, parsed, 0);
+    if (asset.inspection.problem) source.openCut = true;
+    pieces.push(asset);
+  }
+  const result: SplitResult = { id, pieces: [pieces[0], pieces[1]],
+    seam: split.seam, detached: split.detached, partial: split.partial };
+  return { result, plane: split.plane, cutMs, exportMs: performance.now() - exportStarted };
+}
+
+/** Materialize one candidate without rereading or rebuilding its source. */
+async function prepareSolidCut(kernel: ManifoldToplevel, source: Solid, mesh: IndexedMesh, originals: Set<number>, plane: Plane,
+  { id, name, caps, connector, shape }: CutOutput & { connector?: ConnectorSettings; shape?: ShapeCut }, stage: CutProgress) {
+  let halves: [Manifold, Manifold] | null = null;
+  let joint: [Manifold, Manifold] | undefined;
+  let connectorIssue: string | undefined;
+  let connectorFit: ConnectorFit | undefined;
+  try {
     stage('Splitting and capping full mesh…', 0.55);
     const started = performance.now();
-    const originals = sourceFaceIds(source);
     let local;
     if (plane.region) {
       const draft = { ...plane, region: plane.region };
-      if (draft.region.snap && matrix) transformPositions(mesh.positions, matrix);
-      const match = draft.region.snap && trackedSection(mesh, draft).match;
-      local = splitLocal(kernel, source, draft, originals, match);
+      const matches = draft.region.snap && trackedSections(mesh, draft).matches;
+      local = splitLocal(kernel, source, draft, originals, matches);
     }
     halves = local?.halves ?? (shape ? splitShape(kernel, source, shape) : splitIntersected(source, plane));
     if (!halves) return null;
@@ -185,9 +263,11 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     const cutMs = performance.now() - started;
     stage('Preparing both STL downloads…', 0.8);
     const exportStarted = performance.now();
+    const outputCaps = [...caps, ...(shape ? shapePlanes(shape) : [{ normal: planeFrame(plane).n, offset: plane.offset }])];
     async function encode([positive, negative]: [Manifold, Manifold]): Promise<[MeshAsset, MeshAsset]> {
-      return [await fromKernel(positive, name + '-positive.stl', caps, kernel),
-        await fromKernel(negative, name + '-negative.stl', caps, kernel)];
+      const first = kernelOutput(positive, kernel), second = kernelOutput(negative, kernel);
+      return [await encodeKernel(first, name + '-positive.stl', outputCaps),
+        await encodeKernel(second, name + '-negative.stl', outputCaps)];
     }
     let pieces: [MeshAsset, MeshAsset];
     if (joint) {
@@ -199,18 +279,66 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
         pieces = await encode(halves);
       }
     } else pieces = await encode(halves);
-    const result: SplitResult = { id: target.id, pieces, seam: face?.seam, detached: shape ? 'positive' : local?.detached, partial: local?.partial };
+    const result: SplitResult = { id, pieces, seam: face?.seam, detached: shape ? 'positive' : local?.detached, partial: local?.partial };
     if (face && !shape) {
       const [left, bottom, right, top] = face.footprint;
       result.connectorOrigin = [(left + right) / 2, (bottom + top) / 2];
     }
-    return { result, plane, cutMs, exportMs: performance.now() - exportStarted, connectorIssue, connectorFit };
+    return { result, plane, shape, cutMs, exportMs: performance.now() - exportStarted, connectorIssue, connectorFit };
   } finally {
     halves?.forEach((half) => half.delete());
     joint?.forEach((half) => half.delete());
-    transformed?.delete();
-    solid.body.delete();
   }
+}
+
+/** A Global batch either verifies at one shared plane or keeps the whole scene. */
+async function prepareCutJob(kernel: ManifoldToplevel, job: Extract<Job, { kind: 'cut' }>): Promise<CutResult> {
+  const batch = job.targets.length > 1;
+  async function attempt(plane: Plane, stage: CutProgress) {
+    const cut: CutResult = { kind: 'cut', results: [], plane, cutMs: 0, exportMs: 0 };
+    const intersected = new Set<string>();
+    let resultBytes = 0;
+    let precisionError: CutPrecisionError | undefined;
+    for (const [index, target] of job.targets.entries()) {
+      const report: CutProgress = (label, fraction) => stage(label, (index + fraction) / job.targets.length);
+      report('Reading geometry for part ' + (index + 1) + ' of ' + job.targets.length + '…', 0);
+      try {
+        const split = await splitTarget(kernel, target, plane, job.allowOpen, job.connector, job.shape, report, !batch);
+        if (!split) continue;
+        intersected.add(target.id);
+        resultBytes += split.result.pieces.reduce((size, asset) => size + assetBytes(asset), 0);
+        if (resultBytes > SCENE_BYTES) throw new Error('The combined cut outputs exceed the scene memory budget.');
+        cut.results.push(split.result);
+        cut.plane = split.plane;
+        cut.shape = split.shape;
+        cut.connectorIssue = split.connectorIssue;
+        cut.connectorFit = split.connectorFit;
+        cut.cutMs += split.cutMs;
+        cut.exportMs += split.exportMs;
+      } catch (error) {
+        if (!batch || !(error instanceof CutPrecisionError)) throw error;
+        intersected.add(target.id);
+        precisionError ??= error;
+      }
+    }
+    return { cut, intersected, precisionError };
+  }
+  const initial = await attempt(job.plane, (label, fraction) =>
+    reply({ kind: 'progress', label, fraction: 0.05 + fraction * 0.8 }));
+  if (initial.precisionError) {
+    initial.cut.results.length = 0;
+    const candidates = precisionCutPlanes(job.plane, Math.max(100, Math.abs(job.plane.offset)));
+    for (const [index, plane] of candidates.entries()) {
+      const next = await attempt(plane, (_, fraction) => reply({ kind: 'progress',
+        label: 'Checking a shared plane at STL precision…', fraction: 0.85 + (index + fraction) * 0.14 / candidates.length,
+      }));
+      if (!next.precisionError && next.intersected.size === initial.intersected.size &&
+        [...next.intersected].every((id) => initial.intersected.has(id))) return next.cut;
+    }
+    throw initial.precisionError;
+  }
+  if (!initial.cut.results.length) throw new Error('Move the plane so it crosses at least one selected part.');
+  return initial.cut;
 }
 
 /** Bake an XYZ pose into a worker-owned copy in world millimeters. Keep source bounds as pivot. */
@@ -334,7 +462,7 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
         if ([...bounds.min, ...bounds.max].some((value) => Math.abs(value) > MAX_COORDINATE_MM)) {
           throw new SupportGeometryError('The support extends beyond the usable coordinate range.');
         }
-        const draft = await fromKernel(body, name, []);
+        const draft = await encodeKernel(kernelOutput(body, kernel), name, []);
         const exact = await decode(draft.source);
         createSolid(kernel, exact).body.delete();
         const surface = indexSupportSurface(exact, true);
@@ -345,7 +473,7 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
         kept = trees;
         finalSurface = surface;
       } catch (error) {
-        if (!(error instanceof SupportGeometryError || error instanceof MeshTopologyError)) throw error;
+        if (!(error instanceof SupportGeometryError || error instanceof MeshTopologyError || error instanceof CutPrecisionError)) throw error;
         if (attempt === 0 && plan.originalTrees) {
           candidateTrees = plan.originalTrees;
           pending.push(candidateTrees);
@@ -366,7 +494,8 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
     const accepted = new Set(kept);
     const missed = [...plan.missed, ...candidateTrees.filter((tree) => !accepted.has(tree)).flatMap(({ contacts }) => contacts)];
     const stats = { ...plan.stats, supported: plan.stats.candidates - missed.length, blocked: missed.length,
-      roots: kept.length, volume: asset?.inspection.volume ?? 0 };
+      roots: kept.length, hollowRoots: kept.filter(({ spans }) => spans.some((span) => 'rings' in span && span.bore)).length,
+      volume: asset?.inspection.volume ?? 0 };
     results.push({ pose, stats, overhang: measureOverhangs(mesh, data.settings.overhangAngle), missed, asset });
   }
   reply({ kind: 'supported', results, autoPlaced: data.autoPlace }, results.flatMap(({ asset }) => asset ? [asset] : []));
@@ -413,7 +542,7 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       return;
     }
     if (data.kind === 'guide') {
-      reply({ kind: 'progress', label: data.localSide ? 'Finding the section closest to the stroke…' : 'Checking the drawn Global plane…' });
+      reply({ kind: 'progress', label: data.localSide ? 'Finding the selected seams…' : 'Checking the drawn Global plane…' });
       const mesh = await posedMesh(data.target);
       const plane = data.localSide
         ? { ...data.plane, region: suggestCutRegion(mesh, data.plane, data.hits, data.localSide, data.contour) }
@@ -468,31 +597,8 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
       if (data.allowOpen && data.targets.length !== 1) {
         throw new Error('Choose one part for an open-mesh cut.');
       }
-      reply({ kind: 'progress', label: 'Preparing selected geometry…', fraction: 0.05 });
-      const results: SplitResult[] = [];
-      let plane = data.plane;
-      let cutMs = 0, exportMs = 0, resultBytes = 0;
-      let connectorIssue: string | undefined;
-      let connectorFit: ConnectorFit | undefined;
-      for (const [index, target] of data.targets.entries()) {
-        const stage = (label: string, fraction: number) => reply({
-          kind: 'progress', label, fraction: 0.05 + 0.95 * (index + fraction) / data.targets.length,
-        });
-        stage('Reading geometry for part ' + (index + 1) + ' of ' + data.targets.length + '…', 0);
-        const split = await splitTarget(kernel, target, data.plane, data.allowOpen, data.connector, data.shape, stage);
-        if (!split) continue;
-        resultBytes += split.result.pieces.reduce((size, asset) => size + assetBytes(asset), 0);
-        if (resultBytes > SCENE_BYTES) throw new Error('The combined cut outputs exceed the scene memory budget.');
-        results.push(split.result);
-        plane = split.plane;
-        connectorIssue = split.connectorIssue;
-        connectorFit = split.connectorFit;
-        cutMs += split.cutMs;
-        exportMs += split.exportMs;
-      }
-      if (!results.length) throw new Error('Move the plane so it crosses at least one selected part.');
-      reply({ kind: 'cut', results, plane, cutMs, exportMs, connectorIssue, connectorFit, shape: data.shape },
-        results.flatMap(({ pieces }) => pieces));
+      const cut = await prepareCutJob(kernel, data);
+      reply(cut, cut.results.flatMap(({ pieces }) => pieces));
       return;
     }
     if (data.kind === 'repair') {
@@ -519,7 +625,8 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
     }
     reply({ kind: 'progress', label: 'Reading model geometry…' });
     const started = performance.now();
-    const file = data.kind === 'sample' ? sampleStl() : data.file;
+    const file = data.kind !== 'sample' ? data.file
+      : __SERGEANT_SAMPLE__ && data.model === 'sergeant' ? await sergeantSampleStl() : sampleStl();
     const { parts, notice } = await importModel(file, data.kind === 'sample' ? 1 : data.millimetersPerUnit);
     const assets: MeshAsset[] = [];
     let bytes = 0, readMs = performance.now() - started;
@@ -535,6 +642,7 @@ worker.onmessage = async ({ data }: MessageEvent<Job>) => {
     if (replaceId && assets.length !== 1) throw new Error('Unit correction applies to one STL part.');
     reply({ kind: 'opened', assets, replaceId, notice }, assets);
   } catch (error) {
-    reply({ kind: 'error', message: messageOf(error) });
+    if (error instanceof ContourAttachmentError) reply({ kind: 'cut-attached', suggestions: error.suggestions });
+    else reply({ kind: 'error', message: messageOf(error) });
   }
 };

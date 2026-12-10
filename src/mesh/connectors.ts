@@ -1,6 +1,7 @@
 import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import { connectorFields, connectorProblem, minimumPegWidth, taperedTipRatio } from './connectorSettings.ts';
-import { crossesRay, distanceToSegment } from './cutGuide.ts';
+import { distanceToSegment } from './cutGuide.ts';
+import { crossesRay } from './cutSections.ts';
 import { projectedSeam } from './cutFaces.ts';
 import { planeFrame } from './plane.ts';
 import type { CutFootprint } from './plane.ts';

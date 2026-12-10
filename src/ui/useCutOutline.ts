@@ -1,39 +1,51 @@
 import { useEffect, useRef, useState } from 'react';
-import type { OutlineReply, OutlineRequest } from '../mesh/contour.worker.ts';
+import type { CutGuideMessage, CutGuideReply, OutlinePreview, OutlineRequest } from '../mesh/contour.worker.ts';
 import type { Target } from '../mesh/types.ts';
 
-/** Coalesce pointer drafts while the section worker traces one plane at a time. */
-export function useCutOutline(target: Target | null, request: OutlineRequest | null) {
+/** Keep one section trace in flight and skip superseded pointer drafts. */
+export function useCutOutline(target: Target | null, request: OutlineRequest | undefined) {
   const latest = useRef(request);
   const send = useRef<() => void>(null);
-  const [result, setResult] = useState<{ target: Target; draft: OutlineRequest; reply: OutlineReply } | null>(null);
+  const [traced, setTraced] = useState<{ target: Target; request: OutlineRequest; outline?: OutlinePreview; issue?: string } | null>(null);
   latest.current = request;
 
   useEffect(() => {
     if (!target) return;
     const worker = new Worker(new URL('../mesh/contour.worker.ts', import.meta.url), { type: 'module' });
-    let sent: OutlineRequest | null = null, inFlight = false;
+    let sent: OutlineRequest | undefined, inFlight = false;
+    let outline: OutlinePreview | undefined;
     send.current = () => {
-      const draft = latest.current;
-      if (!draft || inFlight || draft === sent) return;
-      worker.postMessage({ target: sent ? undefined : target, request: draft });
-      sent = draft;
+      const next = latest.current;
+      if (!next || inFlight || next === sent) return;
+      outline = undefined;
+      worker.postMessage({ kind: 'guide', request: next } satisfies CutGuideMessage);
+      sent = next;
       inFlight = true;
     };
-    worker.onmessage = ({ data }: MessageEvent<OutlineReply>) => {
-      if (sent) setResult({ target, draft: sent, reply: data });
+    worker.onmessage = ({ data }: MessageEvent<CutGuideReply>) => {
+      if (!sent) return;
+      if (data.kind === 'seam') {
+        outline = { plane: sent.plane, seam: data.seam, mask: data.mask };
+        if (!sent.seam) setTraced({ target, request: sent, outline });
+        return;
+      }
+      setTraced({ target, request: sent, issue: data.issue,
+        outline: outline && { ...outline, ...data.footprint } });
       inFlight = false;
       send.current?.();
     };
     worker.onerror = () => {
-      if (sent) setResult({ target, draft: sent, reply: { issue: 'The contour preview could not start.' } });
+      if (sent) setTraced({ target, request: sent, issue: 'The contour preview could not start.' });
     };
+    worker.postMessage({ kind: 'prepare', target } satisfies CutGuideMessage);
     send.current();
     return () => { worker.terminate(); send.current = null; };
   }, [target]);
 
   useEffect(() => { send.current?.(); }, [request]);
 
-  if (!request || result?.target !== target || result.draft.plane.region.snap !== request.plane.region.snap) return null;
-  return { outline: result.reply.outline, issue: result.draft === request ? result.reply.issue : undefined };
+  const outline = traced?.target === target && request &&
+    traced.request.plane.region.snap === request.plane.region.snap &&
+    Boolean(traced.request.seam) === Boolean(request.seam) ? traced : null;
+  return { outline: outline?.outline, issue: outline?.request === request ? outline?.issue : undefined };
 }

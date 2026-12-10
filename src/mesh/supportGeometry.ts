@@ -3,7 +3,8 @@ import { Vector3 } from 'three';
 
 /** Circular sections parallel to the build plate. Centers and radii use world millimeters. */
 export type SupportRing = { center: Vector3; radius: number };
-export type SupportProfile = { rings: SupportRing[] };
+/** An optional enclosed bore has the same section orientation and lies strictly inside the outer loft. */
+export type SupportProfile = { rings: SupportRing[]; bore?: SupportRing[] };
 export const PROFILE_SIDES = 16;
 
 /** A round loft's swept volume in mm³, before subtracting overlap at junctions. */
@@ -11,13 +12,26 @@ export function frustumVolume(height: number, a: number, b: number): number {
   return Math.PI * height * (a * a + a * b + b * b) / 3;
 }
 
-export function profileVolume({ rings }: SupportProfile): number {
+function ringVolume(rings: SupportRing[]): number {
   let volume = 0;
   for (let i = 1; i < rings.length; i++) {
     const a = rings[i - 1], b = rings[i];
     volume += frustumVolume(b.center.z - a.center.z, a.radius, b.radius);
   }
   return volume;
+}
+
+export function profileVolume({ rings, bore }: SupportProfile): number {
+  return ringVolume(rings) - (bore ? ringVolume(bore) : 0);
+}
+
+/** Interpolate a cross-section at a Z within the profile. */
+export function sectionAtZ({ rings }: SupportProfile, z: number): SupportRing {
+  const index = rings.findIndex(({ center }) => center.z >= z);
+  if (index <= 0) return index === 0 ? rings[0] : rings.at(-1)!;
+  const a = rings[index - 1], b = rings[index];
+  const t = (z - a.center.z) / (b.center.z - a.center.z);
+  return { center: a.center.clone().lerp(b.center, t).setZ(z), radius: a.radius + (b.radius - a.radius) * t };
 }
 
 /** Blend the plate flare into a tapered stem. Short stems receive proportionately smaller feet.
@@ -58,27 +72,34 @@ export function branchProfile(start: Vector3, end: Vector3, low: number, high: n
 
 /** Connect the same horizontal sections checked by the collision test. Caps close the loft
  * before the kernel joins it to neighboring stems, branches, and contact needles. */
-export function profileSolid(kernel: ManifoldToplevel, { rings }: SupportProfile): Manifold {
+export function profileSolid(kernel: ManifoldToplevel, { rings, bore }: SupportProfile): Manifold {
   const positions: number[] = [];
   const indices: number[] = [];
-  for (const { center, radius } of rings) {
-    for (let side = 0; side < PROFILE_SIDES; side++) {
-      const angle = 2 * Math.PI * side / PROFILE_SIDES;
-      positions.push(center.x + radius * Math.cos(angle), center.y + radius * Math.sin(angle), center.z);
+  function loft(sections: SupportRing[], inner: boolean): void {
+    const base = positions.length / 3;
+    const first = indices.length;
+    for (const { center, radius } of sections) {
+      for (let side = 0; side < PROFILE_SIDES; side++) {
+        const angle = 2 * Math.PI * side / PROFILE_SIDES;
+        positions.push(center.x + radius * Math.cos(angle), center.y + radius * Math.sin(angle), center.z);
+      }
     }
-  }
-  for (let band = 0; band < rings.length - 1; band++) {
-    const lower = band * PROFILE_SIDES;
-    const upper = lower + PROFILE_SIDES;
-    for (let side = 0; side < PROFILE_SIDES; side++) {
-      const next = (side + 1) % PROFILE_SIDES;
-      indices.push(lower + side, lower + next, upper + next, lower + side, upper + next, upper + side);
+    for (let band = 0; band < sections.length - 1; band++) {
+      const lower = base + band * PROFILE_SIDES;
+      const upper = lower + PROFILE_SIDES;
+      for (let side = 0; side < PROFILE_SIDES; side++) {
+        const next = (side + 1) % PROFILE_SIDES;
+        indices.push(lower + side, lower + next, upper + next, lower + side, upper + next, upper + side);
+      }
     }
+    const top = base + (sections.length - 1) * PROFILE_SIDES;
+    for (let side = 1; side < PROFILE_SIDES - 1; side++) {
+      indices.push(base, base + side + 1, base + side, top, top + side, top + side + 1);
+    }
+    if (inner) for (let i = first; i < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];
   }
-  const top = (rings.length - 1) * PROFILE_SIDES;
-  for (let side = 1; side < PROFILE_SIDES - 1; side++) {
-    indices.push(0, side + 1, side, top, top + side, top + side + 1);
-  }
+  loft(rings, false);
+  if (bore) loft(bore, true);
   return kernel.Manifold.ofMesh(new kernel.Mesh({
     numProp: 3, vertProperties: Float32Array.from(positions), triVerts: Uint32Array.from(indices),
   }));

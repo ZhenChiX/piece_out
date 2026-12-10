@@ -1,7 +1,10 @@
-import { dot, planeFrame, pointOnPlane } from './plane.ts';
-import type { CutRegion, IndexedMesh, Plane, Vec2, Vec3 } from './types.ts';
+import { contains, materialSections, sectionAnchor, sectionBounds } from './cutSections.ts';
+import type { MaterialSection } from './cutSections.ts';
+import { dot, planeFrame } from './plane.ts';
+import type { CutRegion, IndexedMesh, Plane, SeamAnchor, Vec2, Vec3 } from './types.ts';
 
 type Node = { point: Vec2; neighbors: Set<Node> };
+type Boundary = { loop?: Vec2[]; edges: [Vec2, Vec2][] };
 export type SectionMatch = { probes: Vec2[]; epsilon: number };
 export const lostSection = 'The picked seam ends here or has an opening. Move the plane back or pick another seam.';
 
@@ -10,17 +13,6 @@ export function distanceToSegment([x, y]: Vec2, [ax, ay]: Vec2, [bx, by]: Vec2):
   const dx = bx - ax, dy = by - ay;
   const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
   return (x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2;
-}
-
-/** A parity ray works for concave sections and for a set of nested boundaries. */
-export function crossesRay([x, y]: Vec2, [ax, ay]: Vec2, [bx, by]: Vec2): boolean {
-  return (ay > y) !== (by > y) && x < ax + (bx - ax) * (y - ay) / (by - ay);
-}
-
-function contains(point: Vec2, loop: Vec2[]): boolean {
-  let inside = false;
-  for (let i = 0; i < loop.length; i++) if (crossesRay(point, loop[i], loop[(i + 1) % loop.length])) inside = !inside;
-  return inside;
 }
 
 /** Require several points from the same picked loop to match the new cap boundary.
@@ -40,20 +32,38 @@ export function matchesSection({ probes, epsilon }: SectionMatch, edges: Iterabl
   return false;
 }
 
-function sectionDistances({ positions }: IndexedMesh, plane: Plane, n: Vec3): Float64Array {
+/** Sample the outside rim at three points, independently of cap triangulation. */
+export function sectionMatch(loop: Vec2[], epsilon: number): SectionMatch {
+  const probes = [0, 1 / 3, 2 / 3].map((fraction): Vec2 => {
+    const i = Math.floor(loop.length * fraction);
+    const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
+    return [(ax + bx) / 2, (ay + by) / 2];
+  });
+  return { probes, epsilon };
+}
+
+function sectionDistances({ positions, indices }: IndexedMesh, plane: Plane, n: Vec3, triangles?: number[]): Float64Array {
   if (!Number.isFinite(plane.offset) || !n.every(Number.isFinite)) throw new Error('Draw a valid cut line.');
   const distances = new Float64Array(positions.length / 3);
-  for (let i = 0; i < positions.length; i += 3) {
+  function measure(i: number): void {
     const x = positions[i] * n[0], y = positions[i + 1] * n[1], z = positions[i + 2] * n[2];
     const distance = x + y + z - plane.offset;
     const rounding = (Math.abs(x) + Math.abs(y) + Math.abs(z) + Math.abs(plane.offset)) * 8 * Number.EPSILON;
     distances[i / 3] = Math.abs(distance) <= rounding ? 0 : distance;
   }
+  if (triangles) {
+    for (const triangle of triangles) for (let corner = 0; corner < 3; corner++) {
+      measure(indices[triangle * 3 + corner] * 3);
+    }
+  } else {
+    for (let i = 0; i < positions.length; i += 3) measure(i);
+  }
   return distances;
 }
 
 /** Connect each intersected face's endpoints into contours in the plane's U/V frame. */
-function sectionGraph({ positions, indices }: IndexedMesh, distances: Float64Array, u: Vec3, v: Vec3): Map<string | number, Node> {
+function sectionGraph({ positions, indices }: IndexedMesh, distances: Float64Array, u: Vec3, v: Vec3,
+  triangles?: number[]): Map<string | number, Node> {
   const nodes = new Map<string | number, Node>();
   function sectionNode(a: number, b: number): Node {
     const vertex = distances[a] === 0 ? a : distances[b] === 0 ? b : null;
@@ -67,7 +77,9 @@ function sectionGraph({ positions, indices }: IndexedMesh, distances: Float64Arr
     }
     return node;
   }
-  for (let i = 0; i < indices.length; i += 3) {
+  const count = triangles?.length ?? indices.length / 3;
+  for (let triangle = 0; triangle < count; triangle++) {
+    const i = (triangles ? triangles[triangle] : triangle) * 3;
     const a = indices[i], b = indices[i + 1], c = indices[i + 2];
     const x = distances[a], y = distances[b], z = distances[c];
     if (x > 0 && y > 0 && z > 0 || x < 0 && y < 0 && z < 0 || x === 0 && y === 0 && z === 0) continue;
@@ -102,32 +114,19 @@ export function suggestGlobalCut(mesh: IndexedMesh, plane: Plane, surfaceCut: bo
   return { ...plane, region: undefined };
 }
 
-/** Trace one connected intersection in the cutter's U/V frame from posed world mm.
- * A tracked section must still cover the landmark or approach it within local slack. */
-function nearestLoop(mesh: IndexedMesh, plane: Plane, hits: Vec3[], tracking: boolean): Vec2[] {
+/** Trace one cross-section per draft, shared by all selected landmarks. */
+function traceBoundaries(mesh: IndexedMesh, plane: Plane, triangles?: number[]): Boundary[] {
   const { n, u, v } = planeFrame(plane);
-  const distances = sectionDistances(mesh, plane, n);
-  const nodes = sectionGraph(mesh, distances, u, v);
-  const stroke = hits.map((point): Vec2 => [dot(point, u), dot(point, v)]);
-  const from = stroke[0], to = stroke[stroke.length - 1];
-  if (!from || !to) throw new Error('Draw across a visible area of the selected part.');
-  const reach = tracking ? plane.region!.snap!.reach : stroke.length === 1 && plane.region
-    ? Math.max(0.5, Math.min(6, Math.min(plane.region.width, plane.region.height) * 0.35))
-    : Math.max(0.5, Math.hypot(to[0] - from[0], to[1] - from[1]) / 2);
-  // Mean distance avoids snapping to a different seam that grazes only one endpoint.
-  let best = Infinity, nearest: Vec2[] = [], open = false;
+  const distances = sectionDistances(mesh, plane, n, triangles);
+  const nodes = sectionGraph(mesh, distances, u, v, triangles);
+  const boundaries: Boundary[] = [];
   const visited = new Set<Node>();
   for (const seed of nodes.values()) {
     if (visited.has(seed) || !seed.neighbors.size) continue;
     const component = [seed];
-    const proximity = stroke.map(() => Infinity);
     visited.add(seed);
     for (let i = 0; i < component.length; i++) {
-      const node = component[i];
-      for (const neighbor of node.neighbors) {
-        for (let j = 0; j < stroke.length; j++) {
-          proximity[j] = Math.min(proximity[j], distanceToSegment(stroke[j], node.point, neighbor.point));
-        }
+      for (const neighbor of component[i].neighbors) {
         if (!visited.has(neighbor)) { visited.add(neighbor); component.push(neighbor); }
       }
     }
@@ -142,63 +141,129 @@ function nearestLoop(mesh: IndexedMesh, plane: Plane, hits: Vec3[], tracking: bo
         current = next;
       } while (current !== seed);
     }
-    const covered = (tracking || stroke.length === 1) && valid && contains(from, loop);
+    const edges: [Vec2, Vec2][] = valid ? loop.map((point, i) => [point, loop[(i + 1) % loop.length]])
+      : component.flatMap((node) => [...node.neighbors].map((neighbor): [Vec2, Vec2] => [node.point, neighbor.point]));
+    boundaries.push({ loop: valid ? loop : undefined, edges });
+  }
+  return boundaries;
+}
+
+/** A tracked cut stays near its picked landmark. A nearer broken rim is an error. */
+function nearestLoop(boundaries: Boundary[], stroke: Vec2[], reach: number, tracking: boolean, edgeOnly = false): Vec2[] {
+  // Mean distance avoids snapping to a different seam that grazes only one endpoint.
+  let best = Infinity, nearest: Vec2[] | undefined;
+  for (const { edges, loop } of boundaries) {
+    const proximity = stroke.map(() => Infinity);
+    for (const [a, b] of edges) for (let j = 0; j < stroke.length; j++) {
+      proximity[j] = Math.min(proximity[j], distanceToSegment(stroke[j], a, b));
+    }
+    const covered = !edgeOnly && (tracking || stroke.length === 1) && loop && contains(stroke[0], loop);
     const distance = proximity.reduce((sum, d) => sum + d, 0) / stroke.length;
     // Prefer a section that still contains the picked landmark. Use edge distance
     // to resolve nested loops and preserve the nearest open seam as a failure.
     const score = covered ? -1 / (1 + distance) : distance;
-    if (score < best) { best = score; nearest = loop; open = !valid; }
+    if (score < best) { best = score; nearest = loop; }
   }
   if (best > reach * reach) throw new Error(tracking ? lostSection : 'No cut contour was found near the stroke. Draw across the part or place the plane manually.');
-  if (open) throw new Error(tracking ? lostSection : 'The stroke found an open seam. Draw away from the opening or repair the mesh first.');
+  if (!nearest) throw new Error(tracking ? lostSection : 'The stroke found an open seam. Draw away from the opening or repair the mesh first.');
   return nearest;
 }
 
-/** Fit either a manual rectangle or a tracked landmark to a visible stroke on a posed mesh. */
-export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: Vec3[],
-  side: CutRegion['side'] = plane.region?.side ?? 'auto', snap = false): CutRegion {
-  const loop = nearestLoop(mesh, plane, hits, false);
-  let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity;
-  for (const [x, y] of loop) {
-    left = Math.min(left, x); right = Math.max(right, x);
-    bottom = Math.min(bottom, y); top = Math.max(top, y);
+/** Fit a legacy rectangle, pick a seam, or collect the sections touched by a drawn line.
+ * Stroke hits come from visible source triangles on the camera's cut plane. */
+export function suggestCutRegion(mesh: IndexedMesh, plane: Plane, hits: (Vec3 | null)[],
+  side: CutRegion['side'] = plane.region?.side ?? 'auto', contour?: 'stroke' | 'pick' | 'add'): CutRegion {
+  const { u, v } = planeFrame(plane);
+  const samples = hits.map((point): Vec2 | null => point && [dot(point, u), dot(point, v)]);
+  const stroke = samples.filter((point): point is Vec2 => point !== null);
+  const from = stroke[0], to = stroke[stroke.length - 1];
+  if (!from || !to) throw new Error('Draw across a visible area of the selected part.');
+  const reach = stroke.length === 1 && plane.region
+    ? Math.max(0.5, Math.min(6, Math.min(plane.region.width, plane.region.height) * 0.35))
+    : Math.max(0.5, Math.hypot(to[0] - from[0], to[1] - from[1]) / 2);
+  const boundaries = traceBoundaries(mesh, plane);
+  if (contour === 'stroke') {
+    // Test each actual hit against the rims. The gap between hits can cross
+    // background or an occluded branch and adds no evidence for selecting it.
+    const tolerance = Math.max(0.015, ...stroke.map((point) => Math.max(...point.map(Math.abs)) * 2e-6));
+    const sections = sectionGroups(boundaries);
+    const alongStroke = samples.map((point) => {
+      if (!point) return null;
+      const rim = nearestLoop(boundaries, [point], tolerance, false, true);
+      return sections.find((section) => section.includes(rim))!;
+    });
+    return regionOfSections(plane, strokeSections(alongStroke), side, true);
   }
-  const region: CutRegion = { u: (left + right) / 2, v: (bottom + top) / 2,
-    width: Math.max(0.001, (right - left) * 1.06), height: Math.max(0.001, (top - bottom) * 1.06), side };
-  if (snap) {
-    const center: Vec2 = [region.u, region.v];
-    // Find an interior landmark near the bounds center even on a concave section.
-    const y = center[1] + (top - bottom) * 0.0001;
-    const span: number[] = [];
-    for (let i = 0; i < loop.length; i++) {
-      const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
-      if ((ay > y) !== (by > y)) span.push(ax + (bx - ax) * (y - ay) / (by - ay));
+  const loop = nearestLoop(boundaries, stroke, reach, false);
+  const section = contour ? sectionGroups(boundaries).find((group) => group.includes(loop))! : [loop];
+  const { region } = plane;
+  if (contour === 'add' && region?.snap) {
+    const { snap } = region;
+    const existing = snap.additional ?? [];
+    if ([snap, ...existing].some((pick) => section.includes(trackedRim(boundaries, u, v, pick)))) {
+      throw new Error('That seam is already picked. Click another branch.');
     }
-    span.sort((a, b) => a - b);
-    let widest = 0, anchor = contains(center, loop) ? center : loop[0];
-    if (anchor !== center) for (let i = 0; i + 1 < span.length; i += 2) {
-      if (span[i + 1] - span[i] <= widest) continue;
-      widest = span[i + 1] - span[i];
-      anchor = [(span[i] + span[i + 1]) / 2, y];
-    }
-    region.snap = { anchor: pointOnPlane(planeFrame(plane), anchor, plane.offset),
-      reach: Math.max(0.04, Math.min(0.6, Math.min(region.width, region.height) * 0.12)) };
+    return { ...region, snap: { ...snap, additional: [...existing, sectionAnchor(plane, section)] } };
   }
-  return region;
+  return regionOfSections(plane, [section], side, Boolean(contour));
 }
 
-/** The inexpensive moving outline and the exact cut use the same tracked intersection. */
-export function trackedSection(mesh: IndexedMesh, plane: Plane & { region: CutRegion }): { loop: Vec2[]; match: SectionMatch } {
-  const snap = plane.region.snap;
-  if (!snap || !snap.anchor.every(Number.isFinite) || !(snap.reach > 0 && snap.reach <= 1)) throw new Error('Pick a valid Local seam.');
-  const loop = nearestLoop(mesh, plane, [snap.anchor], true);
-  const probes = [0, 1 / 3, 2 / 3].map((fraction): Vec2 => {
-    const i = Math.floor(loop.length * fraction);
-    const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
-    return [(ax + bx) / 2, (ay + by) / 2];
+/** A short inset of a much smaller section between hits on the same larger
+ * section is usually relief on that limb. A background gap breaks the run. */
+function strokeSections(samples: (MaterialSection | null)[]): MaterialSection[] {
+  const unique = new Set(samples.filter((section): section is MaterialSection => section !== null));
+  function envelopeArea(section: MaterialSection) {
+    const [left, bottom, right, top] = sectionBounds(section[0]);
+    return (right - left) * (top - bottom);
+  }
+  return [...unique].filter((section) => {
+    const first = samples.indexOf(section), last = samples.lastIndexOf(section);
+    const neighbor = samples[first - 1];
+    return !neighbor || neighbor !== samples[last + 1] ||
+      !samples.slice(first, last + 1).every((sample) => sample === section) ||
+      envelopeArea(section) >= envelopeArea(neighbor) * 0.15;
   });
-  const epsilon = Math.max(0.0003, Math.max(Math.abs(plane.offset), ...snap.anchor.map(Math.abs)) * 1.2e-6);
-  return { loop, match: { probes, epsilon } };
+}
+
+function regionOfSections(plane: Plane, sections: MaterialSection[], side: CutRegion['side'], snap: boolean): CutRegion {
+  const bounds = sections.map(([outer]) => sectionBounds(outer));
+  const left = Math.min(...bounds.map(([u]) => u)), bottom = Math.min(...bounds.map(([, v]) => v));
+  const right = Math.max(...bounds.map((range) => range[2])), top = Math.max(...bounds.map((range) => range[3]));
+  const [first, ...additional] = sections.map((section) => sectionAnchor(plane, section));
+  return { u: (left + right) / 2, v: (bottom + top) / 2,
+    width: Math.max(0.001, (right - left) * 1.06), height: Math.max(0.001, (top - bottom) * 1.06),
+    side, snap: snap ? { ...first, additional: additional.length ? additional : undefined } : undefined };
+}
+
+function sectionGroups(boundaries: Boundary[]): MaterialSection[] {
+  return materialSections(boundaries.flatMap(({ loop }) => loop ? [loop] : []));
+}
+
+function trackedRim(boundaries: Boundary[], u: Vec3, v: Vec3, { anchor, reach }: SeamAnchor): Vec2[] {
+  if (!anchor.every(Number.isFinite) || !(reach > 0 && reach <= 1)) throw new Error('Pick a valid Local seam.');
+  return nearestLoop(boundaries, [[dot(anchor, u), dot(anchor, v)]], reach, true);
+}
+
+/** The moving outline can pass sorted candidate triangle IDs from a spatial index.
+ * Candidates must include every face touching the plane in posed world millimeters. */
+export function trackedSections(mesh: IndexedMesh, plane: Plane & { region: CutRegion }, triangles?: number[]): {
+  sections: MaterialSection[]; matches: SectionMatch[];
+} {
+  const snap = plane.region.snap;
+  if (!snap) throw new Error('Pick a valid Local seam.');
+  const boundaries = traceBoundaries(mesh, plane, triangles);
+  const groups = sectionGroups(boundaries);
+  const { u, v } = planeFrame(plane);
+  const sections: MaterialSection[] = [];
+  const matches = [snap, ...(snap.additional ?? [])].map((pick) => {
+    const rim = trackedRim(boundaries, u, v, pick);
+    const section = groups.find((group) => group.includes(rim))!;
+    if (sections.includes(section)) throw new Error('Picked seams meet at this plane. Move the plane or remove an added seam.');
+    sections.push(section);
+    const epsilon = Math.max(0.0003, Math.max(Math.abs(plane.offset), ...pick.anchor.map(Math.abs)) * 1.2e-6);
+    return sectionMatch(section[0], epsilon);
+  });
+  return { sections, matches };
 }
 
 /** Offer a small change of offset along the same normal. The full preview still
@@ -209,7 +274,7 @@ export function findNearbySection(mesh: IndexedMesh, plane: Plane & { region: Cu
     for (const direction of [1, -1]) {
       const candidate = { ...plane, offset: plane.offset + distance * direction };
       try {
-        trackedSection(mesh, candidate);
+        trackedSections(mesh, candidate);
         return candidate;
       } catch (error) {
         if (!(error instanceof Error) || error.message !== lostSection) throw error;

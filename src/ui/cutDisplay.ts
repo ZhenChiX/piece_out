@@ -1,22 +1,21 @@
 import { planeFrame } from '../mesh/plane.ts';
-import type { CutResult, CutSide, ScenePart, Vec3 } from '../mesh/types.ts';
+import type { CutResult, CutSide, Vec3 } from '../mesh/types.ts';
+import type { ViewportPart } from './scene.ts';
 
 export type CutDisplay = {
-  replacements: Map<string, ScenePart[]>;
+  replacements: Map<string, ViewportPart[]>;
   sides: Map<string, CutSide>;
   seams: { positions: Float32Array; translation: Vec3 }[];
 };
 
-/** Show the worker's full output parts without editing the scene. An exploded view
- * offsets only the display, measured along the accepted plane's world normal. */
-export function cutDisplay(parts: ScenePart[], result: CutResult, separation: number): CutDisplay {
+/** Show both pieces without editing the scene. An exploded view offsets only
+ * the display, measured along the preview plane's world normal. */
+export function cutDisplay(result: CutResult, separation: number): CutDisplay {
   const { n } = planeFrame(result.plane);
-  const replacements = new Map<string, ScenePart[]>();
+  const replacements = new Map<string, ViewportPart[]>();
   const sides = new Map<string, CutSide>();
   const seams: CutDisplay['seams'] = [];
   for (const { id, pieces, seam, detached } of result.results) {
-    const original = parts.find((part) => part.id === id);
-    if (!original) continue;
     replacements.set(id, pieces.map((asset, i) => {
       const side = i === 0 ? 'positive' : 'negative';
       const sign = i === 0 ? 1 : -1;
@@ -25,8 +24,7 @@ export function cutDisplay(parts: ScenePart[], result: CutResult, separation: nu
       if (seam && (separation || i === 0)) seams.push({ positions: seam, translation });
       const previewId = 'cut-' + id + '-' + side;
       sides.set(previewId, side);
-      return { id: previewId, originalName: original.originalName, name: asset.inspection.name, asset,
-        side, rotation: [0, 0, 0], translation };
+      return { id: previewId, asset, side, rotation: [0, 0, 0], translation };
     }));
   }
   return { replacements, sides, seams };

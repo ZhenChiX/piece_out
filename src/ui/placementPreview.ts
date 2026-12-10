@@ -8,7 +8,7 @@ import { centerOf } from '../mesh/transform.ts';
 import type { Inspection } from '../mesh/types.ts';
 
 /** Build a disposable pick surface for one part. The part group owns the scene transform. */
-export function createPlacementPreview(parent: Group, id: string, { detail, bounds }: Inspection) {
+export function createPlacementPreview(parent: Group, id: string, { detail, bounds }: Pick<Inspection, 'detail' | 'bounds'>) {
   const planes = placementPlanes(detail, bounds);
   const center = new Vector3(...centerOf(bounds));
   const size = Math.max(...bounds.max.map((value, axis) => value - bounds.min[axis]));

@@ -83,12 +83,16 @@ export function verifyPartition(source: Solid, halves: [Manifold, Manifold]): vo
   const volumes = halves.map((half) => {
     const status = half.status();
     if (status !== 'NoError') throw new Error(`The kernel could not complete the split (${status}).`);
-    const volume = half.volume();
-    if (!Number.isFinite(volume) || volume <= 0) {
-      throw new Error('The plane did not leave solid geometry on both sides.');
-    }
-    return volume;
+    return half.volume();
   });
+  verifyPartitionVolume(source, volumes);
+}
+
+/** Apply the same conservation bound to boolean and indexed plane cuts. */
+export function verifyPartitionVolume(source: Pick<Solid, 'bounds' | 'volume'>, volumes: number[]): void {
+  if (volumes.some((volume) => !Number.isFinite(volume) || volume <= 0)) {
+    throw new Error('The plane did not leave solid geometry on both sides.');
+  }
   const boxVolume = source.bounds.max.reduce((volume, max, axis) => volume * (max - source.bounds.min[axis]), 1);
   const tolerance = Math.max(source.volume * 1e-4, boxVolume * 1e-8);
   if (Math.abs(volumes[0] + volumes[1] - source.volume) > tolerance) {

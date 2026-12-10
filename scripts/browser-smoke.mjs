@@ -5,9 +5,8 @@ import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { once } from 'node:events';
 import { chromium } from 'playwright-core';
-import { PerspectiveCamera, Vector3 } from 'three';
 import { denseRepair, denseThreeMf, milestoneWorkflow } from './milestone-workflow.mjs';
-import { editorInteractions, openPanel } from './editor-interactions.mjs';
+import { editorInteractions, openPanel, projectFramed } from './editor-interactions.mjs';
 import { batchSupportWorkflow } from './batch-support-workflow.mjs';
 import { denseSupport, organicSupportWorkflow, prototypeWorkflow } from './prototype-workflow.mjs';
 import { largeCases, makeFixture } from './fixture.mjs';
@@ -31,6 +30,8 @@ const dense = args.includes('--dense');
 const stress = args.includes('--300mb');
 const dev = args.includes('--dev');
 const site = args.includes('--site');
+const sergeant = args.includes('--sergeant');
+if (sergeant) assert.ok(process.env.PIECEOUT_SERGEANT_STL, 'Set PIECEOUT_SERGEANT_STL to the private sample path');
 const repeatsArgument = args.find((arg) => arg.startsWith('--repeats='));
 const repeats = repeatsArgument ? Number(repeatsArgument.split('=')[1]) : 1;
 assert.ok(Number.isSafeInteger(repeats) && repeats > 0, 'Expected a positive repeat count');
@@ -117,32 +118,11 @@ async function waitFor(page, expected) {
   assert.deepEqual(await error.allTextContents(), []);
 }
 
-/** Drag the upper corner of the 40 mm fixture's Z plane using the framed camera pose. */
-async function resizeLocalPlane(page) {
-  const canvas = await page.locator('canvas').boundingBox();
-  const camera = new PerspectiveCamera(40, canvas.width / canvas.height);
-  const size = 40 * Math.max(1, 0.9 / camera.aspect);
-  camera.up.set(0, 0, 1);
-  camera.position.set(size * 1.27, size * -1.82, size * 1.25);
-  camera.lookAt(0, 0, 0);
-  camera.updateMatrixWorld();
-  function project(x, y) {
-    const point = new Vector3(x, y, 0).project(camera);
-    return [canvas.x + (point.x + 1) * canvas.width / 2, canvas.y + (1 - point.y) * canvas.height / 2];
-  }
-  const width = page.getByRole('spinbutton', { name: 'Width X (mm)' });
-  const before = Number(await width.inputValue());
-  await page.mouse.move(...project(20.4, 20.4));
-  await page.mouse.down();
-  await page.mouse.move(...project(26, 22), { steps: 4 });
-  await page.mouse.up();
-  assert.ok(Number(await width.inputValue()) > before + 4);
-}
-
 /** Walk the normal and invalid-input paths of the shipped user interface. */
 async function smoke(browser, origin) {
   await inWorkspace(browser, origin, '/', async (page) => {
     assert.equal(await page.getByLabel('Viewport detail').inputValue(), 'Full');
+    assert.equal(await page.getByRole('button', { name: /Add Sergeant sample/ }).count(), 0);
     const shortcuts = page.locator('.shortcut-menu');
     await shortcuts.getByText('Toggle part selection').waitFor();
     await shortcuts.locator('summary').click();
@@ -199,8 +179,17 @@ async function smoke(browser, origin) {
     await page.getByText('Scene is empty').waitFor();
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     assert.equal(await parts.getByRole('listitem').count(), 2);
-    await page.setViewportSize({ width: 390, height: 844 });
+    await parts.getByRole('button').first().click();
+    await page.setViewportSize({ width: 320, height: 844 });
     await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, null, { timeout: 5_000 });
+    assert.ok(await page.getByRole('group', { name: 'Editor workspaces' }).evaluate((tabs) => {
+      const controls = tabs.nextElementSibling.getBoundingClientRect();
+      const palette = document.querySelector('.tool-palette').getBoundingClientRect();
+      const canvas = document.querySelector('canvas').getBoundingClientRect();
+      return tabs.getBoundingClientRect().bottom <= controls.top &&
+        [...tabs.querySelectorAll('kbd, .support-tab-alert')].every((mark) => mark.getBoundingClientRect().width > 0) &&
+        canvas.top >= controls.bottom && palette.top >= canvas.top;
+    }), 'workspace labels and keycaps fit above the view controls at 320 px');
   });
   await inWorkspace(browser, origin, '/piece_out/', async (page) => {
     const file = page.getByLabel('Model file', { exact: true });
@@ -214,7 +203,8 @@ async function smoke(browser, origin) {
     await page.getByRole('button', { name: 'Cutter', exact: true }).click();
     await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await page.getByRole('button', { name: 'Local', exact: true }).click();
-    await resizeLocalPlane(page);
+    assert.ok(await page.getByRole('button', { name: 'Pick seam', exact: true }).isVisible());
+    assert.ok(await page.getByRole('button', { name: 'Split model' }).isDisabled());
     await page.getByRole('button', { name: 'Global', exact: true }).click();
     await page.getByRole('button', { name: 'X', exact: true }).click();
     const offset = page.getByRole('spinbutton', { name: 'Position (mm)' });
@@ -249,11 +239,14 @@ async function smoke(browser, origin) {
     await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     await page.getByRole('button', { name: 'Z', exact: true }).click();
     await page.getByRole('button', { name: 'Local', exact: true }).click();
-    await page.getByRole('spinbutton', { name: 'Width X (mm)' }).fill('2');
-    await page.getByRole('button', { name: 'Split model' }).click();
-    await page.getByRole('alert').getByText(/part of a cut seam/).waitFor();
+    await page.getByRole('button', { name: 'Frame selection' }).click();
+    await page.getByRole('button', { name: 'Pick seam', exact: true }).click();
+    const cutCanvas = await page.locator('canvas').boundingBox();
+    await page.mouse.click(cutCanvas.x + cutCanvas.width * 0.9, cutCanvas.y + cutCanvas.height * 0.24);
+    await page.getByRole('alert').getByText(/Click the part near the seam/).waitFor();
     assert.equal(await parts.getByRole('listitem').count(), 2);
-    await page.getByRole('button', { name: 'Fit region to selection' }).click();
+    assert.ok(await page.getByRole('button', { name: 'Split model' }).isDisabled());
+    await page.mouse.click(...projectFramed([12.5, -20, 0], cutCanvas, [12.5, 0, 0], 40));
     await page.getByRole('button', { name: 'Split model' }).click();
     await parts.getByRole('button', { name: /^cube-positive-positive\.stl/ }).waitFor();
     assert.equal(await parts.getByRole('listitem').count(), 3);
@@ -283,6 +276,7 @@ async function smoke(browser, origin) {
     await page.getByRole('button', { name: 'Edit cutting plane' }).click();
     await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
     assert.ok(await page.getByRole('button', { name: 'Local', exact: true }).isEnabled());
+    await page.getByRole('button', { name: 'Global', exact: true }).click();
     await page.getByLabel('Cut preview colors').waitFor();
     assert.ok(await page.getByRole('button', { name: 'Cut open mesh' }).isEnabled());
     assert.equal(await page.getByTestId('download-positive').count(), 0);
@@ -336,6 +330,10 @@ async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
     const offset = page.getByRole('spinbutton', { name: 'Position (mm)' });
     const split = page.getByRole('button', { name: 'Split model' });
     await offset.fill(String(position));
+    await page.locator('[data-cut-preview="global-live"]').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Preview pieces' }).count(), 0);
+    assert.ok(await split.isDisabled());
+    await waitFor(page, page.locator('[data-cut-preview="verified"]'));
     await split.click();
     await waitFor(page, page.getByTestId('download-positive'));
 
@@ -375,6 +373,7 @@ async function benchmark(browser, origin, name, run, fixture = sizes[name]) {
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
       await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
       await offset.fill('2.5');
+      await page.locator('[data-cut-preview="global-live"]').waitFor();
       await page.getByRole('status').getByText('Splitting and capping full mesh…').waitFor();
       const progress = page.getByRole('progressbar', { name: 'Mesh job progress' });
       assert.ok(Number(await progress.getAttribute('value')) > 0);
@@ -436,7 +435,7 @@ async function devImports(browser, origin) {
 
 /** Start one loopback server for the requested browser checks. */
 async function startServer() {
-  if (dev) {
+  if (dev || sergeant) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       optimizeDeps: { force: true },
@@ -466,7 +465,10 @@ try {
     args: ['--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
   });
   console.log(`Chromium ${browser.version()}`);
-  if (dev) {
+  if (sergeant) {
+    const { sergeantWorkflow } = await import('./sergeant-workflow.mjs');
+    await inWorkspace(browser, origin, '/', sergeantWorkflow, { viewport: { width: 1420, height: 955 } });
+  } else if (dev) {
     await devImports(browser, origin);
     await inWorkspace(browser, origin, '/', prototypeWorkflow);
   } else if (stress) {
@@ -490,6 +492,9 @@ try {
       await page.getByRole('button', { name: 'Edit cutting plane' }).click();
       await page.getByRole('button', { name: 'Place plane manually', exact: true }).click();
       await page.getByRole('button', { name: 'Local', exact: true }).click();
+      await page.getByRole('button', { name: 'Pick seam', exact: true }).click();
+      const canvas = await page.locator('canvas').boundingBox();
+      await page.mouse.click(...projectFramed([0, -5.54, 16.2], canvas, [0, 0, 16.2], 32.4));
       await page.getByLabel('Cut preview colors').getByText('Detached').waitFor();
       assert.ok(await page.locator('.cutter-panel').evaluate((panel) => {
         const position = panel.querySelector('#cut-position').getBoundingClientRect();

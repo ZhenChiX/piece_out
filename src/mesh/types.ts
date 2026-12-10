@@ -9,7 +9,8 @@ export type Bounds = { min: Vec3; max: Vec3 };
 export type CapPlane = { normal: Vec3; offset: number };
 export type CutSide = 'positive' | 'negative';
 /** A landmark in posed world mm and the distance within which its section can be tracked. */
-export type CutSnap = { anchor: Vec3; reach: number };
+export type SeamAnchor = { anchor: Vec3; reach: number };
+export type CutSnap = SeamAnchor & { additional?: SeamAnchor[] };
 export type CutRegion = { u: number; v: number; width: number; height: number; side: CutSide | 'auto'; snap?: CutSnap };
 /** Dimensions and offsets on a mating cut face are in millimeters. Clearance is per side. */
 export type ConnectorSettings = { diameter: number; depth: number; clearance: number; u: number; v: number;
@@ -60,7 +61,7 @@ export type Source = {
 export type MeshHealth = { zeroArea: number; boundary: number; nonManifold: number };
 export type OverhangStats = { faces: number; area: number; surfaceArea: number };
 /** Contact counts refer to the sampled grid. Spacing is in mm and fused tree volume in mm³. */
-export type SupportStats = { candidates: number; supported: number; blocked: number; roots: number; spacing: number; volume: number };
+export type SupportStats = { candidates: number; supported: number; blocked: number; roots: number; hollowRoots?: number; spacing: number; volume: number };
 export type RepairReport = {
   removedZeroArea: number;
   removedDuplicates: number;
@@ -84,6 +85,7 @@ export type Inspection = {
 };
 
 export type MeshAsset = { source: Source; inspection: Inspection };
+/** Draw data has no source file and cannot be committed or exported. */
 /** Rotation is XYZ degrees about the source bounds center. Translation is a world-space mm offset. */
 export type ScenePart = { id: string; asset: MeshAsset; rotation: Vec3; translation: Vec3; name: string; originalName: string;
   side?: 'positive' | 'negative'; supportFor?: string };
@@ -106,16 +108,20 @@ export type SplitResult = {
   partial?: boolean;
 };
 
+
 export type CutJob = { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen: boolean; connector?: ConnectorSettings; shape?: ShapeCut };
 export type ConnectorFit = { origin: Vec2; settings: ConnectorSettings; faceLimit: number };
 export type CutResult = { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number;
   connectorIssue?: string; connectorFit?: ConnectorFit; shape?: ShapeCut };
+/** A separate material section that must be picked to release the proposed piece. */
+export type SuggestedSeam = { snap: SeamAnchor; seam: Float32Array };
+export type AttachedCut = { kind: 'cut-attached'; suggestions: SuggestedSeam[] };
 
 export type Job =
   | { kind: 'open'; file: File; millimetersPerUnit: number; replaceId?: string }
-  | { kind: 'sample' }
+  | { kind: 'sample'; model?: 'sergeant' }
   | CutJob
-  | { kind: 'guide'; target: Target; plane: Plane; hits: Vec3[]; localSide?: CutRegion['side']; surfaceCut: boolean; contour?: boolean }
+  | { kind: 'guide'; target: Target; plane: Plane; hits: (Vec3 | null)[]; localSide?: CutRegion['side']; surfaceCut: boolean; contour?: 'stroke' | 'pick' | 'add' }
   | { kind: 'nearby'; target: Target; plane: Plane & { region: CutRegion } }
   | { kind: 'overhang'; target: Target; angle: number }
   | ({ kind: 'support'; targets: SupportTarget[]; obstacles: SupportTarget[]; autoPlace: boolean } & SupportConfiguration)
@@ -127,6 +133,7 @@ export type WorkerReply =
   | { kind: 'progress'; label: string; fraction?: number }
   | { kind: 'opened'; assets: MeshAsset[]; replaceId?: string; notice?: string }
   | CutResult
+  | AttachedCut
   | { kind: 'guided'; plane: Plane }
   | { kind: 'overhang'; stats: OverhangStats }
   | { kind: 'supported'; results: SupportResult[]; autoPlaced: boolean }

@@ -113,11 +113,14 @@ export type OrganicSettings = Pick<SupportSettings,
   'overhangAngle' | 'spacing' | 'zGap' | 'clearance' | 'trunkDiameter' | 'branchAngle'> & {
     contactDiameter: number;
     mergeDistance: number;
+    wallLines: number;
+    lineWidth: number;
+    layerHeight: number;
   };
 export type SupportConfiguration = { style: 'hybrid'; settings: SupportSettings } | { style: 'organic'; settings: OrganicSettings };
 export type SupportField = { label: string; min: number; max: number; step: number; help: string };
 
-export const organicFields: Record<keyof OrganicSettings, SupportField> = {
+export const organicFields: Record<Exclude<keyof OrganicSettings, 'wallLines' | 'lineWidth' | 'layerHeight'>, SupportField> = {
   overhangAngle: supportFields.overhangAngle,
   spacing: supportFields.spacing,
   zGap: supportFields.zGap,
@@ -132,10 +135,11 @@ export const organicFields: Record<keyof OrganicSettings, SupportField> = {
 
 export function organicProfileSettings(nozzle: SupportNozzle, profile: SupportProfile): OrganicSettings {
   const { overhangAngle, spacing, zGap, clearance, trunkDiameter, branchAngle } = supportProfileSettings(nozzle, profile);
+  const { lineWidth, layerHeight } = SUPPORT_PRESETS[nozzle];
   const fine = nozzle === '0.2';
   const contactDiameter = profile === 'strong' ? (fine ? 1.1 : 1.6) : profile === 'light' ? (fine ? 0.7 : 1) : fine ? 0.85 : 1.25;
   return { overhangAngle, spacing, zGap, clearance, trunkDiameter, branchAngle, contactDiameter,
-    mergeDistance: fine ? 6 : 8 };
+    mergeDistance: fine ? 6 : 8, wallLines: profile === 'light' ? 1 : profile === 'strong' ? 3 : 2, lineWidth, layerHeight };
 }
 
 export function validateOrganicSettings(settings: OrganicSettings): void {
@@ -146,6 +150,9 @@ export function validateOrganicSettings(settings: OrganicSettings): void {
     }
   }
   if (settings.contactDiameter > settings.trunkDiameter) throw new Error('Contact diameter must fit within the trunk diameter.');
+  if (![0, 1, 2, 3].includes(settings.wallLines)) throw new Error('Choose solid stems or one to three wall lines.');
+  if (!Object.values(SUPPORT_PRESETS).some(({ lineWidth, layerHeight }) =>
+    settings.lineWidth === lineWidth && settings.layerHeight === layerHeight)) throw new Error('Choose a supported Organic nozzle profile.');
 }
 
 export function validateSupportConfiguration(config: SupportConfiguration): void {
