@@ -4,8 +4,10 @@ import { unzipSync } from 'fflate';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { makeFixture, makeOpenProngsFixture } from './fixture.mjs';
 import { inspectStl } from './stl-evidence.mjs';
+import { createSolid, loadKernel } from '../src/mesh/kernel.ts';
+import { verifySupportGrounding } from '../src/mesh/supports.ts';
 import { readThreeMf } from '../src/mesh/threeMf.ts';
-import { writeBinaryStl } from '../src/mesh/stl.ts';
+import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
 import { openPanel } from './editor-interactions.mjs';
 
 /** Run guided cutting, Support, and partial cleanup through the production editor. */
@@ -122,11 +124,11 @@ export async function prototypeWorkflow(page) {
   assert.equal(await fineTip.inputValue(), '0.44');
   assert.equal(await fineTip.getAttribute('step'), '0.01');
   const profiles = page.getByRole('group', { name: 'Support preset' });
-  await profiles.getByRole('button', { name: 'Strong' }).click();
+  await profiles.getByRole('button', { name: 'Dense' }).click();
   assert.equal(await fineTip.inputValue(), '0.55');
-  await profiles.getByRole('button', { name: 'Light' }).click();
+  await profiles.getByRole('button', { name: 'Easy release' }).click();
   assert.equal(await page.getByLabel('Trunk diameter (mm)', { exact: true }).inputValue(), '2');
-  await profiles.getByRole('button', { name: 'Balanced' }).click();
+  await profiles.getByRole('button', { name: 'Miniature' }).click();
   const tipRange = page.getByRole('slider', { name: 'Needle tip diameter (mm) suggested range' });
   await tipRange.press('Home');
   assert.equal(await fineTip.inputValue(), '0.3');
@@ -138,7 +140,7 @@ export async function prototypeWorkflow(page) {
   await fineTip.fill('0.42');
   await fineTip.press('Enter');
   await standard.click();
-  assert.equal(await fineTip.inputValue(), '0.6');
+  assert.equal(await fineTip.inputValue(), '0.84');
   await fine.click();
   assert.equal(await fineTip.inputValue(), '0.42');
   await button('Reset support settings').click();
@@ -333,7 +335,7 @@ export async function prototypeWorkflow(page) {
   console.log('PASS adaptive and blocked support previews, presets, support exports, guided cuts and open cleanup');
 }
 
-/** Verify Organic settings isolation and the model-to-slicer path on the repo miniature. */
+/** Verify Tree settings isolation and both placement modes on the repo miniature. */
 export async function organicSupportWorkflow(page) {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const rows = page.getByRole('list', { name: 'Scene parts' }).getByRole('listitem');
@@ -341,9 +343,11 @@ export async function organicSupportWorkflow(page) {
   await page.getByText('Closed mesh · ready to cut').waitFor();
   await button('Support').click();
   assert.equal(await button('Hybrid').getAttribute('aria-pressed'), 'true');
-  await button('Organic').click();
+  await button('Tree').click();
   await openPanel(page, 'Advanced settings');
   const walls = page.getByRole('combobox', { name: 'Stem walls' });
+  const gap = page.getByRole('spinbutton', { name: 'Top Z gap (mm)', exact: true });
+  assert.equal(await gap.inputValue(), '0.16');
   assert.equal(await walls.inputValue(), '2');
   await walls.selectOption('0');
   const merge = page.getByRole('spinbutton', { name: 'Merge reach (mm)', exact: true });
@@ -353,9 +357,16 @@ export async function organicSupportWorkflow(page) {
   await page.getByRole('spinbutton', { name: 'Needle tip diameter (mm)', exact: true }).waitFor();
   assert.equal(await walls.count(), 0);
   assert.equal(await merge.count(), 0);
-  await button('Organic').click();
+  await button('Tree').click();
   assert.equal(await merge.inputValue(), '7');
   assert.equal(await walls.inputValue(), '0');
+  await button('Manual').click();
+  assert.equal(await gap.inputValue(), '0.32');
+  assert.equal(await merge.inputValue(), '8');
+  assert.equal(await walls.inputValue(), '2');
+  await button('Automatic').click();
+  assert.equal(await gap.inputValue(), '0.16');
+  assert.equal(await merge.inputValue(), '7');
   await walls.selectOption('2');
   await button('Auto prepare').click();
   const report = page.getByLabel('Support preview result');
@@ -364,7 +375,7 @@ export async function organicSupportWorkflow(page) {
   const coverage = await reached.textContent();
   await button('Apply supports').click();
   assert.equal(await rows.count(), 2);
-  assert.equal(await button('Undo').getAttribute('title'), 'Undo apply organic supports');
+  assert.equal(await button('Undo').getAttribute('title'), 'Undo apply tree supports');
 
   await button('Show export options').click();
   async function download(control) {
@@ -373,10 +384,19 @@ export async function organicSupportWorkflow(page) {
     const file = await pending;
     try { return await readFile(await file.path()); } finally { await file.delete(); }
   }
-  const support = inspectStl(await download(page.getByTestId('download-support')));
+  const kernel = await loadKernel();
+  async function supportStl() {
+    const bytes = await download(page.getByTestId('download-support'));
+    const mesh = readBinaryStl(Uint8Array.from(bytes).buffer, 1);
+    const body = createSolid(kernel, mesh).body;
+    try { verifySupportGrounding(body); } finally { body.delete(); }
+    const checks = inspectStl(bytes);
+    assert.equal(checks.min[2], 0);
+    assert.ok(checks.volume > 0 && checks.degenerateFacets === 0);
+    return checks;
+  }
+  const support = await supportStl();
   const model = inspectStl(await download(page.getByTestId('download-source')));
-  assert.equal(support.min[2], 0);
-  assert.ok(support.volume > 0 && support.degenerateFacets === 0);
   await page.getByLabel('Export format', { exact: true }).selectOption('3mf');
   const packed = await download(button('Download 3MF'));
   const parts = [...readThreeMf(packed).parts];
@@ -388,11 +408,23 @@ export async function organicSupportWorkflow(page) {
   await button('Undo').click();
   assert.equal(await rows.count(), 1);
   await button('0.2 mm').click();
+  assert.equal(await gap.inputValue(), '0.08');
   await button('Manual').click();
+  assert.equal(await gap.inputValue(), '0.16');
+  await openPanel(page, 'Transform');
+  const angle = page.getByRole('group', { name: 'Rotation', exact: true }).getByLabel('X (°)', { exact: true });
+  await angle.fill('30');
+  await angle.press('Enter');
+  await page.keyboard.press('p');
   await button('Preview supports').click();
-  await report.getByText('36 / 96 contacts reached', { exact: true }).waitFor();
+  await reached.waitFor();
+  const manualCoverage = await reached.textContent();
   await report.getByText(/^[1-9]\d* hollow$/).waitFor();
-  console.log('PASS Rook Organic settings, automatic placement, ' + coverage + ', aligned STL and 3MF, and undo');
+  await button('Apply supports').click();
+  await button('Show export options').click();
+  await page.getByLabel('Export format', { exact: true }).selectOption('stl');
+  await supportStl();
+  console.log('PASS Rook Tree presets, grounded STL and aligned 3MF, auto ' + coverage + ', tilted manual ' + manualCoverage + ', and undo');
 }
 
 /** Cancel actual routing work on the dense fixture and verify that an immediate retry succeeds. */

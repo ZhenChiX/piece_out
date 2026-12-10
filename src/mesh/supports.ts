@@ -223,6 +223,19 @@ export function planSupports(mesh: IndexedMesh, obstacles: IndexedMesh[], settin
 
 export type SupportPlan = ReturnType<typeof planSupports>;
 
+/** Every material component in the serialized support must reach the build plate.
+ * Negative shells represent enclosed bores and carry no independent material. */
+export function verifySupportGrounding(body: Manifold): void {
+  const components = body.decompose();
+  try {
+    if (components.some((component) => component.volume() > 0 && component.boundingBox().min[2] > 0.001)) {
+      throw new SupportGeometryError('Part of the support tree would float above the build plate.');
+    }
+  } finally {
+    components.forEach((component) => component.delete());
+  }
+}
+
 /** Prefer a complete route before comparing total material. For two partial routes, compare
  * the share of sampled contacts reached so a coarser grid doesn't win on raw counts alone. */
 export function compareSupportPlans(a: SupportPlan, b: SupportPlan): number {

@@ -358,7 +358,7 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
   validateSupportConfiguration(data);
   reply({ kind: 'progress', label: data.autoPlace ? 'Comparing plate orientations…' : 'Reading full-resolution geometry…', fraction: 0.03 });
   const { indexSupportSurface, surfacesTooClose, supportCollisionFromSurfaces } = await import('./supportCollision.ts');
-  const { buildSupportSolid, compareSupportPlans, planSupports, SupportGeometryError } = await import('./supports.ts');
+  const { buildSupportSolid, compareSupportPlans, planSupports, SupportGeometryError, verifySupportGrounding } = await import('./supports.ts');
   const planOrganic = data.style === 'organic' ? (await import('./organicSupports.ts')).planOrganicSupports : undefined;
   const rankPoses = data.autoPlace ? (await import('./supportPlacement.ts')).supportPoseCandidates : undefined;
   type Neighbor = { name: string; surface: ReturnType<typeof indexSupportSurface> };
@@ -464,7 +464,8 @@ async function previewSupports(data: Extract<Job, { kind: 'support' }>): Promise
         }
         const draft = await encodeKernel(kernelOutput(body, kernel), name, []);
         const exact = await decode(draft.source);
-        createSolid(kernel, exact).body.delete();
+        const saved = createSolid(kernel, exact).body;
+        try { verifySupportGrounding(saved); } finally { saved.delete(); }
         const surface = indexSupportSurface(exact, true);
         if (obstacles.some((other) => tooClose(surface, other.surface)) || bytes + assetBytes(draft) > SCENE_BYTES) {
           throw new SupportGeometryError('The tree conflicts with scene spacing or the preview memory budget.');

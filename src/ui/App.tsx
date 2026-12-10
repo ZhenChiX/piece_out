@@ -7,7 +7,7 @@ import { outlineMargin } from '../mesh/cutOutline.ts';
 import { placePlane, planeCenter, planeFrame, projectedRange } from '../mesh/plane.ts';
 import { outlineProblem, removeShapePoint, shapeProblem } from '../mesh/shapeDraft.ts';
 import { organicProfileSettings, supportProfileSettings, validateSupportConfiguration } from '../mesh/supportSettings.ts';
-import type { SupportConfiguration, SupportNozzle, SupportProfile, SupportStyle } from '../mesh/supportSettings.ts';
+import type { SupportConfiguration, SupportNozzle, SupportPlacement, SupportProfile, SupportStyle } from '../mesh/supportSettings.ts';
 import { centerOf, rotatedBounds, rotationMatrix, transformPoint } from '../mesh/transform.ts';
 import { VectorFields } from './InspectorFields.tsx';
 import type { CutAction, CutStroke, Pose, Tool } from './viewportTools.ts';
@@ -22,7 +22,6 @@ import { WorkflowGuide } from './WorkflowGuide.tsx';
 import { Shortcuts } from './Shortcuts.tsx';
 import { supportPrototypeNote, SupportTools } from './SupportTools.tsx';
 import { ExportTools } from './ExportTools.tsx';
-import type { SupportPlacement } from './SupportTools.tsx';
 import { Viewport } from './Viewport.tsx';
 import type { Quality } from './Viewport.tsx';
 import {
@@ -159,7 +158,7 @@ export function App() {
   const [supportPlacement, setSupportPlacement] = useState<SupportPlacement>('automatic');
   const [supportStyle, setSupportStyle] = useState<SupportStyle>('hybrid');
   const [supportNozzle, setSupportNozzle] = useState<SupportNozzle>('0.4');
-  const [supportChoices, setSupportChoices] = useState<Partial<Record<`${SupportStyle}-${SupportNozzle}`, { profile: SupportProfile; custom?: SupportConfiguration }>>>({});
+  const [supportChoices, setSupportChoices] = useState<Partial<Record<`${SupportStyle}-${SupportNozzle}-${SupportPlacement}`, { profile: SupportProfile; custom?: SupportConfiguration }>>>({});
   const [overhangStats, setOverhangStats] = useState<OverhangStats | null>(null);
   const [supportProposal, setSupportProposal] = useState<SupportProposal | null>(null);
   const { parts, selection, cut } = history.present;
@@ -178,14 +177,14 @@ export function App() {
   const support = mode === 'support';
   const supportTargets = support ? selected.filter((part) => !part.supportFor) : [];
   const supportTarget = supportTargets.length === 1 ? supportTargets[0] : null;
-  const supportKey = `${supportStyle}-${supportNozzle}` as const;
+  const supportKey = `${supportStyle}-${supportNozzle}-${supportPlacement}` as const;
   const supportChoice = supportChoices[supportKey];
   const supportProfile = supportChoice?.profile ?? 'balanced';
   const supportConfig = useMemo<SupportConfiguration>(() => supportChoice?.custom ??
     (supportStyle === 'organic'
-      ? { style: 'organic', settings: organicProfileSettings(supportNozzle, supportProfile) }
-      : { style: 'hybrid', settings: supportProfileSettings(supportNozzle, supportProfile) }),
-  [supportChoice, supportStyle, supportNozzle, supportProfile]);
+      ? { style: 'organic', settings: organicProfileSettings(supportNozzle, supportProfile, supportPlacement) }
+      : { style: 'hybrid', settings: supportProfileSettings(supportNozzle, supportProfile, supportPlacement) }),
+  [supportChoice, supportStyle, supportNozzle, supportProfile, supportPlacement]);
   const supportSettings = supportConfig.settings;
   const overhangAngle = supportSettings.overhangAngle;
   const supportReview = support && supportTargets.length ? supportProposal : null;
@@ -759,7 +758,8 @@ export function App() {
     if (busy || (!proposal.hasTrees && !proposal.autoPlaced)) return;
     const scene = historyRef.current.present;
     const updated = withPreparedSupports(scene.parts, proposal.results);
-    if (!commit({ ...scene, parts: updated }, proposal.hasTrees ? 'apply ' + supportStyle + ' supports' : 'apply automatic placement')) return;
+    const supportLabel = supportStyle === 'organic' ? 'apply tree supports' : 'apply hybrid supports';
+    if (!commit({ ...scene, parts: updated }, proposal.hasTrees ? supportLabel : 'apply automatic placement')) return;
     setOverhangStats(overhangStats);
     const { supported, blocked } = proposal.stats;
     jobs.setNotice({

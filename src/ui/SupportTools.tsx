@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { SUPPORT_NOZZLES, SUPPORT_PRESETS, SUPPORT_PROFILES, organicFields, supportFields, supportInputBounds } from '../mesh/supportSettings.ts';
-import type { SupportConfiguration, SupportField, SupportNozzle, SupportProfile, SupportSettings, SupportStyle } from '../mesh/supportSettings.ts';
+import type { SupportConfiguration, SupportField, SupportNozzle, SupportPlacement, SupportProfile, SupportSettings, SupportStyle } from '../mesh/supportSettings.ts';
 import type { OverhangStats, SupportStats } from '../mesh/types.ts';
 import { hint } from './ControlTooltip.tsx';
 import { Icon } from './Icon.tsx';
@@ -8,7 +8,6 @@ import { NumberField } from './InspectorFields.tsx';
 import { previewColors } from './surfaceOverlay.ts';
 import './supportTools.css';
 
-export type SupportPlacement = 'automatic' | 'manual';
 export const supportPrototypeNote = 'Support generation is an experimental prototype. Check the resulting supports in your slicer before printing.';
 
 type Props = {
@@ -43,15 +42,15 @@ const settingsGroups = [
   { label: 'Tapered needles', fields: ['needleBase', 'needleTip', 'needleAngle', 'needleLength'] },
 ] as const;
 
-const organicGroups = [
+const treeGroups = [
   contactGroup,
-  { label: 'Organic branching', fields: ['trunkDiameter', 'contactDiameter', 'branchAngle', 'mergeDistance'] },
+  { label: 'Tree branching', fields: ['trunkDiameter', 'contactDiameter', 'branchAngle', 'mergeDistance'] },
 ] as const;
 type FieldKey = keyof SupportSettings | keyof typeof organicFields;
 const suggested: Record<FieldKey, readonly [number, number]> = {
-  overhangAngle: [30, 60], spacing: [2, 6], zGap: [0.08, 0.4], clearance: [0.15, 0.8],
+  overhangAngle: [25, 55], spacing: [2, 6], zGap: [0.08, 0.4], clearance: [0.15, 0.8],
   trunkDiameter: [1.5, 6], branchDiameter: [0.8, 3.5], branchAngle: [20, 50], branchLength: [5, 22],
-  contactDiameter: [0.6, 2], mergeDistance: [0, 14], needleBase: [0.5, 1.8], needleTip: [0.3, 1], needleAngle: [15, 40], needleLength: [1, 4],
+  contactDiameter: [0.55, 1.5], mergeDistance: [0, 14], needleBase: [0.5, 1.8], needleTip: [0.3, 1], needleAngle: [15, 40], needleLength: [1, 4],
 };
 
 function SupportRange({ field, details, value, limits, step, nozzle, disabled, onChange }: {
@@ -85,6 +84,8 @@ export function SupportTools({
   const automatic = placement === 'automatic';
   const { settings, style } = config;
   const preset = SUPPORT_PRESETS[nozzle];
+  const gapLayers = settings.zGap / preset.layerHeight;
+  const gapNote = <p className="tool-note">Top gap spans {format.format(gapLayers)} reference {gapLayers === 1 ? 'layer' : 'layers'}.</p>;
   const actions = action && <div className="inspector-action support-action">{action}</div>;
   return <>
     <section className="tool-panel support-tools" aria-labelledby="support-heading">
@@ -101,8 +102,8 @@ export function SupportTools({
           <button type="button" disabled={disabled} aria-pressed={style === 'hybrid'}
             {...hint('Route tree trunks with separate tapered contact needles.')} onClick={() => onStyle('hybrid')}>Hybrid</button>
           <button type="button" disabled={disabled} aria-pressed={style === 'organic'}
-            {...hint('Grow curved branches into shared stems. Organic can export hollow stems with solid feet and forks.')}
-            onClick={() => onStyle('organic')}>Organic</button>
+            {...hint('Grow curved branches into shared, hollow stems with solid feet and forks.')}
+            onClick={() => onStyle('organic')}>Tree</button>
         </div>
       </div>
       <div className="panel-choice">
@@ -118,10 +119,10 @@ export function SupportTools({
         <span id="support-placement-label" className="field-label">Placement</span>
         <div className="segmented" role="group" aria-labelledby="support-placement-label">
           <button type="button" disabled={disabled} aria-pressed={automatic}
-            {...hint('Compare plate orientations for coverage and support material.')}
+            {...hint('Compare plate orientations for coverage and support material. Miniature starts with a one-layer top gap.')}
             onClick={() => onPlacement('automatic')}>Automatic</button>
           <button type="button" disabled={disabled} aria-pressed={!automatic}
-            {...hint('Route supports using each model’s current position and rotation.')}
+            {...hint('Keep the current position and rotation. Miniature starts with more upright branches and a two-layer top gap.')}
             onClick={() => onPlacement('manual')}>Manual</button>
         </div>
       </div>
@@ -183,16 +184,16 @@ export function SupportTools({
         <div><dt>Reference line width</dt><dd>{preset.lineWidth} mm</dd></div>
         <div><dt>Reference layer height</dt><dd>{preset.layerHeight} mm</dd></div>
       </dl>
-      <p className="tool-note">Sliders show suggested ranges. Type a value for wider limits.</p>
+      <p className="tool-note">PLA starting points. Sliders show suggested ranges. Type a value for wider limits.</p>
       {config.style === 'hybrid' ? settingsGroups.map(({ label, fields }, i) => <fieldset className="support-settings-group" key={label}>
         <legend>{label}</legend>
         <div className="grid-fields two support-settings-grid">{fields.map((field) => <SupportRange key={nozzle + field}
           field={field} details={supportFields[field]} limits={supportInputBounds(config.settings, field)}
           step={preset.steps[field] ?? supportFields[field].step} value={config.settings[field]} nozzle={nozzle} disabled={disabled}
           onChange={(value) => onChange({ style: 'hybrid', settings: { ...config.settings, [field]: value } })} />)}</div>
-        {i === 0 && <p className="tool-note">Top gap is {format.format(settings.zGap / preset.layerHeight)} reference layers.</p>}
+        {i === 0 && gapNote}
         {i === 2 && <p className="tool-note">Tip is {format.format(config.settings.needleTip / preset.lineWidth)} reference line widths across. Check the tip paths and gap in your slicer.</p>}
-      </fieldset>) : organicGroups.map(({ label, fields }, i) => <fieldset className="support-settings-group" key={label}>
+      </fieldset>) : treeGroups.map(({ label, fields }, i) => <fieldset className="support-settings-group" key={label}>
         <legend>{label}</legend>
         <div className="grid-fields two support-settings-grid">{fields.map((field) => {
           const details = organicFields[field];
@@ -203,7 +204,7 @@ export function SupportTools({
             value={config.settings[field]} nozzle={nozzle} disabled={disabled}
             onChange={(value) => onChange({ style: 'organic', settings: { ...config.settings, [field]: value } })} />;
         })}</div>
-        {i === 0 && <p className="tool-note">Top gap is {format.format(settings.zGap / preset.layerHeight)} reference layers.</p>}
+        {i === 0 && gapNote}
         {i === 1 && <div className="organic-walls">
           <label className="field">Stem walls
             <select value={config.settings.wallLines} disabled={disabled}
@@ -219,7 +220,7 @@ export function SupportTools({
         </div>}
       </fieldset>)}
       <div className="support-reset"><button type="button" className="text-button" disabled={disabled}
-        {...hint('Restore the selected support preset for this nozzle.')}
+        {...hint('Restore this preset for the current style, nozzle, and placement mode.')}
         onClick={() => onProfile(profile)}>Reset support settings</button></div>
     </details>
   </>;

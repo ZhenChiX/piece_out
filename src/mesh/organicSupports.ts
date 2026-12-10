@@ -220,6 +220,20 @@ export function planOrganicSupports(mesh: IndexedMesh, obstacles: IndexedMesh[],
 
   /** Reuse a clear band of a rooted branch in place of another shaft. */
   function attach(branch: Branch): boolean {
+    let head = branch.head;
+    let upper: SupportProfile | undefined;
+    if (branch.stem && branch.limbs.length) {
+      // Some limbs join lower down the stem. Retain that section and overlap it
+      // with the new branch so every existing junction survives the move.
+      const junction = Math.min(...branch.limbs.map(({ rings }) => rings[0].center.z)) - overlap;
+      const bottom = junction - overlap;
+      if (bottom <= overlap) return false;
+      const rim = sectionAtZ(branch.stem, junction);
+      // Bury the graft cap inside the retained stem for a clean STL weld.
+      head = { center: rim.center, radius: rim.radius * 0.85 };
+      upper = { rings: [sectionAtZ(branch.stem, bottom), ...branch.stem.rings.filter(({ center }) => center.z > bottom)] };
+    }
+    const { center, radius } = head;
     const candidates: { tree: RootedBranch; anchor: SupportRing; cost: number }[] = [];
     for (const tree of rooted) {
       if (tree === branch) continue;
@@ -227,23 +241,25 @@ export function planOrganicSupports(mesh: IndexedMesh, obstacles: IndexedMesh[],
         for (let i = 1; i < profile.rings.length; i++) {
           const low = profile.rings[i - 1], high = profile.rings[i];
           const bottom = Math.max(low.center.z + 0.001, overlap);
-          const top = Math.min(high.center.z - 0.001, branch.head.center.z - MIN_RISE);
+          const top = Math.min(high.center.z - 0.001, center.z - MIN_RISE);
           if (top < bottom) continue;
           const near = sectionAtZ(profile, top);
-          const z = Math.min(top, branch.head.center.z - distanceXY(near.center, branch.head.center) / lean * 1.12);
+          const z = Math.min(top, center.z - distanceXY(near.center, center) / lean * 1.12);
           if (z < bottom) continue;
           const anchor = sectionAtZ(profile, z);
-          if (distanceXY(anchor.center, branch.head.center) > mergeDistance) continue;
-          candidates.push({ tree, anchor, cost: anchor.center.distanceToSquared(branch.head.center) });
+          if (distanceXY(anchor.center, center) > mergeDistance) continue;
+          candidates.push({ tree, anchor, cost: anchor.center.distanceToSquared(center) });
         }
       }
     }
     candidates.sort((a, b) => a.cost - b.cost);
-    const sourceVolume = branch.stem ? profileVolume(branch.stem) : Infinity;
+    const sourceVolume = branch.stem ? profileVolume(branch.stem) - (upper ? profileVolume(upper) : 0) : Infinity;
     for (const { tree, anchor } of candidates.slice(0, 16)) {
-      const limb = routeLimb({ ...anchor, radius: Math.min(anchor.radius, branch.head.radius * 1.22) }, branch.head);
+      const limb = routeLimb({ ...anchor, radius: Math.min(anchor.radius, radius * 1.22) }, head);
       if (!limb || profileVolume(limb) > sourceVolume) continue;
-      tree.limbs.push(limb, ...branch.limbs);
+      tree.limbs.push(limb);
+      if (upper) tree.limbs.push(upper);
+      tree.limbs.push(...branch.limbs);
       tree.contacts.push(...branch.contacts);
       return true;
     }

@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { prepareCutStl } from '../src/mesh/cutPrecision.ts';
 import { loadKernel, createSolid } from '../src/mesh/kernel.ts';
 import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
 import { sampleStl } from '../src/mesh/sample.ts';
-import { DEFAULT_SUPPORT_SETTINGS, SUPPORT_NOZZLES, SUPPORT_PRESETS, SUPPORT_PROFILES, organicProfileSettings, supportProfileSettings, validateSupportSettings } from '../src/mesh/supportSettings.ts';
+import { DEFAULT_SUPPORT_SETTINGS, SUPPORT_NOZZLES, SUPPORT_PRESETS, SUPPORT_PROFILES, organicProfileSettings, supportProfileSettings, validateOrganicSettings, validateSupportSettings } from '../src/mesh/supportSettings.ts';
 import { indexSupportSurface, supportCollision, surfacesTooClose } from '../src/mesh/supportCollision.ts';
 import { PROFILE_SIDES, sectionAtZ, stemProfile } from '../src/mesh/supportGeometry.ts';
 import { supportPoseCandidates } from '../src/mesh/supportPlacement.ts';
 import { MAX_SUPPORT_CONTACTS, supportContacts } from '../src/mesh/supportContacts.ts';
 import { planOrganicSupports } from '../src/mesh/organicSupports.ts';
-import { planSupports, buildSupportSolid, compareSupportPlans } from '../src/mesh/supports.ts';
-import { rotationMatrix, transformPoint } from '../src/mesh/transform.ts';
+import { planSupports, buildSupportSolid, compareSupportPlans, verifySupportGrounding } from '../src/mesh/supports.ts';
+import { rotationMatrix, transformPoint, transformPositions } from '../src/mesh/transform.ts';
 
 const kernel = await loadKernel();
 
@@ -181,19 +183,28 @@ test('a shallow overhang receives a flat-bottomed toe and keeps its vertical gap
   }
 });
 
-test('both nozzle presets route valid supports with their intended vertical gap', () => {
+test('all nozzle and placement presets use valid geometry and their intended reference gap', () => {
   const mesh = box([8, 8, 3], [-4, -4, 12]);
-  assert.deepEqual(SUPPORT_PRESETS['0.4'].settings, DEFAULT_SUPPORT_SETTINGS);
-  for (const nozzle of SUPPORT_NOZZLES) for (const { id } of SUPPORT_PROFILES) {
-    const settings = supportProfileSettings(nozzle, id);
-    validateSupportSettings(settings);
-    const route = planSupports(mesh, [], settings);
-    assert.ok(route.stats.supported > 0);
-    const body = buildSupportSolid(kernel, route.spans);
-    try {
-      assert.ok(Math.abs(body.boundingBox().max[2] - (12 - settings.zGap)) < 1e-5);
-    } finally {
-      body.delete();
+  for (const nozzle of SUPPORT_NOZZLES) for (const placement of ['automatic', 'manual']) {
+    const { layerHeight, lineWidth } = SUPPORT_PRESETS[nozzle];
+    for (const { id } of SUPPORT_PROFILES) {
+      const layers = id === 'light' || (id === 'balanced' && placement === 'manual') ? 2 : 1;
+      const hybrid = supportProfileSettings(nozzle, id, placement);
+      const tree = organicProfileSettings(nozzle, id, placement);
+      validateSupportSettings(hybrid);
+      validateOrganicSettings(tree);
+      assert.equal(hybrid.zGap, layerHeight * layers);
+      assert.equal(tree.zGap, hybrid.zGap);
+      assert.equal(tree.wallLines, id === 'strong' ? 3 : 2);
+      if (id === 'balanced') assert.equal(hybrid.needleTip, lineWidth * 2);
+      const route = planSupports(mesh, [], hybrid);
+      assert.ok(route.stats.supported > 0);
+      const body = buildSupportSolid(kernel, route.spans);
+      try {
+        assert.ok(Math.abs(body.boundingBox().max[2] - (12 - hybrid.zGap)) < 1e-5);
+      } finally {
+        body.delete();
+      }
     }
   }
 });
@@ -311,12 +322,7 @@ test('organic branches join plate roots and end at the requested gap on both noz
       const geometry = body.getMesh();
       const stl = writeBinaryStl({ positions: geometry.vertProperties, indices: geometry.triVerts }, geometry.numProp);
       createSolid(kernel, readBinaryStl(stl, 1)).body.delete();
-      const components = body.decompose();
-      try {
-        assert.ok(components.every((component) => component.boundingBox().min[2] === 0));
-      } finally {
-        components.forEach((component) => component.delete());
-      }
+      verifySupportGrounding(body);
     } finally {
       body.delete();
     }
@@ -384,6 +390,40 @@ test('Organic merges fork groups at lower print layers and keeps each route grou
   assert.ok(trunk.rings[0].radius > settings.trunkDiameter / 2);
 });
 
+test('reparenting a tilted miniature tree keeps its existing limb junctions in the exported STL', async () => {
+  const file = await readFile(new URL('../docs/samples/rook-orc.stl', import.meta.url));
+  const mesh = readBinaryStl(Uint8Array.from(file).buffer, 1);
+  transformPositions(mesh.positions, rotationMatrix(mesh.bounds, [30, 0, 0]));
+  let low = Infinity;
+  for (let i = 2; i < mesh.positions.length; i += 3) low = Math.min(low, mesh.positions[i]);
+  for (let i = 2; i < mesh.positions.length; i += 3) mesh.positions[i] -= low;
+  const settings = { ...organicProfileSettings('0.2', 'balanced'), spacing: 2.6, branchAngle: 35, contactDiameter: 0.85 };
+  const plan = planOrganicSupports(mesh, [], settings);
+  assert.equal(plan.stats.supported, 124);
+  assert.ok(plan.stats.roots < plan.stats.supported / 2);
+  const body = buildSupportSolid(kernel, plan.spans);
+  try {
+    const { vertProperties, triVerts, numProp } = body.getMesh();
+    const encoded = prepareCutStl(kernel, { positions: vertProperties, indices: triVerts }, numProp);
+    const saved = createSolid(kernel, readBinaryStl(writeBinaryStl(encoded.mesh, encoded.stride), 1)).body;
+    try { verifySupportGrounding(saved); } finally { saved.delete(); }
+  } finally {
+    body.delete();
+  }
+});
+
+test('a closed support mesh with material suspended above the plate is rejected', () => {
+  const elevated = stemProfile(6, 0, 5, 1, 0.75, 0);
+  for (const { center } of elevated.rings) center.z += 1;
+  const body = buildSupportSolid(kernel, [stemProfile(0, 0, 10, 1, 0.75, 0), elevated]);
+  try {
+    assert.equal(body.boundingBox().min[2], 0);
+    assert.throws(() => verifySupportGrounding(body), /float above the build plate/);
+  } finally {
+    body.delete();
+  }
+});
+
 test('Organic hollow walls use nozzle line widths, preserve solid feet and caps, and survive STL reimport', () => {
   const shelf = box([2, 2, 2], [1, 1, 28]);
   for (const nozzle of SUPPORT_NOZZLES) {
@@ -413,7 +453,10 @@ test('Organic hollow walls use nozzle line widths, preserve solid feet and caps,
       const stl = writeBinaryStl({ positions: vertProperties, indices: triVerts }, numProp);
       const saved = createSolid(kernel, readBinaryStl(stl, 1)).body;
       const section = saved.slice(5);
-      try { assert.equal(section.toPolygons().length, 2); } finally { section.delete(); saved.delete(); }
+      try {
+        verifySupportGrounding(saved);
+        assert.equal(section.toPolygons().length, 2);
+      } finally { section.delete(); saved.delete(); }
     } finally {
       [foot, filledFoot, middle, filledMiddle, body, solid].forEach((part) => part.delete());
     }
