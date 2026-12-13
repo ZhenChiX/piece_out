@@ -86,11 +86,12 @@ function retriangulateCollapsed({ positions, indices }: IndexedMesh): IndexedMes
 
 /** Use the same verified indexed facets for preview and export. Rebuild a
  * collapsed facet's neighborhood only when the original encoding fails. */
-export function prepareCutStl(kernel: ManifoldToplevel, mesh: IndexedMesh, stride: number):
+export function prepareCutStl(kernel: ManifoldToplevel, mesh: IndexedMesh, stride: number, stitched = false):
   { mesh: IndexedMesh; stride: number; bounds: Bounds; volume: number } {
   const original = weldStlOutput(mesh, stride);
   if (!original.mesh.degenerate) {
-    validateWeld(kernel, original);
+    validateWeld(kernel, original, stitched);
+    if (stitched) return { mesh: original.mesh, stride: 3, bounds: original.mesh.bounds, volume: original.volume };
     return { mesh, stride, bounds: original.mesh.bounds, volume: original.volume };
   }
   if ((original.mesh.zeroArea ?? 0) > MAX_COLLAPSED_FACETS) throw new CutPrecisionError(precisionFailure);

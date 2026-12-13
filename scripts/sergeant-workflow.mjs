@@ -20,8 +20,9 @@ export async function sergeantWorkflow(page) {
     { name: 'sergeant-global' },
     { name: 'sergeant-one-leg', points: [[410, 464], [518, 464]], legs: 1 },
     { name: 'sergeant-two-legs', points: [[407, 455], [659, 509]], legs: 2 },
+    { name: 'sergeant-connector', connector: true },
   ];
-  for (const { name, points, legs } of cases) {
+  for (const { name, points, legs, connector } of cases) {
     await page.getByRole('button', { name: /Add Sergeant sample/ }).click();
     await page.getByText('Closed mesh · ready to cut', { exact: true }).waitFor();
     assert.equal(await page.getByTestId('source-triangles').textContent(), '307,750');
@@ -42,17 +43,32 @@ export async function sergeantWorkflow(page) {
       await page.mouse.move(...points[1], { steps: 12 });
     } else {
       await button('Place plane manually').click();
+      await button('Global').click();
+      await button(connector ? 'Y' : 'Z').click();
     }
     const start = performance.now();
     if (points) await page.mouse.up();
     else {
       const position = page.getByRole('spinbutton', { name: 'Position (mm)' });
-      await position.fill('14.92021');
+      await position.fill(connector ? '-6.323' : '14.92021');
       await position.press('Enter');
+      if (connector) {
+        await page.getByRole('checkbox', { name: 'Add connector' }).check();
+        await page.getByText('Fits', { exact: true }).waitFor({ timeout: 60_000 });
+      }
     }
     await review.or(warning).first().waitFor();
     assert.deepEqual(await warning.allTextContents(), []);
     const seconds = ((performance.now() - start) / 1000).toFixed(2);
+    if (!points && !connector) {
+      const toggle = page.getByRole('checkbox', { name: 'Add connector' });
+      await toggle.check();
+      await page.getByText(/No connector fits inside this cut face/).first().waitFor();
+      assert.ok(await split.isDisabled(), 'an invalid joint must block the split');
+      await toggle.uncheck();
+      await review.waitFor();
+      console.log('PASS Sergeant narrow face rejects the connector and recovers the flat preview');
+    }
     if (points) {
       assert.equal(await page.getByLabel('Picked seams').textContent(), `${legs} picked`);
       await page.getByLabel('Cut preview colors').getByText('Detached').waitFor();
@@ -69,12 +85,14 @@ export async function sergeantWorkflow(page) {
       try {
         const bytes = await readFile(await download.path());
         result.check(side, bytes);
-        const stl = inspectStl(bytes, { axis: 2, offset: result.plane.offset });
+        const stl = inspectStl(bytes, { axis: connector ? 1 : 2, offset: result.plane.offset });
         assert.equal(stl.degenerateFacets, 0);
         halves.push({ bytes, stl });
       } finally { await download.delete(); }
     }
-    assert.ok(Math.abs(halves[0].stl.volume + halves[1].stl.volume - sourceVolume) < 0.001);
+    const removed = sourceVolume - halves[0].stl.volume - halves[1].stl.volume;
+    if (connector) assert.ok(removed > 0 && removed < 10, 'only socket clearance should be lost');
+    else assert.ok(Math.abs(removed) < 0.001);
     if (points) {
       const { body } = createSolid(kernel, readBinaryStl(Uint8Array.from(halves[1].bytes).buffer, 1));
       const shells = body.decompose();
@@ -90,7 +108,7 @@ export async function sergeantWorkflow(page) {
         body.delete();
       }
     } else {
-      assert.equal(result.plane.offset, 14.92021);
+      assert.equal(result.plane.offset, connector ? -6.323 : 14.92021);
       assert.ok(halves.every(({ stl }) => stl.capFacets > 0));
     }
     console.log(`PASS ${name} · verified preview ${seconds} s · watertight STL exports match the preview`);

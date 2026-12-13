@@ -219,8 +219,8 @@ export function planOrganicSupports(mesh: IndexedMesh, obstacles: IndexedMesh[],
   }
 
   /** Reuse a clear band of a rooted branch in place of another shaft. */
-  function attach(branch: Branch): boolean {
-    let head = branch.head;
+  function attach(branch: Branch, elbow?: SupportRing): boolean {
+    let head = elbow ?? branch.head;
     let upper: SupportProfile | undefined;
     if (branch.stem && branch.limbs.length) {
       // Some limbs join lower down the stem. Retain that section and overlap it
@@ -240,6 +240,11 @@ export function planOrganicSupports(mesh: IndexedMesh, obstacles: IndexedMesh[],
       for (const profile of [tree.stem, ...tree.limbs]) {
         for (let i = 1; i < profile.rings.length; i++) {
           const low = profile.rings[i - 1], high = profile.rings[i];
+          // No point in this band can reach the tip, even at maximum spread.
+          if (Math.min(low.center.x, high.center.x) > center.x + mergeDistance ||
+              Math.max(low.center.x, high.center.x) < center.x - mergeDistance ||
+              Math.min(low.center.y, high.center.y) > center.y + mergeDistance ||
+              Math.max(low.center.y, high.center.y) < center.y - mergeDistance) continue;
           const bottom = Math.max(low.center.z + 0.001, overlap);
           const top = Math.min(high.center.z - 0.001, center.z - MIN_RISE);
           if (top < bottom) continue;
@@ -248,6 +253,7 @@ export function planOrganicSupports(mesh: IndexedMesh, obstacles: IndexedMesh[],
           if (z < bottom) continue;
           const anchor = sectionAtZ(profile, z);
           if (distanceXY(anchor.center, center) > mergeDistance) continue;
+          if (elbow && distanceXY(anchor.center, branch.head.center) > mergeDistance) continue;
           candidates.push({ tree, anchor, cost: anchor.center.distanceToSquared(center) });
         }
       }
@@ -257,7 +263,8 @@ export function planOrganicSupports(mesh: IndexedMesh, obstacles: IndexedMesh[],
     for (const { tree, anchor } of candidates.slice(0, 16)) {
       const limb = routeLimb({ ...anchor, radius: Math.min(anchor.radius, radius * 1.22) }, head);
       if (!limb || profileVolume(limb) > sourceVolume) continue;
-      tree.limbs.push(limb);
+      // A rescued tip and its elbow share one loft, with no free end at the bend.
+      tree.limbs.push(elbow ? { rings: [...limb.rings, branch.head] } : limb);
       if (upper) tree.limbs.push(upper);
       tree.limbs.push(...branch.limbs);
       tree.contacts.push(...branch.contacts);
@@ -274,14 +281,37 @@ export function planOrganicSupports(mesh: IndexedMesh, obstacles: IndexedMesh[],
 
   const budget = { remaining: DETOUR_CHECKS };
   const missed: Vec3[] = [];
+  const blocked: Branch[] = [];
   for (const branch of waiting.reverse()) {
     if (canMerge && attach(branch)) continue;
     const { head } = branch;
     const footHeight = Math.min(0.8, head.center.z * 0.35);
     const stem = tiltedStem(head, footHeight) ?? detourStem(head, footHeight, settings, collision, budget);
     if (stem) rooted.push({ ...branch, stem });
-    else missed.push(...branch.contacts);
+    else blocked.push(branch);
   }
+
+  // Only retry stranded tips once all possible plate routes exist. A short,
+  // narrow bend can get around a lip that stops a thicker, straight graft.
+  function rescue(branch: Branch): boolean {
+    const { head } = branch;
+    if (!canMerge || !rooted.length || head.center.z < 2 * MIN_RISE + overlap) return false;
+    if (attach(branch)) return true;
+    const available = head.center.z - MIN_RISE - overlap;
+    for (const steps of [2, 6]) {
+      const drop = Math.min(available, steps * layerStep);
+      const reach = Math.min(drop * lean * 0.96, mergeDistance);
+      for (const [x, y] of directions) {
+        const center = head.center.clone().add(new Vector3(x * reach, y * reach, -drop));
+        const elbow = { center, radius: head.radius };
+        if (collision.hitsProfile({ rings: [elbow, head] }, clearance)) continue;
+        if (attach(branch, elbow)) return true;
+      }
+      if (drop === available) break;
+    }
+    return false;
+  }
+  for (const branch of blocked) if (!rescue(branch)) missed.push(...branch.contacts);
 
   for (const tree of rooted) {
     const added = tree.contacts.length * tipRadius ** 2 - tree.head.radius ** 2;

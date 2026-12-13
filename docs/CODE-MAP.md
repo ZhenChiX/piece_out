@@ -81,7 +81,7 @@ piece_out/
 │       ├── surfacePick.worker.ts  Batched full-resolution visible surface hits and occlusion
 │       ├── shapeCut.ts      Bounded solid cutter and both partition outputs
 │       ├── cutFaces.ts      New cap provenance, rectangle tests, and seam outlines
-│       ├── connectors.ts    Candidate seats, closed peg and socket geometry, and fit checks
+│       ├── connectors.ts    Seat ranking, fit checks, and joint geometry stitched into tagged cut caps
 │       ├── connectorSettings.ts  Connector dimensions and shared validation
 │       ├── exportLayout.ts  Shared assembly grouping for the export dock and 3MF writer
 │       ├── stlArchive.ts    ZIP packaging for aligned STL downloads
@@ -109,6 +109,7 @@ piece_out/
     ├── contour-shape-workflow.mjs  Contour approvals, direct connector placement, and shape export
     ├── contour-shape.test.mjs  Picked and attached seams, hollow sections, depth, and mesh closure
     ├── sergeant-workflow.mjs  Opt-in browser regression for the private Sergeant sample
+    ├── sergeant-support.mjs   Private Sergeant support planning and grounded STL matrix
     ├── stl-evidence.mjs      Independent checks of exported STL bytes
     ├── geometry.test.mjs    Geometry and invalid-input tests without the UI
     ├── supports.test.mjs    Plate contact, shared routes, gaps, collision, and output topology

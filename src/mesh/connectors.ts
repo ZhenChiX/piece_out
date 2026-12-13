@@ -1,13 +1,76 @@
 import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import { connectorFields, connectorProblem, minimumPegWidth, taperedTipRatio } from './connectorSettings.ts';
 import { distanceToSegment } from './cutGuide.ts';
-import { crossesRay } from './cutSections.ts';
+import { crossesRay, sectionBounds } from './cutSections.ts';
 import { projectedSeam } from './cutFaces.ts';
+import { prepareCutStl, CutPrecisionError } from './cutPrecision.ts';
+import type { splitClosedSurface } from './planeSurfaceCut.ts';
 import { planeFrame } from './plane.ts';
 import type { CutFootprint } from './plane.ts';
 import type { ConnectorFit, ConnectorSettings, Plane, Vec2, Vec3 } from './types.ts';
 
 const SIDES = 32;
+
+export function surfaceFootprint(seam: Float32Array, plane: Plane) {
+  return sectionBounds(Array.from(projectedSeam(seam, planeFrame(plane)), ([a]) => a));
+}
+
+/** Keep the verified exterior byte-for-byte. Re-encoding a whole boolean
+ * solid can create coincident edges in unrelated miniature details. Tag the
+ * cap separately so only the cap and connector come back from the kernel. */
+export function placeSurfaceConnector(kernel: ManifoldToplevel, cut: NonNullable<ReturnType<typeof splitClosedSurface>>,
+  settings: ConnectorSettings, footprint = surfaceFootprint(cut.seam, cut.plane)) {
+  const { plane, halves, seam, capTriangles } = cut;
+  if (!capTriangles) throw new Error('The connector needs a shared cut face. Move the plane through solid material.');
+  const firstId = kernel.Manifold.reserveIDs(4);
+  const bodies: Manifold[] = [];
+  function tagged(side: number) {
+    const { positions, indices } = halves[side].mesh;
+    const body = kernel.Manifold.ofMesh(new kernel.Mesh({
+      numProp: 3, vertProperties: positions, triVerts: indices,
+      runOriginalID: Uint32Array.of(firstId + side, firstId + side + 2),
+      runIndex: Uint32Array.of(0, indices.length - 3 * capTriangles, indices.length),
+    }));
+    bodies.push(body);
+    return body;
+  }
+  function stitch(body: Manifold, side: number) {
+    const original = halves[side].mesh;
+    const patch = body.getMesh();
+    const exterior = original.indices.subarray(0, original.indices.length - 3 * capTriangles);
+    const extra: number[] = [];
+    const vertices = new Map<number, number>();
+    const added: number[] = [];
+    for (let run = 0; run < patch.runOriginalID.length; run++) {
+      if (patch.runOriginalID[run] === firstId + side) continue;
+      for (let i = patch.runIndex[run]; i < patch.runIndex[run + 1]; i++) {
+        const id = patch.triVerts[i];
+        if (!vertices.has(id)) {
+          vertices.set(id, (original.positions.length + extra.length) / 3);
+          const start = id * patch.numProp;
+          extra.push(patch.vertProperties[start], patch.vertProperties[start + 1], patch.vertProperties[start + 2]);
+        }
+        added.push(vertices.get(id)!);
+      }
+    }
+    const positions = new Float32Array(original.positions.length + extra.length);
+    positions.set(original.positions);
+    positions.set(extra, original.positions.length);
+    const indices = new Uint32Array(exterior.length + added.length);
+    indices.set(exterior);
+    indices.set(added, exterior.length);
+    const result = prepareCutStl(kernel, { positions, indices }, 3, true);
+    if (Math.abs(result.volume - body.volume()) > Math.max(1e-6, body.volume() * 1e-6)) {
+      throw new CutPrecisionError('The joint changed the surrounding material. Try another seat or a flat cut.');
+    }
+    return result;
+  }
+  try {
+    const { pair, fit } = placeConnector(kernel, [tagged(0), tagged(1)], plane, { footprint, seam }, settings);
+    bodies.push(...pair);
+    return { fit, halves: [stitch(pair[0], 0), stitch(pair[1], 1)] as const };
+  } finally { bodies.forEach((body) => body.delete()); }
+}
 const wallAllowance = (settings: ConnectorSettings): number => settings.nozzle === '0.2' ? 0.6 : 0.8;
 const cornerFactor = (settings: ConnectorSettings): number => settings.shape === 'square' ? Math.SQRT2 : 1;
 
@@ -77,15 +140,21 @@ export function placeConnector(kernel: ManifoldToplevel, pair: [Manifold, Manifo
     choices.push(seat);
     if (choices.length === 5) break;
   }
-  for (const choice of choices) {
-    const diameter = Math.max(minimum, Math.min(settings.diameter, Math.floor(choice.max * 10) / 10));
-    const attempts = [[diameter, settings.depth],
-      [Math.max(minimum, diameter * 0.75), Math.max(connectorFields.depth.min, settings.depth * 0.55)]];
-    for (const [width, depth] of attempts) {
-      try { return place(choice.u, choice.v, width, depth, choice.max); }
-      catch (error) {
-        if (!(error instanceof Error) || !/thin wall|could not be built|interfere/.test(error.message)) throw error;
-      }
+  // Exhaust full-size seats before reducing depth, then width. A shallow
+  // pocket at the center says little about the rest of the cut face.
+  const short = Math.max(connectorFields.depth.min, settings.depth * 0.55);
+  const trials = choices.flatMap((seat) => {
+    const width = Math.min(settings.diameter, seat.max);
+    const sizes = [[width, settings.depth], [width, short], [Math.max(minimum, width * 0.75), short],
+      [minimum, connectorFields.depth.min]];
+    return sizes.flatMap(([diameter, depth], i) =>
+      i && sizes[i - 1][0] === diameter && sizes[i - 1][1] === depth ? [] : [{ seat, diameter, depth }]);
+  });
+  trials.sort((a, b) => b.diameter - a.diameter || b.depth - a.depth);
+  for (const { seat, diameter, depth } of trials) {
+    try { return place(seat.u, seat.v, diameter, depth, seat.max); }
+    catch (error) {
+      if (!(error instanceof Error) || !/thin wall|could not be built|interfere/.test(error.message)) throw error;
     }
   }
   throw new Error('The candidate seats are too thin for this peg and socket. Shorten the depth, choose Manual, or use the flat cut.');

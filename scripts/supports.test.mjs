@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { Vector3 } from 'three';
 import { prepareCutStl } from '../src/mesh/cutPrecision.ts';
 import { loadKernel, createSolid } from '../src/mesh/kernel.ts';
 import { readBinaryStl, writeBinaryStl } from '../src/mesh/stl.ts';
@@ -217,6 +218,19 @@ test('clearance checks include the extra width of a flared foot', () => {
   assert.equal(collision.hitsProfile(flared, 0.1), true);
 });
 
+test('repeated tilted Tree and Hybrid sweeps reject empty corners but keep thin grazing obstacles', () => {
+  const collision = supportCollision([box([0.1, 0.1, 0.1], [100, -40, 10])]);
+  for (const direction of [1, -1, 1]) {
+    for (const [offset, hit] of [[0, true], [4, false], [0.65, true], [1, false]]) {
+      const start = new Vector3(100 - 5 * direction, -40 - offset, 0);
+      const end = new Vector3(100 + 5 * direction, -40 - offset, 20);
+      const rings = [start, end].map((center) => ({ center, radius: 0.5 }));
+      assert.equal(collision.hitsProfile({ rings }, 0.2), hit);
+      assert.equal(collision.hits({ start, end, low: 0.5, high: 0.5 }, 0.2), hit);
+    }
+  }
+});
+
 test('batch spacing uses real surfaces, including crossing and containment', () => {
   const surface = (size, origin) => indexSupportSurface(box(size, origin), true);
   const base = surface([10, 10, 10], [0, 0, 0]);
@@ -399,7 +413,9 @@ test('reparenting a tilted miniature tree keeps its existing limb junctions in t
   for (let i = 2; i < mesh.positions.length; i += 3) mesh.positions[i] -= low;
   const settings = { ...organicProfileSettings('0.2', 'balanced'), spacing: 2.6, branchAngle: 35, contactDiameter: 0.85 };
   const plan = planOrganicSupports(mesh, [], settings);
-  assert.equal(plan.stats.supported, 124);
+  // The original 124 contacts plus two blocked tips rescued by the final graft pass.
+  assert.equal(plan.stats.supported, 126);
+  assert.equal(plan.missed.length + plan.stats.supported, plan.stats.candidates);
   assert.ok(plan.stats.roots < plan.stats.supported / 2);
   const body = buildSupportSolid(kernel, plan.spans);
   try {

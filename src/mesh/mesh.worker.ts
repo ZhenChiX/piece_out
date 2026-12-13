@@ -25,7 +25,7 @@ import { platePose } from './placement.ts';
 import { validateSupportConfiguration } from './supportSettings.ts';
 import { noCutSeam, partialCutSeam, planeFrame, projectedRange, transformCap } from './plane.ts';
 import { rotatedBounds, rotationMatrix, transformPositions } from './transform.ts';
-import type { CapPlane, ConnectorFit, ConnectorSettings, CutResult, IndexedMesh, Inspection, Job, MeshAsset, PartPose, Plane, ShapeCut, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
+import type { CapPlane, ConnectorFit, ConnectorSettings, CutResult, CutTarget, IndexedMesh, Inspection, Job, MeshAsset, PartPose, Plane, ShapeCut, Source, SplitResult, SupportResult, Target, WorkerReply } from './types.ts';
 
 const worker = self as DedicatedWorkerGlobalScope;
 declare const __SERGEANT_SAMPLE__: boolean;
@@ -105,7 +105,7 @@ type CutOutput = { id: string; name: string; caps: CapPlane[] };
 type PreparedCut = Pick<CutResult, 'plane' | 'shape' | 'cutMs' | 'exportMs' | 'connectorIssue' | 'connectorFit'> & { result: SplitResult };
 
 /** Keep each output independently editable. A surface cut requires one explicit target. */
-async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plane, allowOpen: boolean,
+async function splitTarget(kernel: ManifoldToplevel, target: CutTarget, plane: Plane, allowOpen: boolean,
   connector: ConnectorSettings | undefined, shape: ShapeCut | undefined, stage: CutProgress, retry: boolean): Promise<PreparedCut | null> {
   const original = await decode(target.source);
   const hasPose = target.rotation.some(Boolean) || target.translation.some(Boolean);
@@ -113,21 +113,26 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
   const normal = planeFrame(plane).n;
   const output = { id: target.id, name: modelStem(target.name) || 'Part',
     caps: (target.source.caps ?? []).map((cap) => matrix ? transformCap(cap, matrix) : cap) };
+  const flat = !shape;
   let mesh = original;
-  let solid;
-  try {
-    solid = createSolid(kernel, mesh, true);
-  } catch (error) {
-    if (!allowOpen || !(error instanceof MeshTopologyError)) throw error;
-    stage('Checking winding, seams and small openings…', 0.25);
-    mesh = repairMesh(kernel, original).mesh;
-    if (!mesh.indices.length) throw new Error('The mesh has no usable faces after cleanup.');
+  let solid: Solid | undefined;
+  // Reuse the verified volume of the immutable file for simple plane cuts.
+  // Only open meshes, outlines and recovery need the full input solid.
+  if (!flat || allowOpen || !target.inspectedVolume) {
     try {
       solid = createSolid(kernel, mesh, true);
-    } catch (afterRepair) {
-      if (!(afterRepair instanceof MeshTopologyError)) throw afterRepair;
-      if (matrix) transformPositions(mesh.positions, matrix);
-      return prepareSurfaceCut(kernel, mesh, plane, output, stage);
+    } catch (error) {
+      if (!allowOpen || !(error instanceof MeshTopologyError)) throw error;
+      stage('Checking winding, seams and small openings…', 0.25);
+      mesh = repairMesh(kernel, original).mesh;
+      if (!mesh.indices.length) throw new Error('The mesh has no usable faces after cleanup.');
+      try {
+        solid = createSolid(kernel, mesh, true);
+      } catch (afterRepair) {
+        if (!(afterRepair instanceof MeshTopologyError)) throw afterRepair;
+        if (matrix) transformPositions(mesh.positions, matrix);
+        return prepareSurfaceCut(kernel, mesh, plane, output, stage);
+      }
     }
   }
   let transformed: Manifold | undefined;
@@ -135,16 +140,19 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     const bounds = rotatedBounds(mesh.bounds, target.rotation, target.translation);
     const [min, max] = projectedRange(bounds, normal);
     if (!shape && !plane.region && (plane.offset <= min || plane.offset >= max)) return null;
-    if (matrix && (!shape && !connector || plane.region?.snap)) transformPositions(mesh.positions, matrix);
-    if (!shape && !connector) {
+    if (matrix && (flat || plane.region?.snap)) {
+      if (!solid) mesh = { ...mesh, positions: mesh.positions.slice() };
+      transformPositions(mesh.positions, matrix);
+    }
+    if (flat) {
+      const volume = solid?.volume ?? target.inspectedVolume!;
       try {
-        // A flat cut only needs to change the intersected facets. Keep the
-        // boolean path for special cases and for cuts with added geometry.
-        return await prepareClosedPlaneCut(kernel, mesh, { bounds, volume: solid.volume }, plane, output, stage, retry);
+        return await prepareClosedPlaneCut(kernel, mesh, { bounds, volume }, plane, output, stage, retry, connector);
       } catch (error) {
         if (!canFallbackPlaneCut(error)) throw error;
       }
     }
+    solid ??= createSolid(kernel, original, true);
     if (matrix) transformed = solid.body.transform(matrix);
     const body = transformed ?? solid.body;
     const source = { ...solid, body, bounds: body.boundingBox() };
@@ -178,26 +186,43 @@ async function splitTarget(kernel: ManifoldToplevel, target: Target, plane: Plan
     }
   } finally {
     transformed?.delete();
-    solid.body.delete();
+    solid?.body.delete();
   }
 }
 
 /** Encode the same welded facets that passed closure and volume checks. */
 async function prepareClosedPlaneCut(kernel: ManifoldToplevel, mesh: ParsedStl, source: Pick<Solid, 'bounds' | 'volume'>,
-  plane: Plane, { id, name, caps }: CutOutput, stage: CutProgress, retry: boolean): Promise<PreparedCut | null> {
+  plane: Plane, { id, name, caps }: CutOutput, stage: CutProgress, retry: boolean, connector?: ConnectorSettings): Promise<PreparedCut | null> {
   stage('Splitting and capping full mesh…', 0.45);
   const start = performance.now();
   const cut = splitClosedSurface(kernel, mesh, source, plane, retry, (index, count) =>
     stage('Checking nearby closed seams…', 0.5 + 0.27 * index / count));
   if (!cut) return null;
+  let halves: readonly [ReturnType<typeof kernelOutput>, ReturnType<typeof kernelOutput>] = cut.halves;
+  let connectorFit: ConnectorFit | undefined, connectorIssue: string | undefined;
+  let connectorOrigin: SplitResult['connectorOrigin'];
+  if (connector) {
+    stage('Checking the peg seat and socket walls…', 0.68);
+    const { placeSurfaceConnector, surfaceFootprint } = await import('./connectors.ts');
+    const footprint = surfaceFootprint(cut.seam, cut.plane);
+    const [left, bottom, right, top] = footprint;
+    if (cut.capTriangles) connectorOrigin = [(left + right) / 2, (bottom + top) / 2];
+    try {
+      const joined = placeSurfaceConnector(kernel, cut, connector, footprint);
+      halves = joined.halves;
+      connectorFit = joined.fit;
+    } catch (error) {
+      connectorIssue = messageOf(error);
+    }
+  }
   const cutMs = performance.now() - start;
   stage('Preparing both STL downloads…', 0.8);
   const exportStart = performance.now();
   const outputCaps = cut.seam.length ? [...caps, { normal: planeFrame(cut.plane).n, offset: cut.plane.offset }] : caps;
-  const pieces: [MeshAsset, MeshAsset] = [await encodeKernel(cut.halves[0], name + '-positive.stl', outputCaps),
-    await encodeKernel(cut.halves[1], name + '-negative.stl', outputCaps)];
-  return { result: { id, pieces, seam: cut.seam, detached: cut.detached, partial: cut.partial },
-    plane: cut.plane, cutMs, exportMs: performance.now() - exportStart };
+  const pieces: [MeshAsset, MeshAsset] = [await encodeKernel(halves[0], name + '-positive.stl', outputCaps),
+    await encodeKernel(halves[1], name + '-negative.stl', outputCaps)];
+  return { result: { id, pieces, seam: cut.seam, detached: cut.detached, partial: cut.partial, connectorOrigin },
+    plane: cut.plane, connectorFit, connectorIssue, cutMs, exportMs: performance.now() - exportStart };
 }
 
 /** Validate and encode the clipped surface, retaining defects outside the approved seam. */

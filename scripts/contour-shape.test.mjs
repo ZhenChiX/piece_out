@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { placeConnector } from '../src/mesh/connectors.ts';
+import { placeConnector, placeSurfaceConnector } from '../src/mesh/connectors.ts';
+import { splitClosedSurface } from '../src/mesh/planeSurfaceCut.ts';
 import { defaultConnector } from '../src/mesh/connectorSettings.ts';
 import { cutFace, sourceFaceIds } from '../src/mesh/cutFaces.ts';
 import { findNearbySection, suggestCutRegion, trackedSections } from '../src/mesh/cutGuide.ts';
@@ -313,6 +314,55 @@ test('auto finds a connector beside a hole while manual gives actionable size an
       checkRoundTrip(pair);
     } finally { pair.forEach((part) => part.delete()); }
   } finally { [...halves, body, hole, box].forEach((part) => part.delete()); }
+});
+
+test('joint edits preserve the exterior of both preview pieces on tilted and left-handed planes', () => {
+  const mesh = parse(makeFixture({ divisions: 10, center: [6, 2, 3] }));
+  const source = createSolid(kernel, mesh);
+  try {
+    for (const axis of ['Y', 'Z']) {
+      const cut = splitClosedSurface(kernel, mesh, source, { axis, offset: 2.41, rotation: [8, 12, 4] }, true);
+      for (const shape of ['round', 'tapered', 'square']) {
+        const settings = { ...defaultConnector, shape, pegSide: axis === 'Y' ? 'negative' : 'positive' };
+        const joined = placeSurfaceConnector(kernel, cut, settings);
+        for (const [i, part] of joined.halves.entries()) {
+          const original = cut.halves[i].mesh;
+          const bytes = writeBinaryStl(part.mesh, part.stride);
+          const boundary = 84 + 50 * (original.indices.length / 3 - cut.capTriangles);
+          assert.deepEqual(bytes.slice(84, boundary), writeBinaryStl(original).slice(84, boundary));
+          assert.equal(inspectStl(Buffer.from(bytes)).degenerateFacets, 0);
+          assert.equal(part.volume > cut.halves[i].volume, i === (axis === 'Y' ? 1 : 0));
+        }
+      }
+      assert.throws(() => placeSurfaceConnector(kernel, cut, { ...defaultConnector, u: 90 }), /more room/);
+    }
+  } finally { source.body.delete(); }
+});
+
+test('Auto keeps peg width on shallow cuts and looks past a thin center for full insertion depth', () => {
+  const draft = { ...plane, offset: 0 };
+  const settings = { ...defaultConnector, nozzle: '0.4' };
+  for (const pocket of [true, false]) {
+    const block = kernel.Manifold.cube([36, 36, pocket ? 12 : 6], true);
+    const tool = kernel.Manifold.cube([1, 1, 6], true);
+    const recess = tool.translate([0, 0, -5.9]);
+    const body = block.subtract(recess);
+    const source = sourceOf(body);
+    const halves = splitSolid(source, draft);
+    try {
+      const face = cutFace(halves[0], draft, sourceFaceIds(source));
+      assert.throws(() => placeConnector(kernel, halves, draft, face, settings), /thin wall/);
+      const { pair, fit } = placeConnector(kernel, halves, draft, face, { ...settings, placement: 'auto' });
+      try {
+        assert.equal(fit.settings.diameter, settings.diameter);
+        if (pocket) {
+          assert.equal(fit.settings.depth, settings.depth);
+          assert.ok(Math.hypot(fit.settings.u, fit.settings.v) > 2.5);
+        } else assert.ok(fit.settings.depth < settings.depth);
+        checkRoundTrip(pair);
+      } finally { pair.forEach((part) => part.delete()); }
+    } finally { [...halves, body, recess, tool, block].forEach((part) => part.delete()); }
+  }
 });
 
 test('bounded shape keeps geometry at the same U/V behind the cut and rejects crossed, empty, or reversed cutters', () => {

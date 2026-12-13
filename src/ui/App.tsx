@@ -216,7 +216,9 @@ export function App() {
   const cutRequest = useMemo<CutJob | null>(() => shapeReady && shape && active ? {
     kind: 'cut', plane: shape.plane, shape, targets: [targetOf(active)], allowOpen: false,
   } : planeReady ? {
-    kind: 'cut', plane, targets: planeTargets.map(targetOf), allowOpen: Boolean(openTarget),
+    kind: 'cut', plane, targets: planeTargets.map((part) => ({
+      ...targetOf(part), inspectedVolume: part.asset.inspection.volume,
+    })), allowOpen: Boolean(openTarget),
     connector: requestedConnector,
   } : null, [planeReady, shapeReady, shape, active, plane, openTarget, planeTargets, requestedConnector]);
   const preview = useCutPreview(seamPicking ? null : cutRequest, planeDragging);

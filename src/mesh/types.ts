@@ -109,7 +109,9 @@ export type SplitResult = {
 };
 
 
-export type CutJob = { kind: 'cut'; plane: Plane; targets: Target[]; allowOpen: boolean; connector?: ConnectorSettings; shape?: ShapeCut };
+/** Verified volume in mm³ belongs to the immutable inspected asset and survives rigid poses. */
+export type CutTarget = Target & { inspectedVolume?: number | null };
+export type CutJob = { kind: 'cut'; plane: Plane; targets: CutTarget[]; allowOpen: boolean; connector?: ConnectorSettings; shape?: ShapeCut };
 export type ConnectorFit = { origin: Vec2; settings: ConnectorSettings; faceLimit: number };
 export type CutResult = { kind: 'cut'; plane: Plane; results: SplitResult[]; cutMs: number; exportMs: number;
   connectorIssue?: string; connectorFit?: ConnectorFit; shape?: ShapeCut };

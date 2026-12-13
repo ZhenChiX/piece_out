@@ -529,12 +529,16 @@ function reuseRoundedEndpoints({ indices, positions }: IndexedMesh, distances: F
 function fragmentMeasure(point: (id: number) => Vec3, origin: Vec3): PolygonMeasure {
   return (polygon) => {
     if (polygon.length < 3) return 0;
-    const [a, b, c] = point(polygon[0]).map((value, axis) => value - origin[axis]);
+    const first = point(polygon[0]);
+    const a = first[0] - origin[0], b = first[1] - origin[1], c = first[2] - origin[2];
+    let previous = point(polygon[1]);
     let volume = 0;
-    for (let i = 1; i + 1 < polygon.length; i++) {
-      const [x, y, z] = point(polygon[i]).map((value, axis) => value - origin[axis]);
-      const [u, v, w] = point(polygon[i + 1]).map((value, axis) => value - origin[axis]);
+    for (let i = 2; i < polygon.length; i++) {
+      const next = point(polygon[i]);
+      const x = previous[0] - origin[0], y = previous[1] - origin[1], z = previous[2] - origin[2];
+      const u = next[0] - origin[0], v = next[1] - origin[1], w = next[2] - origin[2];
       volume += a * (y * w - z * v) + b * (z * u - x * w) + c * (x * v - y * u);
+      previous = next;
     }
     return volume / 6;
   };
@@ -544,7 +548,7 @@ function fragmentMeasure(point: (id: number) => Vec3, origin: Vec3): PolygonMeas
  * components with complete seams inside the rectangle. Existing defects can remain outside it. */
 export function splitOpenSurface(
   kernel: ManifoldToplevel, mesh: IndexedMesh, plane: Plane, options: SurfaceCutOptions = {},
-): { halves: [IndexedMesh, IndexedMesh]; detached?: CutSide; partial?: boolean; seam: Float32Array } | null {
+): { halves: [IndexedMesh, IndexedMesh]; detached?: CutSide; partial?: boolean; seam: Float32Array; capTriangles: number } | null {
   const { positions, indices } = mesh;
   const { u, v, n } = planeFrame(plane);
   if (!Number.isFinite(plane.offset) || !n.every(Number.isFinite)) throw new Error('Set a valid cutting plane.');
@@ -644,6 +648,7 @@ export function splitOpenSurface(
   }
   if (!positive.length || !negative.length) return null;
   const loops = cutLoops(positive.edges, negative.edges);
+  let capTriangles = 0;
   if (loops.length) {
     checkRoundedSeam(loops, positions, distances, rounded, n, plane.offset);
     const origin = get(loops[0][0]);
@@ -665,6 +670,8 @@ export function splitOpenSurface(
       cap(kernel, loops, precise, negative.edges);
       throw new CutPrecisionError(precisionError);
     }
+    // Both halves end with exactly this many new faces, also after STL welding.
+    capTriangles = triangles.length;
     for (const [a, b, c] of triangles) {
       negative.push(a, b, c);
       positive.push(a, c, b);
@@ -684,7 +691,7 @@ export function splitOpenSurface(
     seam.set(get(loop[(i + 1) % loop.length]), cursor + 3);
     cursor += 6;
   }
-  return { halves, seam, detached: rejoined?.detached ?? (local && (local.side < 0 ? 'negative' : 'positive')),
+  return { halves, seam, capTriangles, detached: rejoined?.detached ?? (local && (local.side < 0 ? 'negative' : 'positive')),
     partial: rejoined?.partial ?? local?.partial };
 }
 

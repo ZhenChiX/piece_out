@@ -17,26 +17,47 @@ export function spanFrame(start: Vector3, end: Vector3) {
   return { length, axis, u, v: axis.clone().cross(u) };
 }
 
-/** Clip a triangle against the swept support's convex side and cap planes. This
- * catches a branch crossing coarse faces even when no mesh vertex is inside it. */
-function intersectsSpan(points: Vector3[], planes: { normal: Vector3; offset: number }[], base: Vector3): boolean {
-  let polygon = points;
-  for (const { normal, offset } of planes) {
-    const distance = (point: Vector3) => (point.x - base.x) * normal.x + (point.y - base.y) * normal.y +
-      (point.z - base.z) * normal.z - offset - CONTACT_TOLERANCE;
-    const distances = polygon.map(distance);
-    if (distances.every((d) => d <= 0)) continue;
-    if (distances.every((d) => d > 0)) return false;
-    const clipped = [];
-    for (let i = 0; i < polygon.length; i++) {
-      const next = (i + 1) % polygon.length;
-      const a = distances[i], b = distances[next];
-      if (a <= 0) clipped.push(polygon[i]);
-      if ((a <= 0) !== (b <= 0)) clipped.push(polygon[i].clone().lerp(polygon[next], a / (a - b)));
+type ClipPlane = { normal: Vector3; offset: number };
+
+/** Reuse two polygons for the synchronous triangle visits of one collision index.
+ * Clipping a convex polygon by one plane adds at most one vertex. */
+function triangleClipper() {
+  const capacity = 3 + Math.max(PROFILE_SIDES, SUPPORT_SIDES) + 2;
+  const polygon = () => Array.from({ length: capacity }, () => new Vector3());
+  const first = polygon(), second = polygon();
+  const distances = new Float64Array(capacity);
+  return (a: Vector3, b: Vector3, c: Vector3, planes: ClipPlane[], base: Vector3): boolean => {
+    let input = first, output = second, count = 3;
+    input[0].copy(a);
+    input[1].copy(b);
+    input[2].copy(c);
+    for (const { normal, offset } of planes) {
+      let outside = 0;
+      for (let i = 0; i < count; i++) {
+        const point = input[i];
+        const distance = (point.x - base.x) * normal.x + (point.y - base.y) * normal.y +
+          (point.z - base.z) * normal.z - offset - CONTACT_TOLERANCE;
+        distances[i] = distance;
+        if (distance > 0) outside++;
+      }
+      if (!outside) continue;
+      if (outside === count) return false;
+      let length = 0;
+      for (let i = 0; i < count; i++) {
+        const next = (i + 1) % count;
+        const from = distances[i], to = distances[next];
+        if (from <= 0) output[length++].copy(input[i]);
+        if ((from <= 0) !== (to <= 0)) {
+          output[length++].lerpVectors(input[i], input[next], from / (from - to));
+        }
+      }
+      count = length;
+      const swap = input;
+      input = output;
+      output = swap;
     }
-    polygon = clipped;
-  }
-  return true;
+    return true;
+  };
 }
 
 /** Index full posed meshes without changing the winding or remapping source indices.
@@ -86,10 +107,22 @@ export function surfacesTooClose(a: Surface, b: Surface, clearance: number): boo
 
 /** Route against the same indexed surfaces used for the spacing check. */
 export function supportCollisionFromSurfaces(surfaces: Surface[]) {
-  function hitsEnvelope(bounds: Box3, planes: { normal: Vector3; offset: number }[], base: Vector3): boolean {
+  const intersectsSpan = triangleClipper();
+  function hitsEnvelope(bounds: Box3, planes: ClipPlane[], base: Vector3): boolean {
     return surfaces.some((surface) => bounds.intersectsBox(surface.bounds) && surface.bvh.shapecast({
-      intersectsBounds: (node) => bounds.intersectsBox(node),
-      intersectsTriangle: ({ a, b, c }) => intersectsSpan([a, b, c], planes, base),
+      intersectsBounds: (node) => {
+        if (!bounds.intersectsBox(node)) return false;
+        // A tilted branch has a wide bounding box. Reject whole subtrees if
+        // even the closest corner is outside one of its clipping planes.
+        for (const { normal: n, offset } of planes) {
+          const x = (n.x < 0 ? node.max.x : node.min.x) - base.x;
+          const y = (n.y < 0 ? node.max.y : node.min.y) - base.y;
+          const z = (n.z < 0 ? node.max.z : node.min.z) - base.z;
+          if (x * n.x + y * n.y + z * n.z - offset > CONTACT_TOLERANCE) return false;
+        }
+        return true;
+      },
+      intersectsTriangle: ({ a, b, c }) => intersectsSpan(a, b, c, planes, base),
     }));
   }
 
